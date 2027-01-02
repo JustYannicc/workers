@@ -258,6 +258,8 @@ async fn no_sound_and_no_words_go_to_the_traces() {
         // It would send the words of a dictation to another worker. A call that
         // wants it all the same finds this model.
         "stt": { "cleanup": { "enabled": false, "model": "demo::scripted" } },
+        // Off, a talk refuses before it looks at what it was given.
+        "talk": { "enabled": true },
         "tts": {
             "backend": "openai",
             "openai": { "base_url": format!("http://127.0.0.1:{service}/v1") },

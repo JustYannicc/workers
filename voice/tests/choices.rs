@@ -2021,9 +2021,10 @@ async fn the_words_stay_as_they_were_said_without_a_yes_to_who_tidies() {
         "whisper_cpp": { "model": model, "command": cli } } }))
     .await;
     let provider = |locality: &str| {
-        world
-            .bus
-            .answer("writing::kinds", json!({ "chosen_model": "demoai::small-1" }));
+        world.bus.answer(
+            "writing::kinds",
+            json!({ "chosen_model": "demoai::small-1" }),
+        );
         world.bus.answer(
             "router::provider::list",
             json!({ "providers": [{ "id": "demoai", "display_name": "Demo AI", "configured": true,
@@ -2755,9 +2756,10 @@ async fn cleans(world: &World, who: Option<&str>, request: Value) -> Value {
 
 /// A chat provider on the router, on this machine or not.
 fn chat_provider(world: &World, locality: &str) {
-    world
-        .bus
-        .answer("writing::kinds", json!({ "chosen_model": "demoai::small-1" }));
+    world.bus.answer(
+        "writing::kinds",
+        json!({ "chosen_model": "demoai::small-1" }),
+    );
     world.bus.answer(
         "router::provider::list",
         json!({ "providers": [{ "id": "demoai", "display_name": "Demo AI", "configured": true,

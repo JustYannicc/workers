@@ -20,7 +20,7 @@ use std::time::Duration;
 use common::Bus;
 use iii_sdk::{InitOptions, register_worker};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::sync::RwLock;
 use voice::cleanup::{Leave, polish, polish_with};
 use voice::config::WorkerConfig;
