@@ -1,24 +1,77 @@
 'use client'
 
-import { Tabs as TabsPrimitive } from '@base-ui/react/tabs'
+import { type RenderProp, renderElement } from '@ui-sdk/react/primitive'
+import {
+  TabsList as List,
+  TabsPanel,
+  Tabs as TabsRoot,
+  TabsTab,
+} from '@ui-sdk/react/tabs'
 import { cva, type VariantProps } from 'class-variance-authority'
+import * as React from 'react'
+import { axisAttributes, choiceKeys, controlRender } from '@/lib/control'
+import type { StyledPart } from '@/lib/popup'
 import { cn } from '@/lib/utils'
 
-function Tabs({
+type Navigation = { activateOnFocus: boolean; loopFocus: boolean }
+const defaults = { activateOnFocus: false, loopFocus: true }
+const TabContext = React.createContext<{
+  keys: ReturnType<typeof choiceKeys>
+  configure: (options: Navigation) => void
+} | null>(null)
+
+function useTabs() {
+  const context = React.useContext(TabContext)
+  if (!context) throw new Error('A tab needs a Tabs root')
+  return context
+}
+
+type RootProps = StyledPart<typeof TabsRoot>
+type TabsProps<T> = Omit<
+  RootProps,
+  'value' | 'defaultValue' | 'onValueChange'
+> & {
+  value?: T | null
+  defaultValue?: T | null
+  onValueChange?(
+    next: T | null,
+    details: Parameters<NonNullable<RootProps['onValueChange']>>[1],
+  ): void
+}
+
+function Tabs<T>({
   className,
   orientation = 'horizontal',
+  value,
+  defaultValue,
+  onValueChange,
   ...props
-}: TabsPrimitive.Root.Props) {
+}: TabsProps<T>) {
+  const [nav, configure] = React.useState(defaults)
+  const [context] = React.useState(() => ({ keys: choiceKeys(), configure }))
+  const { keys } = context
   return (
-    <TabsPrimitive.Root
-      data-slot="tabs"
-      data-orientation={orientation}
-      className={cn(
-        'group/tabs flex gap-2 data-horizontal:flex-col',
-        className,
-      )}
-      {...props}
-    />
+    <TabContext.Provider value={context}>
+      <TabsRoot
+        orientation={orientation}
+        {...axisAttributes(orientation)}
+        activation={nav.activateOnFocus ? 'automatic' : 'manual'}
+        loop={nav.loopFocus}
+        value={keys.optional(value)}
+        defaultValue={keys.optional(defaultValue)}
+        onValueChange={(key, details) =>
+          onValueChange?.(
+            key === null ? null : (keys.decode(key) as T),
+            details,
+          )
+        }
+        className={cn(
+          'group/tabs flex gap-2 data-horizontal:flex-col',
+          className,
+        )}
+        {...props}
+      />
+    </TabContext.Provider>
   )
 }
 
@@ -40,11 +93,22 @@ const tabsListVariants = cva(
 function TabsList({
   className,
   variant = 'default',
+  activateOnFocus = false,
+  loopFocus = true,
+  render,
   ...props
-}: TabsPrimitive.List.Props & VariantProps<typeof tabsListVariants>) {
+}: StyledPart<typeof List> &
+  Partial<Navigation> &
+  VariantProps<typeof tabsListVariants>) {
+  const { configure } = useTabs()
+  React.useLayoutEffect(() => {
+    if (!activateOnFocus && loopFocus) return
+    configure({ activateOnFocus, loopFocus })
+    return () => configure(defaults)
+  }, [activateOnFocus, loopFocus, configure])
   return (
-    <TabsPrimitive.List
-      data-slot="tabs-list"
+    <List
+      render={controlRender('div', 'tabs-list', render)}
       data-variant={variant}
       className={cn(tabsListVariants({ variant }), className)}
       {...props}
@@ -52,10 +116,44 @@ function TabsList({
   )
 }
 
-function TabsTrigger({ className, ...props }: TabsPrimitive.Tab.Props) {
+type TabProps = Omit<StyledPart<typeof TabsTab>, 'value' | 'render'> & {
+  value: unknown
+  nativeButton?: boolean
+  render?: RenderProp<{
+    active: boolean
+    disabled: boolean
+    orientation: 'horizontal' | 'vertical'
+  }>
+}
+
+function TabsTrigger({
+  className,
+  value,
+  render,
+  nativeButton: _nativeButton,
+  ...props
+}: TabProps) {
+  const { keys } = useTabs()
   return (
-    <TabsPrimitive.Tab
-      data-slot="tabs-trigger"
+    <TabsTab
+      value={keys.encode(value)}
+      render={(attrs, state) =>
+        renderElement(
+          'button',
+          {
+            ...attrs,
+            'data-slot': 'tabs-trigger',
+            'data-active': state.selected ? '' : undefined,
+            ...axisAttributes(attrs['data-orientation']),
+          },
+          render,
+          {
+            active: state.selected,
+            disabled: state.disabled,
+            orientation: attrs['data-orientation'],
+          },
+        )
+      }
       className={cn(
         "relative inline-flex h-[calc(100%-1px)] flex-1 items-center justify-center gap-1.5 rounded-md border border-transparent px-1.5 py-0.5 text-sm font-medium whitespace-nowrap text-foreground/60 transition-[color,background-color,border-color,box-shadow] group-data-vertical/tabs:w-full group-data-vertical/tabs:justify-start hover:text-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:outline-1 focus-visible:outline-ring disabled:pointer-events-none disabled:opacity-50 has-data-[icon=inline-end]:pr-1 has-data-[icon=inline-start]:pl-1 aria-disabled:pointer-events-none aria-disabled:opacity-50 dark:text-muted-foreground dark:hover:text-foreground group-data-[variant=default]/tabs-list:data-active:shadow-sm group-data-[variant=line]/tabs-list:data-active:shadow-none [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         'group-data-[variant=line]/tabs-list:bg-transparent group-data-[variant=line]/tabs-list:data-active:bg-transparent dark:group-data-[variant=line]/tabs-list:data-active:border-transparent dark:group-data-[variant=line]/tabs-list:data-active:bg-transparent',
@@ -68,10 +166,17 @@ function TabsTrigger({ className, ...props }: TabsPrimitive.Tab.Props) {
   )
 }
 
-function TabsContent({ className, ...props }: TabsPrimitive.Panel.Props) {
+function TabsContent({
+  className,
+  value,
+  render,
+  ...props
+}: Omit<StyledPart<typeof TabsPanel>, 'value'> & { value: unknown }) {
+  const { keys } = useTabs()
   return (
-    <TabsPrimitive.Panel
-      data-slot="tabs-content"
+    <TabsPanel
+      value={keys.encode(value)}
+      render={controlRender('div', 'tabs-content', render)}
       className={cn('flex-1 text-sm outline-none', className)}
       {...props}
     />

@@ -1,5 +1,5 @@
 /**
- * The console's content-navigation tabs: the shadcn (Base UI) tabs with the
+ * The console's content-navigation tabs: the shadcn tabs with the
  * `line` look by default, a semantic 16px icon per trigger (`TabIconSlot`)
  * and the active tab kept in view when the list overflows. Worker UIs get
  * the same parts through `@iii-dev/console-ui`.
@@ -89,7 +89,7 @@ export function TabsTrigger({
       className={cn(uiClasses.tab, className)}
       {...props}
     >
-      <TabIconSlot icon={icon} value={value} />
+      <TabIconSlot icon={icon} value={String(value)} />
       <span className="min-w-0 truncate">{children}</span>
     </BaseTabsTrigger>
   )

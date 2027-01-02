@@ -15,6 +15,7 @@ import { ScrollArea } from './scroll-area'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { Slider } from './slider'
 import { TickSlider } from '../ui/TickSlider'
+import { Tabs, TabsList, TabsTrigger, TabsContent } from './tabs'
 import { Separator } from './separator'
 
 ;(
@@ -160,4 +161,30 @@ it('names a tick slider and commits a keyboard step once', () => {
   expect(change.mock.calls[0][0]).toBe(5)
   expect(commit).toHaveBeenCalledTimes(1)
   expect(commit.mock.calls[0][0]).toBe(5)
+})
+
+it('moves focus without selecting and keeps tab values distinct', () => {
+  const change = vi.fn()
+  const container = mount(
+    <Tabs<string | number> defaultValue="1" onValueChange={change}>
+      <TabsList aria-label="Views">
+        <TabsTrigger value="1">Text</TabsTrigger>
+        <TabsTrigger value={1}>Number</TabsTrigger>
+      </TabsList>
+      <TabsContent value="1">First</TabsContent>
+      <TabsContent value={1}>Second</TabsContent>
+    </Tabs>,
+  )
+  const [first, second] = container.querySelectorAll<HTMLElement>('[role="tab"]')
+  act(() => {
+    first.focus()
+    first.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }))
+  })
+  expect(document.activeElement).toBe(second)
+  expect(first.matches('[data-slot="tabs-trigger"][data-active]')).toBe(true)
+  expect(change).not.toHaveBeenCalled()
+  act(() => second.click())
+  expect(change.mock.calls[0][0]).toBe(1)
+  expect(second.hasAttribute('data-active')).toBe(true)
+  expect(container.querySelector('[role="tabpanel"][data-selected]')?.textContent).toBe('Second')
 })
