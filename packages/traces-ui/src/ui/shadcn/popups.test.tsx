@@ -1,3 +1,4 @@
+import { Tooltip, TooltipTrigger, TooltipContent } from './tooltip'
 import { Popover, PopoverTrigger, PopoverContent } from './popover'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it } from 'vitest'
@@ -23,4 +24,15 @@ it('keeps the filter input out of a closed popover', () => {
   )
   expect(html).toContain('Group by')
   expect(html).not.toContain('<input')
+})
+
+it('keeps tooltip copy out of a closed trace action', () => {
+  const html = renderToStaticMarkup(
+    <Tooltip>
+      <TooltipTrigger aria-label="Copy">Copy</TooltipTrigger>
+      <TooltipContent>Copy span id</TooltipContent>
+    </Tooltip>,
+  )
+  expect(html).toContain('aria-label="Copy"')
+  expect(html).not.toContain('Copy span id')
 })
