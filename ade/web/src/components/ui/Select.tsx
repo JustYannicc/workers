@@ -1,10 +1,13 @@
-import * as Primitive from '@ui-sdk/react/select'
-import { Select as SelectRoot, SelectButton } from '@/components/shadcn/select'
 import { Check, ChevronDown } from '@iii-workers/icons'
+import * as Primitive from '@ui-sdk/react/select'
 import type * as React from 'react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { SelectContent } from '@/components/shadcn/select'
+import {
+  SelectButton,
+  SelectContent,
+  Select as SelectRoot,
+} from '@/components/shadcn/select'
 import { composerPillClass } from '@/components/ui/ComposerPill'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { cn } from '@/lib/utils'
@@ -112,7 +115,7 @@ export type { SelectGroup, SelectOption }
 const EMPTY_VALUE = '\u0000empty'
 
 /**
- * Adaptive select: a Radix popper on desktop, a bottom sheet on mobile, or an
+ * Adaptive select: a UI SDK list on desktop, a bottom sheet on mobile, or an
  * in-sheet detail page when it already lives inside `BottomSheetContent`.
  * Every presentation keeps the console's interface type and color tokens
  * instead of inheriting the OS' native-select treatment.
@@ -151,7 +154,6 @@ export function Select<T extends string>({
 }: SelectProps<T>) {
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
-  const [panelBoundary, setPanelBoundary] = useState<Element | null>(null)
   const embeddedPageRef = useRef<HTMLDivElement>(null)
   const pageId = useId()
   const pageTitleId = `${pageId}-title`
@@ -162,23 +164,22 @@ export function Select<T extends string>({
   const closeSheetPage = pageNavigation?.closePage
 
   // Pre-flatten so the trigger can resolve `value -> label` without an extra
-  // children-walk inside Radix.
+  // walk through the item components.
   const flatOptions: SelectOption<T>[] = groups
     ? groups.flatMap((g) => g.options)
     : (options ?? [])
   const selected = flatOptions.find((o) => o.value === value)
-  // Feed Radix `""` when nothing matches so it shows the placeholder instead
-  // of rendering the raw (possibly `undefined`) token.
+  // Keep unknown form values out of the visible trigger.
   const rootValue = selected ? (value as string) : null
 
   const heading = sheetTitle ?? aria['aria-label'] ?? 'Select option'
   const chevronVisible = showChevron ?? appearance !== 'inline'
   const triggerClassName = cn(
     appearance === 'inline' &&
-      'relative inline-flex min-h-5.5 min-w-0 items-center border-dashed border-b border-ink-faint/50 px-0.5 font-inter text-base font-medium text-ink hover:border-input focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-[state=open]:border-input sm:text-sm',
+      'relative inline-flex min-h-5.5 min-w-0 items-center border-dashed border-b border-ink-faint/50 px-0.5 font-inter text-base font-medium text-ink hover:border-input focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-open:border-input data-[state=open]:border-input sm:text-sm',
     appearance === 'pill' && composerPillClass,
     appearance === 'default' &&
-      'inline-flex h-12 max-w-full min-w-0 items-center justify-between gap-x-2 rounded-md border border-transparent bg-surface px-3 font-inter text-base text-ink hover:bg-surface-active focus:border-ring focus:outline-none data-[state=open]:border-ring data-[placeholder]:text-ink-ghost sm:h-9 sm:text-sm',
+      'inline-flex h-12 max-w-full min-w-0 items-center justify-between gap-x-2 rounded-md border border-transparent bg-surface px-3 font-inter text-base text-ink hover:bg-surface-active focus:border-ring focus:outline-none data-open:border-ring data-[state=open]:border-ring data-[placeholder]:text-ink-ghost sm:h-9 sm:text-sm',
     disabled && 'pointer-events-none opacity-40',
     className,
   )
@@ -193,10 +194,6 @@ export function Select<T extends string>({
 
   function handleOpenChange(nextOpen: boolean) {
     setOpen(nextOpen)
-    if (nextOpen)
-      setPanelBoundary(
-        triggerRef.current?.closest('[data-workspace-panel]') ?? null,
-      )
     if (!embeddedInSheet || !pageNavigation) return
     if (nextOpen) {
       pageNavigation.openPage(
@@ -376,6 +373,14 @@ export function Select<T extends string>({
         />
       ) : null}
       <SelectRoot
+        items={
+          allowEmpty
+            ? [
+                { value: EMPTY_VALUE, label: emptyLabel ?? 'None' },
+                ...flatOptions,
+              ]
+            : flatOptions
+        }
         value={rootValue}
         onValueChange={(next) => handleValueChange(next ?? '')}
         open={open}
@@ -413,13 +418,13 @@ export function Select<T extends string>({
             </Primitive.SelectValue>
           </span>
           {chevronVisible ? (
-                <span
-                  aria-hidden
-                  data-slot="select-chevron"
-                  className="shrink-0 text-ink-faint"
-                >
-                  <ChevronDown size={16} strokeWidth={1} />
-                </span>
+            <span
+              aria-hidden
+              data-slot="select-chevron"
+              className="shrink-0 text-ink-faint"
+            >
+              <ChevronDown size={16} strokeWidth={1} />
+            </span>
           ) : (
             <span
               className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
@@ -433,7 +438,6 @@ export function Select<T extends string>({
         <SelectContent
           align="start"
           alignItemWithTrigger={false}
-          collisionBoundary={panelBoundary ?? undefined}
           className={cn(
             'max-h-[min(60vh,var(--available-height))] p-1 text-base sm:text-sm',
             popupClassName,
@@ -513,13 +517,6 @@ function SelectSheetPanel<T extends string>({
     return (
       <label
         key={option.value}
-        onClick={(event) => {
-          if (!selected || disabled || option.disabled) return
-          // Checked radios do not emit change. Dismiss on activation while
-          // preventing the label from forwarding another click to its input.
-          event.preventDefault()
-          onChange(option.value)
-        }}
         className={cn(
           'relative flex min-h-14 w-full min-w-0 cursor-pointer items-center gap-3 px-3 py-2 text-left font-inter text-base text-ink hover:bg-surface-hover has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-inset has-[:focus-visible]:ring-ring/50',
           (disabled || option.disabled) &&
@@ -531,6 +528,11 @@ function SelectSheetPanel<T extends string>({
           name={name}
           value={option.value}
           checked={selected}
+          onClick={() => {
+            // Checked radios don't fire change. The label forwards its click here too.
+            if (selected && !disabled && !option.disabled)
+              onChange(option.value)
+          }}
           disabled={disabled || option.disabled}
           onChange={() => onChange(option.value)}
           className="sr-only"
@@ -605,6 +607,7 @@ function SelectItem({
 }: SelectItemProps) {
   return (
     <Primitive.SelectItem
+      label={label}
       value={value}
       title={title}
       disabled={disabled}

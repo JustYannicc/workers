@@ -12,7 +12,7 @@ afterEach(() => {
 })
 
 describe('Select', () => {
-  it('uses the Radix combobox on desktop', () => {
+  it('uses the combobox on desktop', () => {
     const html = renderToStaticMarkup(
       <Select
         value="one"
@@ -24,6 +24,19 @@ describe('Select', () => {
 
     expect(html).toContain('role="combobox"')
     expect(html).toContain('Option one')
+  })
+
+  it('shows the label from a group before opening the desktop list', () => {
+    const html = renderToStaticMarkup(
+      <Select
+        value="two"
+        groups={[{ label: 'Group', options }]}
+        onChange={() => {}}
+        aria-label="Grouped"
+      />,
+    )
+    expect(html).toContain('Option two')
+    expect(html).not.toContain('role="listbox"')
   })
 
   it('forwards form identity and deep-link metadata to the desktop control', () => {
