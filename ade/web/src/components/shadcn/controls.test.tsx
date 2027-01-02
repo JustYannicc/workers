@@ -11,6 +11,8 @@ import { Item } from './item'
 import { Button } from './button'
 import { Input } from './input'
 import { Progress, ProgressValue } from './progress'
+import { ScrollArea } from './scroll-area'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { Separator } from './separator'
 
 ;(
@@ -115,4 +117,11 @@ it('keeps formatted progress, accessible labels and indeterminate upload styling
   expect(container.textContent).toContain('1 (25%)')
   expect(container.querySelector('[role="progressbar"]')?.getAttribute('aria-valuetext')).toBe('1 files')
   expect(container.querySelector('[data-slot="progress-track"] [data-slot="progress-indicator"][data-indeterminate]')).toBeTruthy()
+})
+
+it('keeps the scroll area viewport and vertical track', () => {
+  const html = renderToStaticMarkup(<ScrollArea>Notes</ScrollArea>)
+  expect(html).toContain('data-slot="scroll-area-viewport"')
+  expect(html).toContain('data-slot="scroll-area-scrollbar"')
+  expect(html).toContain('data-vertical=""')
 })
