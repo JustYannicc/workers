@@ -1,8 +1,12 @@
-import * as Primitive from '@ui-sdk/react/select'
-import { Select as SelectRoot, SelectButton } from '@/components/shadcn/select'
 import { Check, ChevronDown, ScrollText } from '@iii-workers/icons'
+import * as Primitive from '@ui-sdk/react/select'
 import { useCallback, useEffect, useId, useState } from 'react'
-import { SelectContent, SelectTrigger } from '@/components/shadcn/select'
+import {
+  SelectButton,
+  SelectContent,
+  Select as SelectRoot,
+  SelectTrigger,
+} from '@/components/shadcn/select'
 import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import { Pressable } from '@/components/ui/Pressable'
 import { Select } from '@/components/ui/Select'
@@ -52,6 +56,7 @@ function PromptItem({
 }) {
   return (
     <Primitive.SelectItem
+      label={label}
       value={value}
       className={cn(
         'relative flex cursor-pointer items-start gap-2 rounded-md py-2 pr-8 pl-2 outline-none select-none',
@@ -297,6 +302,14 @@ export function SystemPromptPicker({
 
   return (
     <SelectRoot
+      items={[
+        { value: 'default', label: 'Default' },
+        ...(entries ?? []).map(({ name }) => ({
+          value: choiceToValue({ named: name }),
+          label: name,
+        })),
+        ...(allowCustom ? [{ value: 'custom', label: 'Custom' }] : []),
+      ]}
       value={choiceToValue(value.choice)}
       onValueChange={(next) => handleValueChange(next ?? 'default')}
       onOpenChange={handleOpenChange}

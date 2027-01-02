@@ -1,6 +1,10 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { StrategyToggle, SystemPromptPickerPanel } from './SystemPromptPicker'
+import {
+  StrategyToggle,
+  SystemPromptPicker,
+  SystemPromptPickerPanel,
+} from './SystemPromptPicker'
 import { DEFAULT_SYSTEM_PROMPT_STATE } from './system-prompt-selection'
 
 describe('system prompt strategy', () => {
@@ -43,4 +47,17 @@ describe('system prompt strategy', () => {
     expect(options).toContain('Custom')
     expect(options).toContain('aria-hidden="true"')
   })
+})
+
+it('names the closed inline prompt picker without opening its list', () => {
+  const html = renderToStaticMarkup(
+    <SystemPromptPicker
+      value={DEFAULT_SYSTEM_PROMPT_STATE}
+      appearance="inline"
+      onChange={() => {}}
+    />,
+  )
+  expect(html).toContain('role="combobox"')
+  expect(html).toContain('system prompt, current prompt:')
+  expect(html).not.toContain('role="listbox"')
 })
