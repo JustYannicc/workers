@@ -196,3 +196,29 @@ async fn five_crossings_can_retry_and_the_sixth_pauses_until_the_person_resumes(
     );
     lab.activate("/goal resume").await;
 }
+
+#[tokio::test]
+async fn a_start_queued_during_the_settings_change_requires_another_check() {
+    let mut lab = Lab::counting().await;
+    lab.codex_ends("a").await;
+    lab.pause_goal().await;
+    lab.paused().await;
+    let start = json!({"method":"turn/started","params":{"threadId":THREAD,"turn":{"id":"early"}}});
+    Lab::answer_after(
+        &mut lab.codex,
+        &[start],
+        "thread/settings/update",
+        json!({"result":{}}),
+    )
+    .await;
+    let script = [
+        ("turn/interrupt", json!({})),
+        ("thread/backgroundTerminals/clean", json!({})),
+    ];
+    let told = Lab::answers(&mut lab.codex, &script).await;
+    assert_eq!(told[0]["turnId"], "early");
+    lab.still_counting().await;
+    lab.interrupted("early").await;
+    lab.go_on().await;
+    lab.still_counting().await;
+}

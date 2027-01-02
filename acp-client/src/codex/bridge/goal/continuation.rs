@@ -119,9 +119,6 @@ impl Bridge {
         let run = chat.goal.as_mut().expect("active goal");
         if run.checking && goal["status"] == "paused" {
             run.confirmed = true;
-            if chat.crossed.is_none() {
-                self.continue_goal().await;
-            }
         } else {
             chat.goal = None;
             let idle = chat.turn.is_none();
@@ -173,8 +170,6 @@ impl Bridge {
                     chat.goal = None;
                     chat.stopped = true;
                     self.line(TOO_EARLY.into(), true).await;
-                } else if run.confirmed {
-                    self.continue_goal().await;
                 }
                 true
             }
@@ -254,27 +249,49 @@ impl Bridge {
         Ok(true)
     }
 
-    async fn continue_goal(&mut self) {
-        let run = self
-            .chat
-            .as_ref()
-            .and_then(|chat| chat.goal.clone())
-            .expect("paused goal");
-        let why = match self.prepare_goal(&run).await {
-            Ok(false) => return,
-            Err(why) => format!("Goal paused. {why}"),
-            Ok(true) => {
-                let chat = self.chat.as_mut().expect("the open chat");
-                match set(&self.peer, &chat.thread, true, None).await {
-                    Ok(goal) if goal["status"] == "active" => {
-                        chat.goal.as_mut().expect("paused goal").checking = false;
-                        return;
-                    }
-                    Ok(goal) => status(&goal).into(),
-                    Err(error) => {
-                        self.closing = !matches!(error, PeerError::Refused { .. });
-                        format!("Codex couldn't resume the goal. {error}")
-                    }
+    pub(in crate::codex::bridge) fn ready_to_resume(&self) -> bool {
+        self.chat.as_ref().is_some_and(|chat| {
+            chat.crossed.is_none()
+                && chat
+                    .goal
+                    .as_ref()
+                    .is_some_and(|run| run.checking && run.confirmed)
+        })
+    }
+
+    pub(in crate::codex::bridge) async fn continue_goal(&mut self) {
+        let why = loop {
+            let run = self
+                .chat
+                .as_ref()
+                .and_then(|chat| chat.goal.clone())
+                .expect("paused goal");
+            let prepared = self.prepare_goal(&run).await;
+            // A turn already queued when Codex answered the settings request
+            // still crossed the pause. Never mistake it for the one we start.
+            self.catch_up().await;
+            if !self.ready_to_resume() {
+                return;
+            }
+            match prepared {
+                Ok(false) => return,
+                Err(why) => break format!("Goal paused. {why}"),
+                Ok(true) => {}
+            }
+            let chat = self.chat.as_mut().expect("the open chat");
+            let current = chat.goal.as_mut().expect("paused goal");
+            if current.crossings != run.crossings {
+                continue;
+            }
+            match set(&self.peer, &chat.thread, true, None).await {
+                Ok(goal) if goal["status"] == "active" => {
+                    current.checking = false;
+                    return;
+                }
+                Ok(goal) => break status(&goal).into(),
+                Err(error) => {
+                    self.closing = !matches!(error, PeerError::Refused { .. });
+                    break format!("Codex couldn't resume the goal. {error}");
                 }
             }
         };

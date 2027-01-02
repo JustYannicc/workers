@@ -1041,7 +1041,7 @@ impl Bridge {
             let Ok(event) = self.events.try_recv() else {
                 break;
             };
-            self.event(event).await;
+            self.handle_event(event).await;
         }
     }
 
@@ -1077,6 +1077,17 @@ impl Bridge {
     }
 
     async fn event(&mut self, event: Event) {
+        self.handle_event(event).await;
+        // Check once Codex has told us everything it queued with the pause.
+        if self.ready_to_resume() {
+            self.catch_up().await;
+            if self.ready_to_resume() {
+                self.continue_goal().await;
+            }
+        }
+    }
+
+    async fn handle_event(&mut self, event: Event) {
         match event {
             Event::Notification { method, params } => {
                 // By its id, whoever asked.
