@@ -60,7 +60,7 @@ function $chip(node: LexicalNode = $getRoot()): AttachmentNode | undefined {
   return node.getChildren().map($chip).find(Boolean)
 }
 
-it('stores a file again that an undo brings back', async () => {
+async function mount(attachment: Attachment) {
   await act(async () => {
     root.render(
       <Composer
@@ -74,11 +74,22 @@ it('stores a file again that an undo brings back', async () => {
         onSubmit={vi.fn()}
         onAttachmentsChange={onAttachmentsChange}
         initialText="look"
-        initialAttachments={[shot]}
+        initialAttachments={[attachment]}
       />,
     )
     await later()
   })
+}
+
+it('does not load a closed attachment preview', async () => {
+  await mount({ ...shot, dataUrl: 'data:image/png;base64,YWJj' })
+  const preview = document.querySelector('[data-attachment-preview="shot"]')
+  expect(preview).not.toBeNull()
+  expect(preview?.querySelector('img')).toBeNull()
+})
+
+it('stores a file again that an undo brings back', async () => {
+  await mount(shot)
   await edit(() => $getRoot().selectEnd().insertText(' here'))
   await edit(() => $chip()?.remove())
   expect(onAttachmentsChange).toHaveBeenLastCalledWith([], { reason: 'remove' })

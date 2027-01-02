@@ -1,7 +1,7 @@
-import { Tooltip as TooltipPrimitive } from '@base-ui/react/tooltip'
 import { $isCodeNode } from '@lexical/code-core'
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext'
 import { useLexicalNodeSelection } from '@lexical/react/useLexicalNodeSelection'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@ui-sdk/react/tooltip'
 import {
   $createParagraphNode,
   $createTextNode,
@@ -37,6 +37,7 @@ import {
 } from 'lexical'
 import { type JSX, type ReactNode, useContext, useEffect, useRef } from 'react'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
+import { usePopupContainer } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 import type { Attachment } from '@/types/chat'
 import { AttachmentChip } from '../AttachmentChip'
@@ -289,38 +290,34 @@ function AttachmentPreview({
   const src = attachment.type.startsWith('image/')
     ? attachment.dataUrl
     : undefined
+  const container = usePopupContainer()
   if (!src) return <>{children}</>
   return (
-    <TooltipPrimitive.Root>
-      <TooltipPrimitive.Trigger
-        delay={120}
-        closeDelay={0}
-        render={<span className="inline-flex" />}
-      >
+    <Tooltip delay={120} closeDelay={0}>
+      <TooltipTrigger render={<span className="inline-flex" />}>
         {children}
-      </TooltipPrimitive.Trigger>
-      <TooltipPrimitive.Portal>
-        <TooltipPrimitive.Positioner
-          side="top"
-          sideOffset={8}
-          className="isolate z-50"
-        >
-          <TooltipPrimitive.Popup
-            data-attachment-preview={attachment.id}
-            className={cn(
-              NEUTRAL_SURFACE,
-              'origin-(--transform-origin) rounded-lg bg-popover p-1.5 shadow-md ring-1 ring-popover-edge data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
-            )}
-          >
+      </TooltipTrigger>
+      <TooltipContent
+        container={container}
+        side="top"
+        sideOffset={8}
+        data-attachment-preview={attachment.id}
+        className={cn(
+          NEUTRAL_SURFACE,
+          'isolate z-50 origin-(--transform-origin) rounded-lg bg-popover p-1.5 shadow-md ring-1 ring-popover-edge data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
+        )}
+      >
+        {({ open }) =>
+          open && (
             <img
               src={src}
               alt={attachment.name}
               className="block size-37.5 rounded-lg object-cover"
             />
-          </TooltipPrimitive.Popup>
-        </TooltipPrimitive.Positioner>
-      </TooltipPrimitive.Portal>
-    </TooltipPrimitive.Root>
+          )
+        }
+      </TooltipContent>
+    </Tooltip>
   )
 }
 
