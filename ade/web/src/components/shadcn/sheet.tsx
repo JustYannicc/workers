@@ -31,7 +31,8 @@ function PhonePanel(props: React.ComponentProps<'div'>) {
 }
 
 const phonePanelClasses = {
-  drawer: 'top-0 right-0 w-[min(calc(100vw-48px),380px)] bg-popover shadow-floating',
+  drawer:
+    'top-0 right-0 w-[min(calc(100vw-48px),380px)] bg-popover shadow-floating',
   page: 'inset-0 w-screen bg-background',
 }
 

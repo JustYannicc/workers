@@ -44,13 +44,15 @@ function Tooltip({ disabled, onOpenChange, ...props }: Primitive.TooltipProps) {
           if (
             open &&
             control.dismissed &&
-            (details.reason === 'trigger-focus' || details.reason === 'trigger-hover')
+            (details.reason === 'trigger-focus' ||
+              details.reason === 'trigger-hover')
           ) {
             details.cancel()
             return
           }
           onOpenChange?.(open, details)
-          if (!details.canceled) control.dismissed = details.reason === 'escape-key'
+          if (!details.canceled)
+            control.dismissed = details.reason === 'escape-key'
         }}
         {...props}
       />

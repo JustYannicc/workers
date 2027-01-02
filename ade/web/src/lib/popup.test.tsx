@@ -7,7 +7,11 @@ import {
   DropdownMenuContent,
 } from '@/components/shadcn/dropdown-menu'
 import { Popover, PopoverContent } from '@/components/shadcn/popover'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/shadcn/tooltip'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/shadcn/tooltip'
 import { ExtensionScopeProvider } from './ui-scope'
 
 it('renders triggers without any portals even when a document exists', () => {

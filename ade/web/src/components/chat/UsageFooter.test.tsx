@@ -293,7 +293,9 @@ it("a ring's tooltip says the group's two windows", async () => {
     '[data-quota-group="Gemini Models"]',
   )
   await act(async () => {
-    trigger?.dispatchEvent(new PointerEvent('pointerenter', { pointerType: 'mouse' }))
+    trigger?.dispatchEvent(
+      new PointerEvent('pointerenter', { pointerType: 'mouse' }),
+    )
     trigger?.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }))
     await new Promise((resolve) => setTimeout(resolve, 500))
   })

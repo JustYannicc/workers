@@ -30,6 +30,7 @@ import { useMediaQuery } from '@/hooks/use-media-query'
 import { useModelAccounts } from '@/hooks/use-provider-accounts-value'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { bindingMatchesEvent } from '@/lib/keybindings/bindings'
+import { revealListItem } from '@/lib/list-scroll'
 import {
   discoveryBlocksModels,
   type ProviderListEntry,
@@ -44,7 +45,6 @@ import {
 } from '@/lib/pinned-models'
 import { accountOf, ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { connectionKindOf } from '@/lib/provider-connection'
-import { revealListItem } from '@/lib/list-scroll'
 import { saveLastModel, saveLastThinkingLevel } from '@/lib/storage'
 import { playUiSound } from '@/lib/ui-sounds'
 import { cn } from '@/lib/utils'

@@ -3,7 +3,10 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
-import { type ApprovalSettings, approveAlways } from '@/lib/backend/approval-settings'
+import {
+  type ApprovalSettings,
+  approveAlways,
+} from '@/lib/backend/approval-settings'
 import { useApprovalSettings } from './use-approval-settings'
 
 ;(
@@ -66,12 +69,15 @@ it('rolls back only the failed write even before React draws it', async () => {
     await act(async () => {
       void get().approveAlways('state::list', 'other')
       vi.mocked(approveAlways).mockRejectedValueOnce(new Error('offline'))
-      await expect(get().approveAlways('state::list', 'laptop')).rejects.toThrow(
-        'offline',
-      )
+      await expect(
+        get().approveAlways('state::list', 'laptop'),
+      ).rejects.toThrow('offline')
     })
     expect(get().settings.approved_always).toEqual([
-      expect.objectContaining({ namespace: 'other', function_id: 'state::list' }),
+      expect.objectContaining({
+        namespace: 'other',
+        function_id: 'state::list',
+      }),
     ])
   } finally {
     error.mockRestore()

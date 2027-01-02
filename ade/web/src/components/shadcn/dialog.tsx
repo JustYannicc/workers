@@ -164,31 +164,31 @@ function DialogContent({
 function DialogDismiss() {
   const [open, setOpen] = React.useState(false)
   return (
-          <Tooltip open={open} onOpenChange={setOpen}>
-            <TooltipTrigger
-              render={
-                <Primitive.DialogClose
-                  onFocus={(event) => {
-                    // The dialog can place initial focus here without a Tab.
-                    if (event.currentTarget.matches(':focus-visible')) setOpen(true)
-                  }}
-                  onBlur={() => setOpen(false)}
-                  data-slot="dialog-close"
-                  render={
-                    <Button
-                      variant="ghost"
-                      className="absolute top-2 right-2 text-muted-foreground hover:text-foreground"
-                      size="icon-sm"
-                    />
-                  }
-                />
-              }
-            >
-              <XIcon />
-              <span className="sr-only">Close</span>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">Close</TooltipContent>
-          </Tooltip>
+    <Tooltip open={open} onOpenChange={setOpen}>
+      <TooltipTrigger
+        render={
+          <Primitive.DialogClose
+            onFocus={(event) => {
+              // The dialog can place initial focus here without a Tab.
+              if (event.currentTarget.matches(':focus-visible')) setOpen(true)
+            }}
+            onBlur={() => setOpen(false)}
+            data-slot="dialog-close"
+            render={
+              <Button
+                variant="ghost"
+                className="absolute top-2 right-2 text-muted-foreground hover:text-foreground"
+                size="icon-sm"
+              />
+            }
+          />
+        }
+      >
+        <XIcon />
+        <span className="sr-only">Close</span>
+      </TooltipTrigger>
+      <TooltipContent side="bottom">Close</TooltipContent>
+    </Tooltip>
   )
 }
 

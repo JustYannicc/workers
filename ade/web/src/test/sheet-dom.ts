@@ -24,7 +24,7 @@ if (!globalThis.IntersectionObserver) {
 }
 
 if (!Element.prototype.animate) {
-  Element.prototype.animate = function () {
+  Element.prototype.animate = () => {
     let cancelled = false
     const animation = {
       cancel() {
@@ -34,7 +34,11 @@ if (!Element.prototype.animate) {
       play() {},
     } as Animation
     queueMicrotask(() => {
-      if (!cancelled) animation.onfinish?.call(animation, new Event('finish') as AnimationPlaybackEvent)
+      if (!cancelled)
+        animation.onfinish?.call(
+          animation,
+          new Event('finish') as AnimationPlaybackEvent,
+        )
     })
     return animation
   }

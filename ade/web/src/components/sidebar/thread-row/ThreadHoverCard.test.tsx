@@ -32,7 +32,9 @@ describe('the hover card', () => {
     act(async () => void (await vi.runOnlyPendingTimersAsync()))
   const open = async (target: Element) => {
     await act(async () => {
-      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }),
+      )
       ;(target as HTMLElement).focus()
     })
     await settle()
@@ -128,7 +130,10 @@ describe('unsent words', () => {
     await act(async () => {
       for (const type of ['pointerenter', 'pointermove'])
         pen.dispatchEvent(
-          new PointerEvent(type, { pointerType: 'mouse', bubbles: type === 'pointermove' }),
+          new PointerEvent(type, {
+            pointerType: 'mouse',
+            bubbles: type === 'pointermove',
+          }),
         )
       await vi.advanceTimersByTimeAsync(700)
     })
