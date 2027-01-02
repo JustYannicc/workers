@@ -34,14 +34,14 @@
   .control-plane-tiles {
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));
-    gap: 8px;
+    gap: max(8px, var(--spacing-group-gap, 0px));
     margin: 18px 0;
   }
   .control-plane-tile {
     padding: 12px 14px;
     border-radius: var(--radius-md);
     background: var(--color-panel-raised);
-    box-shadow: 0 0 0 1px var(--color-edge);
+    box-shadow: 0 0 0 1px var(--color-card-frame, var(--color-edge));
   }
   .control-plane-tile strong {
     display: block;
@@ -53,13 +53,13 @@
   .control-plane-columns {
     display: grid;
     grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
-    gap: 16px;
+    gap: max(16px, var(--spacing-group-gap, 0px));
     align-items: start;
   }
   .control-plane-stack {
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: max(16px, var(--spacing-group-gap, 0px));
     min-width: 0;
   }
   .control-plane-section-title {
@@ -86,7 +86,7 @@
     gap: 12px;
     margin-top: 8px;
     padding: 16px;
-    border: 1px solid var(--color-edge);
+    border: 1px solid var(--color-card-frame, var(--color-edge));
     border-radius: var(--radius-md);
     background: var(--color-surface);
     overflow-wrap: anywhere;
@@ -342,7 +342,7 @@
     min-height: 0;
     min-width: 0;
     gap: 1px;
-    background: var(--color-edge);
+    background: var(--color-row-line, var(--color-edge));
   }
   .control-plane-needs-rail {
     padding: 12px 8px;
@@ -354,7 +354,7 @@
   .control-plane-sources {
     margin: 16px 8px 0;
     padding-top: 12px;
-    box-shadow: inset 0 1px 0 var(--color-edge);
+    box-shadow: inset 0 1px 0 var(--color-row-line, var(--color-edge));
     color: var(--color-ink-faint);
     font-size: 12px;
   }
@@ -573,7 +573,7 @@
   }
   .control-plane-log-row {
     padding: 12px;
-    box-shadow: inset 0 1px 0 var(--color-edge);
+    box-shadow: inset 0 1px 0 var(--color-row-line, var(--color-edge));
   }
   .control-plane-log-row h3,
   .control-plane-log-row p {
@@ -754,7 +754,7 @@
   width: 100%;
   min-height: 36px;
   padding: 0 12px;
-  border-top: 1px solid var(--color-edge);
+  border-top: 1px solid var(--color-row-line, var(--color-edge));
   color: var(--color-ink);
   font-size: 12px;
   text-align: left;
@@ -933,7 +933,7 @@
 }
 [data-iii-ui="control-plane"] .control-plane-section .control-plane-row {
   padding: 12px;
-  box-shadow: inset 0 1px 0 var(--color-edge);
+  box-shadow: inset 0 1px 0 var(--color-row-line, var(--color-edge));
 }
 [data-iii-ui="control-plane"] .control-plane-section .control-plane-row + .control-plane-row {
   margin-top: 0;
@@ -949,7 +949,7 @@
   width: 88px;
 }
 [data-iii-ui="control-plane"] .control-plane-board-column {
-  box-shadow: inset 0 1px 0 var(--color-edge);
+  box-shadow: inset 0 1px 0 var(--color-row-line, var(--color-edge));
 }
 [data-iii-ui="control-plane"] .control-plane-board-column:first-child {
   box-shadow: none;
@@ -1023,7 +1023,7 @@
 /* Tabs row: on the page gutter, a full-width hairline, a 2px ink underline on the active tab. */
 [data-iii-ui="control-plane"] .control-plane-desktop-nav {
   padding: 0 20px;
-  box-shadow: inset 0 -1px 0 var(--color-edge);
+  box-shadow: inset 0 -1px 0 var(--color-row-line, var(--color-edge));
 }
 [data-iii-ui="control-plane"] .control-plane-desktop-nav [role="tablist"] {
   height: 40px;
