@@ -157,7 +157,7 @@ const BASE_FIELDS: SettingsSearchField[] = [
     key: 'own-css',
     label: 'Your own CSS',
     trail: ['Appearance'],
-    description: 'For the text of the chat and the list of chats.',
+    description: 'For one style or for all of them.',
     keywords: ['custom css', 'style', 'font', 'colors', 'stylesheet'],
     anchor: A.ownCss,
   },

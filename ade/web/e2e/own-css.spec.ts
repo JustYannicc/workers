@@ -64,7 +64,7 @@ const TYPES: Record<string, string> = {
 
 interface Fixture {
   showPage(dialog: boolean): void
-  drawCss(css: string): void
+  drawCss(css: string, forStyle?: string): void
   checkCss(css: string): { rules: string; leftOut: string[] }
 }
 
@@ -94,8 +94,11 @@ async function open(page: Page, dialog = false): Promise<string[]> {
   return left
 }
 
-const drawCss = (page: Page, css: string) =>
-  page.evaluate((text) => (window as unknown as Fixture).drawCss(text), css)
+const drawCss = (page: Page, css: string, forStyle = '') =>
+  page.evaluate(
+    ([every, one]) => (window as unknown as Fixture).drawCss(every, one),
+    [css, forStyle],
+  )
 const checkCss = (page: Page, css: string) =>
   page.evaluate((text) => (window as unknown as Fixture).checkCss(text), css)
 
@@ -152,7 +155,7 @@ test('no rule changes an approval, wherever it stands', async ({ page }) => {
   const before = await card.screenshot()
   expect((await card.screenshot()).equals(before)).toBe(true)
   for (const css of HOSTILE) {
-    await drawCss(page, css)
+    await drawCss(page, css, css)
     const after = await card.screenshot()
     expect(after.equals(before), css).toBe(true)
   }
@@ -223,6 +226,22 @@ test('it draws what it may, where it may, and names the rest', async ({
   // Off again: nothing of it is left.
   await drawCss(page, '')
   await expect(heading).not.toHaveCSS('color', 'rgb(1, 2, 3)')
+})
+
+test('what is for the style alone wins over what is for every style', async ({
+  page,
+}) => {
+  await open(page)
+  const every = `[data-own-css="reply"] { color: rgb(1, 2, 3) !important }
+    h2 { letter-spacing: 2px }`
+  const words = page.getByText('I wait for your answer.')
+  const heading = page.getByRole('heading', { name: 'The plan' })
+  await drawCss(page, every, '[data-own-css="reply"] { color: rgb(4, 5, 6) }')
+  await expect(words).toHaveCSS('color', 'rgb(4, 5, 6)')
+  await expect(heading).toHaveCSS('letter-spacing', '2px')
+  // With another style only what is for all of them is left.
+  await drawCss(page, every)
+  await expect(words).toHaveCSS('color', 'rgb(1, 2, 3)')
 })
 
 test('what one would type works, though the console sets the same', async ({

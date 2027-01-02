@@ -71,6 +71,10 @@ const root = createRoot(document.getElementById('root') as HTMLElement)
 
 Object.assign(window, {
   showPage: (dialog: boolean) => root.render(<Page dialog={dialog} />),
-  drawCss: (css: string) => applyOwnCss({ on: css !== '', css }),
+  drawCss: (css: string, forStyle = '') =>
+    applyOwnCss(
+      { on: true, css, styles: { 'ade:calm': forStyle } },
+      'ade:calm',
+    ),
   checkCss: (css: string) => checkOwnCss(css),
 })

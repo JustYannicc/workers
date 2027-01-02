@@ -326,6 +326,7 @@ export function ConsoleSettingsTab({
       >
         <SettingsList>
           <StyleRow />
+          <OwnCssRow onDirtyChange={onDirtyChange} />
           <SettingsRow
             id={GENERAL_ANCHOR.theme}
             label="Interface theme"
@@ -358,7 +359,6 @@ export function ConsoleSettingsTab({
           <AppearanceRows />
           <ChatPictureRow />
           <DateTimeRows />
-          <OwnCssRow onDirtyChange={onDirtyChange} />
         </SettingsList>
       </SettingsSection>
 

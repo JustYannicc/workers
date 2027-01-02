@@ -15,13 +15,19 @@ import { isFilledIn, whyNot } from './allowed'
  */
 export interface OwnCssPrefs {
   on: boolean
+  /** What counts with every style. */
   css: string
+  /** What counts with one style alone, by the key it is chosen with. */
+  styles: Readonly<Record<string, string>>
 }
 
 export const OWN_CSS_KEY = 'iii-own-css'
 export const MAX_OWN_CSS = 20_000
 const MAX_RULES = 300
 const MAX_SELECTOR = 500
+const MAX_STYLES = 50
+/** As styles are chosen: `ade:NAME`, or `WORKER/ID`. */
+const STYLE_KEY = /^(?:ade:|[^\s/:]{1,120}\/)[a-z][a-z0-9-]{0,79}$/
 
 /** The parts of the page it reaches, by the value of `data-own-css`. */
 export const OWN_CSS_PLACES = {
@@ -33,13 +39,21 @@ export const OWN_CSS_PLACES = {
 
 export type OwnCssPlace = keyof typeof OWN_CSS_PLACES
 
+const isText = (css: unknown): css is string =>
+  typeof css === 'string' && css.length <= MAX_OWN_CSS
+
 const store = createPrefStore<OwnCssPrefs>({
   key: OWN_CSS_KEY,
   event: 'iii:own-css',
-  defaults: { on: false, css: '' },
-  parse: ({ on, css }) => ({
+  defaults: { on: false, css: '', styles: {} },
+  parse: ({ on, css, styles }) => ({
     on: on === true,
-    css: typeof css === 'string' && css.length <= MAX_OWN_CSS ? css : '',
+    css: isText(css) ? css : '',
+    styles: Object.fromEntries(
+      Object.entries(styles ?? {})
+        .filter(([key, text]) => STYLE_KEY.test(key) && text && isText(text))
+        .slice(-MAX_STYLES),
+    ),
   }),
 })
 
@@ -47,11 +61,32 @@ export const readOwnCss = store.read
 export const writeOwnCss = store.write
 export const useOwnCss = store.useValue
 
+/** The text for one style, or for every style without a key. */
+export const ownCssOf = (
+  { css, styles }: OwnCssPrefs,
+  style: string | null,
+): string => (style === null ? css : (styles[style] ?? ''))
+
+/** Turned on with it, as whoever presses "Use it" wants to see it. */
+export function saveOwnCss(style: string | null, text: string): void {
+  if (style === null) {
+    store.write({ css: text, on: true })
+    return
+  }
+  // Last, so that it is never the one that goes once there are too many.
+  const { [style]: _, ...others } = store.read().styles
+  store.write({ styles: { ...others, [style]: text }, on: true })
+}
+
 /** Whether the browser keeps it for the next opening. */
 export function ownCssIsKept(): boolean {
   try {
     const kept = JSON.parse(localStorage.getItem(OWN_CSS_KEY) ?? '{}')
-    return (kept.css ?? '') === store.read().css
+    const { css, styles } = store.read()
+    return (
+      (kept.css ?? '') === css &&
+      JSON.stringify(kept.styles ?? {}) === JSON.stringify(styles)
+    )
   } catch {
     return false
   }
@@ -246,18 +281,43 @@ export function ownCssSheet(css: string): CSSStyleSheet | null {
   return more.length === 0 && only instanceof CSSScopeRule ? sheet : null
 }
 
-let drawn: CSSStyleSheet | null = null
+/**
+ * What counts while `style` is on the page. The text for that style comes
+ * first: all of it is important, and among important layers the earlier wins.
+ */
+export const ownCssWith = (prefs: OwnCssPrefs, style: string): string[] =>
+  prefs.on
+    ? [ownCssOf(prefs, style), prefs.css].filter((text) => text !== '')
+    : []
 
-export function applyOwnCss({ on, css }: OwnCssPrefs): void {
-  if (!canUseOwnCss()) return
-  const others = document.adoptedStyleSheets.filter((one) => one !== drawn)
-  drawn = on && css ? ownCssSheet(css) : null
-  document.adoptedStyleSheets = drawn ? [...others, drawn] : others
+let drawn: { texts: string; sheets: CSSStyleSheet[] } = {
+  texts: '[]',
+  sheets: [],
 }
 
-/** Draw what is stored and follow it, here and from another tab. */
-export function startOwnCss(): () => void {
-  const apply = () => applyOwnCss(readOwnCss())
+export function applyOwnCss(prefs: OwnCssPrefs, style: string): void {
+  if (!canUseOwnCss()) return
+  const wanted = ownCssWith(prefs, style)
+  const texts = JSON.stringify(wanted)
+  if (texts === drawn.texts) return
+  const others = document.adoptedStyleSheets.filter(
+    (one) => !drawn.sheets.includes(one),
+  )
+  const sheets = wanted.map(ownCssSheet).filter((sheet) => sheet !== null)
+  drawn = { texts, sheets }
+  document.adoptedStyleSheets = [...others, ...sheets]
+}
+
+/** Draw what is stored and follow it, here and from another tab, and the
+ *  style on the page with it. */
+export function startOwnCss(style: {
+  key(): string
+  subscribe(onChange: () => void): () => void
+}): () => void {
+  const apply = () => applyOwnCss(readOwnCss(), style.key())
   apply()
-  return store.subscribe(apply)
+  const offs = [store.subscribe(apply), style.subscribe(apply)]
+  return () => {
+    for (const off of offs) off()
+  }
 }

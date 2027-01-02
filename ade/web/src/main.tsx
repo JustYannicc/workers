@@ -62,7 +62,10 @@ subscribeColors(() => {
 })
 styleKind.subscribe(repaintStyle)
 startChatPicture()
-startOwnCss()
+startOwnCss({
+  key: () => styleKind.view().wanted,
+  subscribe: styleKind.subscribe,
+})
 
 // Refresh buttons everywhere (console and worker pages) turn when pressed.
 installRefreshTurn()
