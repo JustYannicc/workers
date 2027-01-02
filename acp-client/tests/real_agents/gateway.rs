@@ -1,4 +1,6 @@
 //! The real fx, Goose and Kilo with the worker's relay and a gateway on a free loopback port.
+#[path = "antigravity.rs"]
+mod antigravity;
 #[path = "asking.rs"]
 mod asking;
 #[path = "profiles.rs"]
@@ -32,18 +34,28 @@ struct Gateway {
     lists: Vec<String>,
     posts: Vec<(String, Value)>,
     spent: bool,
+    marker_dir: Option<PathBuf>,
 }
 type Shared = Arc<Mutex<Gateway>>;
 
 fn models(query: &str) -> Value {
     let mut models = MODELS.to_vec();
+    if std::env::var("REAL_AGENT").as_deref() == Ok("antigravity") {
+        models.extend([
+            (antigravity::MAIN, "google"),
+            ("gemini-never-advertised", "google"),
+        ]);
+        if std::env::var_os("TOLD_NO_SIDE").is_none() {
+            models.push((antigravity::SIDE, "google"));
+        }
+    }
     if std::env::var("REAL_AGENT").is_ok_and(|agent| profiles::entry(&agent).is_some()) {
         models.push(("pictures/one", "other"));
     }
     let rows: Vec<_> = models.iter().map(|(id, owner)| {
         let picture = *id=="pictures/one";
         let reads = if picture {json!(["text","image"])} else {json!(["text"])};
-        let window = if std::env::var("REAL_AGENT").as_deref()==Ok("gemini"){1_048_576}else if picture {96000} else {128000};
+        let window = if matches!(std::env::var("REAL_AGENT").as_deref(), Ok("gemini" | "antigravity")){1_048_576}else if picture {96000} else {128000};
         if query.starts_with("client_version=") {
             json!({"slug":id,"context_window":window,"max_tokens":8192,"visibility":"list","input_modalities":reads,"default_reasoning_level":"low"})
         } else if query == "limit=1000" {
@@ -110,7 +122,7 @@ async fn reply(state: Shared, req: Request<Incoming>) -> Result<Response<Body>, 
             .unwrap());
     }
     let (mime, answer) = if path.starts_with("/v1beta/models/") {
-        streams::gemini(path, &request)
+        streams::gemini(path, &request, state.marker_dir.as_deref())
     } else {
         streams::answer(path, &request)
     };

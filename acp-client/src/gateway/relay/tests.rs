@@ -282,7 +282,12 @@ async fn gemini_uses_the_selected_model_and_its_own_header() {
     for action in ["generateContent", "streamGenerateContent", "countTokens"] {
         let (gateway, listener) = gateway().await;
         let relay = relay(&gateway).await;
-        let pass = relay.issue(Some(Arc::from("pictures/one"))).unwrap();
+        let pass = relay
+            .issue(Some(Gemini {
+                model: Arc::from("pictures/one"),
+                side: None,
+            }))
+            .unwrap();
         let path = format!("/v1beta/models/pictures/one:{action}");
         let served = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
@@ -310,7 +315,10 @@ async fn gemini_uses_the_selected_model_and_its_own_header() {
 fn gemini_routes_are_separate_from_other_providers() {
     let route = Route {
         limit: watch::channel(None).0,
-        gemini: Some(Arc::from("chat")),
+        gemini: Some(Gemini {
+            model: Arc::from("chat"),
+            side: None,
+        }),
     };
     for other in [
         "/v1internal:generateContent",
@@ -327,4 +335,25 @@ fn gemini_routes_are_separate_from_other_providers() {
         ..route
     };
     assert!(!ordinary.accepts(&GOOGLE, path));
+}
+
+// A side request must not grant access to every Gemini model.
+#[test]
+fn only_a_listed_side_model_can_join_the_selected_model() {
+    use super::super::antigravity::SIDE;
+
+    for listed in [false, true] {
+        let route = Route {
+            limit: watch::channel(None).0,
+            gemini: Some(Gemini {
+                model: Arc::from("gemini-main"),
+                side: listed.then_some(SIDE),
+            }),
+        };
+        let side = format!("/v1beta/models/{SIDE}:generateContent");
+        assert_eq!(route.accepts(&GOOGLE, &side), listed);
+        assert!(!route.accepts(&header::AUTHORIZATION, &side));
+        assert!(route.accepts(&GOOGLE, "/v1beta/models/gemini-main:streamGenerateContent"));
+        assert!(!route.accepts(&GOOGLE, "/v1beta/models/gemini-other:generateContent"));
+    }
 }

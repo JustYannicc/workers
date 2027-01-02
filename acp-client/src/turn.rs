@@ -1210,6 +1210,14 @@ impl Turn {
         let params = wire::initialize_params(offer);
         let init = self.call(process, "initialize", params).await?;
         values.absorb_initialize(&init);
+        if self.profile_model.is_some()
+            && let Some(profile) = Profile::of(&self.entry)
+            && let Some((method, params)) = profile
+                .login(&values, process.rpc.wire())
+                .map_err(Failure::Other)?
+        {
+            self.call(process, method, params).await?;
+        }
         let v2 = process.rpc.wire() == Wire::V2;
         if !direct || self.manager.app_server_of(&self.entry).is_some() {
             self.learn(true, |c| {
@@ -1613,7 +1621,7 @@ impl Turn {
             None => self.own_effort(live).await,
         };
         let strict_profile = self.profile_model.is_some()
-            && (habits.is_goose() || live.gateway.as_ref().is_some_and(|g| g.fixed.is_some()));
+            && Profile::of(&self.entry).is_some_and(Profile::confirm_effort);
         self.apply_value(live, OptionKind::Effort, effort.clone())
             .await?;
         self.apply_options(live, false).await?;

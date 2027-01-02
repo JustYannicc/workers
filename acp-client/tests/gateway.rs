@@ -2,6 +2,8 @@
 //! OpenCode 2, Kilo, fx, Goose and pi start with the models of a gateway of the person's, and
 //! nothing else about them changes.
 
+#[path = "gateway/antigravity.rs"]
+mod antigravity;
 #[path = "gateway/asking.rs"]
 mod asking;
 #[path = "gateway/fx.rs"]
@@ -48,6 +50,15 @@ fn gateway_models(up: Arc<AtomicBool>, multiple: bool) -> Value {
 }
 
 fn gateway_reply(up: Arc<AtomicBool>, multiple: bool, used: Option<Arc<AtomicUsize>>) -> Value {
+    gateway_with_names(up, multiple, used, &[])
+}
+
+fn gateway_with_names(
+    up: Arc<AtomicBool>,
+    multiple: bool,
+    used: Option<Arc<AtomicUsize>>,
+    names: &'static [&'static str],
+) -> Value {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -94,6 +105,15 @@ fn gateway_reply(up: Arc<AtomicBool>, multiple: bool, used: Option<Arc<AtomicUsi
                 false => json!({"data": [{"id": "gpt-6.3-astra", "owned_by": "openai",
                     "reasoning_efforts": [{"value": "low"}, {"value": "high"}]}]}),
             };
+            for id in names {
+                if let Some(list) = body["models"].as_array_mut() {
+                    list.push(model(id, "list"));
+                } else {
+                    body["data"].as_array_mut().unwrap().push(json!({
+                        "id":id,"owned_by":"google","reasoning_efforts":[{"value":"low"},{"value":"high"}]
+                    }));
+                }
+            }
             if multiple {
                 for (id, owner) in [("anthropic/m", "anthropic"), ("chat/m", "another")] {
                     if let Some(list) = body["models"].as_array_mut() {

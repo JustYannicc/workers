@@ -74,14 +74,20 @@ struct Way {
 type Limit = watch::Sender<Option<String>>;
 
 #[derive(Clone)]
+pub(super) struct Gemini {
+    pub model: Arc<str>,
+    pub side: Option<&'static str>,
+}
+
+#[derive(Clone)]
 struct Route {
     limit: Limit,
-    gemini: Option<Arc<str>>,
+    gemini: Option<Gemini>,
 }
 
 impl Route {
     fn accepts(&self, signed: &HeaderName, path: &str) -> bool {
-        let Some(model) = &self.gemini else {
+        let Some(models) = &self.gemini else {
             return *signed != GOOGLE && ASKS.contains(&path);
         };
         let Some((name, action)) = path
@@ -91,7 +97,7 @@ impl Route {
             return false;
         };
         *signed == GOOGLE
-            && name == model.as_ref()
+            && (name == models.model.as_ref() || Some(name) == models.side)
             && matches!(
                 action,
                 "generateContent" | "streamGenerateContent" | "countTokens"
@@ -179,7 +185,7 @@ impl Relay {
         self.issue(None)
     }
 
-    pub(super) fn issue(&self, gemini: Option<Arc<str>>) -> Result<Pass, String> {
+    pub(super) fn issue(&self, gemini: Option<Gemini>) -> Result<Pass, String> {
         let mut bytes = [0; 32];
         getrandom::fill(&mut bytes).map_err(|_| "No word could be made.".to_string())?;
         let word: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();

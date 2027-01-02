@@ -241,6 +241,16 @@ async fn talk(
     let params = wire::initialize_params(offer);
     let init = call(agent, "initialize", params, timings.initialize).await?;
     cache.absorb_initialize(&init);
+    let gateway_profile = spec.env.contains_key(crate::gateway::WORD)
+        && spec.env.get(crate::gateway::WORD) != entry.env.get(crate::gateway::WORD);
+    let profile = crate::gateway::profile::Kind::of(entry).filter(|_| gateway_profile);
+    if let Some(kind) = profile
+        && let Some((method, params)) = kind
+            .login(cache, agent.rpc.wire())
+            .map_err(Failure::Other)?
+    {
+        call(agent, method, params, timings.auth_status).await?;
+    }
     let asked = cache.caps.auth_status;
     if asked {
         // Not through `call`: its `-32000` is sign-in, which this method must
@@ -300,8 +310,7 @@ async fn talk(
     let goose_profile = crate::habits::Habits::of(entry).is_goose()
         && spec.env.contains_key(crate::gateway::WORD)
         && spec.env.get("GOOSE_PATH_ROOT") != entry.env.get("GOOSE_PATH_ROOT");
-    let separate = spec.env.get(crate::gateway::WORD) != entry.env.get(crate::gateway::WORD)
-        && spec.env.contains_key(crate::gateway::WORD)
+    let separate = gateway_profile
         && ["copilot", "omp"]
             .iter()
             .any(|name| crate::gateway::profile::program(entry, name));
@@ -310,7 +319,7 @@ async fn talk(
         cache,
         session_id,
         timings.close,
-        goose_profile || separate,
+        goose_profile || separate || profile.is_some_and(|p| p.antigravity()),
     )
     .await;
 

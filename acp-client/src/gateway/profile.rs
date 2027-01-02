@@ -79,6 +79,7 @@ pub(crate) struct Kind {
 }
 
 const PROFILES: &[&Kind] = &[
+    &super::antigravity::PROFILE,
     &super::qwen::PROFILE,
     &super::kimi::PROFILE,
     &super::vibe::PROFILE,
@@ -128,6 +129,20 @@ impl Kind {
             Access::Confirm(ask) => Some(ask),
             _ => None,
         }
+    }
+
+    pub(crate) fn login(
+        &self,
+        cache: &AgentCache,
+        wire: crate::wire::Wire,
+    ) -> Result<Option<(&'static str, serde_json::Value)>, String> {
+        self.antigravity()
+            .then(|| super::antigravity::login(cache, wire))
+            .transpose()
+    }
+
+    pub(crate) fn confirm_effort(&self) -> bool {
+        self.name == goose::PROFILE.name || self.pin().is_some() || self.antigravity()
     }
 
     fn root(&self, options: &ManagerOptions) -> PathBuf {
@@ -253,7 +268,12 @@ impl Offer {
             return Ok(None);
         };
         let pass = if kind.gemini {
-            self.relay.issue(Some(Arc::from(model.id.as_str())))?
+            let side = super::antigravity::SIDE;
+            let needs_side = kind.antigravity() && models.iter().any(|m| m.id == side);
+            self.relay.issue(Some(super::relay::Gemini {
+                model: Arc::from(model.id.as_str()),
+                side: needs_side.then_some(side),
+            }))?
         } else {
             self.relay.pass()?
         };
@@ -361,12 +381,14 @@ impl Offer {
                 .iter()
                 .find(|m| includes(m))
                 .expect("the selected provider has a model");
-            if cache.status != ProbeStatus::Ready
-                || !handed.fixed.as_ref().map_or_else(
+            // Antigravity starts on its own default. The turn sets the
+            // selected model and checks it again before the prompt.
+            let connected = kind.antigravity()
+                || handed.fixed.as_ref().map_or_else(
                     || selected(&cache, kind.provider(first.speaks), &(kind.acp_id)(first)),
                     |fixed| fixed.confirmed(&cache),
-                )
-            {
+                );
+            if cache.status != ProbeStatus::Ready || !connected {
                 tracing::warn!(?speaks, "The agent did not take the gateway connection");
                 continue;
             }
@@ -396,7 +418,10 @@ impl Offer {
                     omitted += 1;
                 }
             }
-            if omitted > 0 {
+            if kind.antigravity() {
+                super::antigravity::distinct_models(&mut listed);
+            }
+            if omitted > 0 && !kind.antigravity() {
                 tracing::warn!(
                     omitted,
                     ?speaks,

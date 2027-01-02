@@ -22,6 +22,7 @@ use tempfile::TempDir;
 
 use crate::cache::AgentCache;
 
+mod antigravity;
 mod cline;
 mod copilot;
 mod fast_agent;

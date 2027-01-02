@@ -6,6 +6,7 @@ const PIXEL: &str =
 
 pub(super) fn entry(agent: &str) -> Option<Value> {
     Some(match agent {
+        "antigravity" => json!({"command":"agy","args":["acp"]}),
         "qwen" => json!({"command":"qwen","args":["--acp","--experimental-skills"]}),
         "kimi" => json!({"command":"kimi","args":["acp"]}),
         "vibe" => json!({"command":"vibe-acp","args":[]}),
@@ -18,7 +19,7 @@ pub(super) fn entry(agent: &str) -> Option<Value> {
     })
 }
 
-async fn message(
+pub(super) async fn message(
     real: &Real,
     session: &str,
     turn: &str,
@@ -49,7 +50,7 @@ async fn message(
 #[ignore = "tests/real-profiles.sh pinned or latest with the name of an agent"]
 async fn gateway_profile() {
     let agent = std::env::var("REAL_AGENT").unwrap();
-    if entry(&agent).is_none() {
+    if agent == "antigravity" || entry(&agent).is_none() {
         return;
     }
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
