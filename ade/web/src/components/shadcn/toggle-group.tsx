@@ -1,8 +1,12 @@
-import { Toggle as TogglePrimitive } from '@base-ui/react/toggle'
-import { ToggleGroup as ToggleGroupPrimitive } from '@base-ui/react/toggle-group'
+import {
+  ToggleGroup as Group,
+  Toggle as TogglePrimitive,
+} from '@ui-sdk/react/toggle'
 import type { VariantProps } from 'class-variance-authority'
 import * as React from 'react'
 import { toggleVariants } from '@/components/shadcn/toggle'
+import { axisAttributes, controlRender } from '@/lib/control'
+import type { StyledPart } from '@/lib/popup'
 import { cn } from '@/lib/utils'
 
 const ToggleGroupContext = React.createContext<
@@ -24,19 +28,28 @@ function ToggleGroup({
   spacing = 2,
   orientation = 'horizontal',
   children,
+  value,
+  defaultValue,
+  loopFocus = true,
   ...props
-}: ToggleGroupPrimitive.Props &
-  VariantProps<typeof toggleVariants> & {
+}: Omit<StyledPart<typeof Group>, 'value' | 'defaultValue'> & {
+  value?: readonly string[]
+  defaultValue?: readonly string[]
+  loopFocus?: boolean
+} & VariantProps<typeof toggleVariants> & {
     spacing?: number
     orientation?: 'horizontal' | 'vertical'
   }) {
   return (
-    <ToggleGroupPrimitive
-      data-slot="toggle-group"
+    <Group
+      value={value && [...value]}
+      defaultValue={defaultValue && [...defaultValue]}
+      orientation={orientation}
+      loop={loopFocus}
+      {...axisAttributes(orientation)}
       data-variant={variant}
       data-size={size}
       data-spacing={spacing}
-      data-orientation={orientation}
       style={{ '--gap': spacing } as React.CSSProperties}
       className={cn(
         'group/toggle-group flex w-fit flex-row items-center gap-[--spacing(var(--gap))] rounded-lg data-[size=sm]:rounded-sm data-vertical:flex-col data-vertical:items-stretch',
@@ -49,7 +62,7 @@ function ToggleGroup({
       >
         {children}
       </ToggleGroupContext.Provider>
-    </ToggleGroupPrimitive>
+    </Group>
   )
 }
 
@@ -58,13 +71,19 @@ function ToggleGroupItem({
   children,
   variant = 'default',
   size = 'default',
+  nativeButton: _nativeButton,
+  render,
+  'data-slot': slot = 'toggle-group-item',
   ...props
-}: TogglePrimitive.Props & VariantProps<typeof toggleVariants>) {
+}: StyledPart<typeof TogglePrimitive> & {
+  nativeButton?: boolean
+  'data-slot'?: string
+} & VariantProps<typeof toggleVariants>) {
   const context = React.useContext(ToggleGroupContext)
 
   return (
     <TogglePrimitive
-      data-slot="toggle-group-item"
+      render={controlRender('button', slot, render)}
       data-variant={context.variant || variant}
       data-size={context.size || size}
       data-spacing={context.spacing}

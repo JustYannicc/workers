@@ -16,6 +16,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { Slider } from './slider'
 import { TickSlider } from '../ui/TickSlider'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from './tabs'
+import { Toggle } from './toggle'
+import { ToggleGroup, ToggleGroupItem } from './toggle-group'
 import { Separator } from './separator'
 
 ;(
@@ -187,4 +189,23 @@ it('moves focus without selecting and keeps tab values distinct', () => {
   expect(change.mock.calls[0][0]).toBe(1)
   expect(second.hasAttribute('data-active')).toBe(true)
   expect(container.querySelector('[role="tabpanel"][data-selected]')?.textContent).toBe('Second')
+})
+
+it('keeps toggle groups list-valued and lets the selected item be released', () => {
+  const changed = vi.fn()
+  const container = mount(
+    <>
+      <Toggle defaultPressed>Watch</Toggle>
+      <ToggleGroup defaultValue={['one']} orientation="vertical" onValueChange={changed} aria-label="Mode">
+        <ToggleGroupItem value="one">One</ToggleGroupItem>
+        <ToggleGroupItem value="two">Two</ToggleGroupItem>
+      </ToggleGroup>
+    </>,
+  )
+  expect(container.querySelector('[data-slot="toggle"][aria-pressed="true"]')).toBeTruthy()
+  const items = container.querySelectorAll<HTMLElement>('[data-vertical] [data-slot="toggle-group-item"]')
+  act(() => items[1].click())
+  expect(changed.mock.calls[0][0]).toEqual(['two'])
+  act(() => items[1].click())
+  expect(changed.mock.calls[1][0]).toEqual([])
 })
