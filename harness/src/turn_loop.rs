@@ -4896,7 +4896,7 @@ pub(crate) async fn end_turn_as(deps: &Deps, session_id: &str, at_limit: bool) {
 
 /// End the session's turn with an error that is no usage limit.
 #[cfg(test)]
-pub(crate) async fn fail_turn(deps: &Deps, session_id: &str) {
+pub(crate) async fn break_off_turn(deps: &Deps, session_id: &str) {
     let mut record = crate::state::get_turn(&deps.iii, session_id, 1000)
         .await
         .unwrap()

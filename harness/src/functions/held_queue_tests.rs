@@ -1005,7 +1005,7 @@ async fn a_failed_answer_holds_what_the_person_queued() {
     for by_message in [false, true] {
         let stack = waiting().await;
 
-        crate::turn_loop::fail_turn(&stack.deps, "s").await;
+        crate::turn_loop::break_off_turn(&stack.deps, "s").await;
 
         let failed = turn(&stack).await;
         assert_eq!(
@@ -1040,7 +1040,7 @@ async fn after_a_failed_answer_what_no_person_sent_goes_on() {
     let sent = handle_call(&stack.deps, request("s", "agent", None, None));
     assert_eq!(sent.await.unwrap().queued, Some(true));
 
-    crate::turn_loop::fail_turn(&stack.deps, "s").await;
+    crate::turn_loop::break_off_turn(&stack.deps, "s").await;
 
     assert_eq!(held(&stack).await, ["e_idem_k1", "e_idem_k2"]);
     assert_eq!(rows(&stack).await.len(), 2);
@@ -1059,7 +1059,7 @@ async fn trying_a_failed_answer_again_takes_what_waited_along() {
             let at = stack.deps.cancels.tick(None);
             hold_session(&stack.deps, "s", at).await.unwrap();
         }
-        crate::turn_loop::fail_turn(&stack.deps, "s").await;
+        crate::turn_loop::break_off_turn(&stack.deps, "s").await;
 
         let req = serde_json::from_value(json!({ "session_id": "s" })).unwrap();
         crate::accounts::retry(&stack.deps, req).await.unwrap();

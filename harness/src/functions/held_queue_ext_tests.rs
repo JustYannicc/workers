@@ -654,7 +654,8 @@ async fn an_agents_failed_answer_holds_what_waits() {
     let mut lost: Vec<Value> = reports.iter().map(|of| of["report"].clone()).collect();
     lost.push(json!({ "status": "failed", "reason": "the connection was lost" }));
     for (lost, by_message) in lost.iter().flat_map(|lost| [(lost, false), (lost, true)]) {
-        let stack = person_stack().await;
+        let stack = Stack::new().await.with_fake_worker().await;
+        foreign_session(&stack);
         write(&stack, "running", "k0").await;
         write(&stack, "first", "k1").await;
 
