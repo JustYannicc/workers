@@ -3,6 +3,9 @@
 use super::*;
 use commands::Goal;
 
+mod continuation;
+pub(super) use continuation::Run;
+
 fn refused(who: &Value) -> Option<&'static str> {
     if who["limited"] == true {
         Some("A chat with limits can't start or resume a goal.")
@@ -74,6 +77,12 @@ impl Bridge {
             Err(error) if unsupported(&error) => return Ok(()),
             answer => answer?,
         };
+        if !matches!(result.get("goal"), Some(Value::Null)) && !result["goal"]["status"].is_string()
+        {
+            return Err(PeerError::Unreadable {
+                method: "thread/goal/get".into(),
+            });
+        }
         if result["goal"]["status"] == "active" {
             chat.stopped = true;
             set(&self.peer, &chat.thread, false, None).await?;
@@ -87,8 +96,12 @@ impl Bridge {
     /// An interrupt alone leaves the goal active on the next message.
     pub(super) async fn stop_goal(&mut self, why: &str) {
         let chat = self.chat.as_mut().expect("a goal has a chat");
-        chat.goal = false;
+        let paused = chat.goal.take().is_some_and(|run| run.checking);
         chat.stopped = true;
+        if paused {
+            self.line(why.to_string(), false).await;
+            return;
+        }
         let message = match set(&self.peer, &chat.thread, false, None).await {
             Ok(_) => why.to_string(),
             Err(error) => {
@@ -141,7 +154,14 @@ impl Bridge {
                     Goal::Set(text) => Some(text),
                     _ => None,
                 };
-                let picked = chat.runs_with(&self.modes, &self.models);
+                let run = Run::new(&params["_iii"]);
+                let picked = match run
+                    .settings(chat, &self.options, &self.modes, &self.models)
+                    .await
+                {
+                    Ok(picked) => picked,
+                    Err(why) => return Ok(Some(why.replace("Goal paused.", "Goal not started."))),
+                };
                 let mut settings = picked.clone();
                 settings.insert("threadId".into(), json!(chat.thread));
                 chat.told = None;
@@ -150,24 +170,13 @@ impl Bridge {
                 chat.told = Some(picked);
                 let result = set(peer, &chat.thread, true, objective).await?;
                 if result["status"] == "active" {
-                    chat.goal = true;
+                    chat.goal = Some(run);
                     return Ok(None);
                 }
                 result
             }
         };
-        chat.goal = false;
+        chat.goal = None;
         Ok(Some(status(&goal).into()))
-    }
-
-    pub(super) async fn goal_update(&mut self, goal: &Value) {
-        let Some(chat) = self.chat.as_mut().filter(|chat| chat.goal) else {
-            return;
-        };
-        if goal["status"] != "active" {
-            chat.goal = false;
-            let idle = chat.turn.is_none();
-            self.line(status(goal).into(), idle).await;
-        }
     }
 }

@@ -119,6 +119,8 @@ impl From<PeerError> for Refusal {
     }
 }
 
+pub type PendingMode = dyn Fn() -> Option<Option<crate::options::OptionValue>> + Send + Sync;
+
 #[derive(Clone, Default)]
 pub struct Options {
     /// The engine `iii` reaches from Codex's shell. That shell can be set to
@@ -132,6 +134,8 @@ pub struct Options {
     /// A folder of skills Codex gets beside those it finds itself, for this
     /// process: nothing is written.
     pub more_skills: Option<PathBuf>,
+    /// A mode picked since the prompt went out. Some(None) means reset.
+    pub pending_mode: Option<Arc<PendingMode>>,
 }
 
 /// An ACP client for the Codex behind `reader`, its output, and `writer`, its
@@ -188,6 +192,12 @@ async fn run(peer: Peer, events: UnboundedReceiver<Event>, agent: DuplexStream, 
     let mut tick = interval(STILL_ASLEEP);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
     while !bridge.closing {
+        let gap = bridge
+            .chat
+            .as_ref()
+            .filter(|c| c.turn.is_none())
+            .and_then(|c| c.goal.as_ref())
+            .map(|g| g.heartbeat);
         tokio::select! {
             line = next_line(&mut bridge.kept, &mut bridge.lines) => match line {
                 Some(line) => bridge.heard(&line).await,
@@ -198,7 +208,8 @@ async fn run(peer: Peer, events: UnboundedReceiver<Event>, agent: DuplexStream, 
                 Some(event) => bridge.event(event).await,
                 None => break,
             },
-            _ = tick.tick() => bridge.still_asleep().await,
+            _ = tick.tick(), if gap.is_none() => bridge.still_asleep().await,
+            () = sleep(gap.unwrap_or(STILL_ASLEEP)), if gap.is_some() => bridge.running().await,
         }
     }
     peer.close();
@@ -299,7 +310,7 @@ struct Chat {
     note: Option<String>,
     /// The turn that runs, by the id its end has.
     turn: Option<String>,
-    goal: bool,
+    goal: Option<goal::Run>,
     /// The same by the id that stops it: a review begins under another one
     /// (tried with 0.156.0 and 0.180.0).
     begun: Option<String>,
@@ -762,7 +773,7 @@ impl Bridge {
             picks,
             note: (!note.is_empty()).then(|| note.join("\n\n")),
             turn: None,
-            goal: false,
+            goal: None,
             begun: None,
             leaked: None,
             plans: (opened["collaborationMode"]["mode"] == "plan").then_some(true),
@@ -955,7 +966,7 @@ impl Bridge {
         let Some(turn) = &chat.turn else {
             return Ok(false);
         };
-        if chat.told.as_ref() != Some(&chat.runs_with(&modes, &models)) {
+        if chat.goal.is_none() && chat.told.as_ref() != Some(&chat.runs_with(&modes, &models)) {
             // One Codex started by itself, with what an earlier message was
             // told: a mode picked since counts from this message on.
             stop(&peer, &chat.thread, chat.begun.as_ref().unwrap_or(turn)).await?;
@@ -1026,7 +1037,7 @@ impl Bridge {
             return;
         };
         chat.stopped = true;
-        let goal = chat.goal;
+        let goal = chat.goal.is_some();
         if goal {
             self.stop_goal("Goal paused. Use `/goal resume` to continue.")
                 .await;
@@ -1121,8 +1132,18 @@ impl Bridge {
                 if chat.turn.is_none() {
                     chat.turn = id.clone();
                 }
+                if chat.goal.as_ref().is_some_and(|goal| goal.checking) {
+                    chat.stopped = true;
+                    chat.goal = None;
+                    self.line(
+                        "Goal paused. A turn started before its permissions could be checked."
+                            .into(),
+                        false,
+                    )
+                    .await;
+                }
                 // A command's turn is known only now: Stop may have come first.
-                if chat.stopped {
+                if let Some(chat) = self.chat.as_ref().filter(|c| c.stopped) {
                     let thread = chat.thread.clone();
                     halt(&self.peer, &thread, id.as_deref()).await;
                 }
@@ -1164,10 +1185,13 @@ impl Bridge {
         chat.leaked = None;
         let turn = &params["turnId"];
         let is_over = params["willRetry"] != true && chat.begun.is_none();
-        if is_over && chat.goal && chat.turn.is_none() {
+        if is_over && chat.goal.is_some() && chat.turn.is_none() {
             chat.turn = turn.as_str().map(str::to_string);
         }
-        if is_over && (chat.turn.is_some() || chat.goal) && chat.turn.as_deref() == turn.as_str() {
+        if is_over
+            && (chat.turn.is_some() || chat.goal.is_some())
+            && chat.turn.as_deref() == turn.as_str()
+        {
             let error = &params["error"];
             self.ended(&json!({"id": turn, "status": "failed", "error": error}))
                 .await;
@@ -1206,13 +1230,20 @@ impl Bridge {
         let cut = turn["status"] != "completed";
         let mut updates = chat.items.finish(cut);
         let thread = chat.thread.clone();
-        let goal = chat.goal;
-        self.withdraw_of(&thread).await;
+        let goal = chat.goal.is_some();
         if goal && !cut {
+            // Before even writing the last items. Codex can start another
+            // turn in less time than a read of the chat's mode takes.
+            let paused = self.hold_goal().await;
+            self.withdraw_of(&thread).await;
             self.updates(updates).await;
-            self.running().await;
+            match paused {
+                Ok(()) => self.running().await,
+                Err(why) => self.line(why, true).await,
+            }
             return;
         }
+        self.withdraw_of(&thread).await;
         if goal {
             let why = match () {
                 _ if turn["status"] == "interrupted" => "Goal paused after an interruption.",
@@ -1332,7 +1363,7 @@ impl Bridge {
 
 impl Chat {
     fn busy(&self) -> bool {
-        self.goal || self.turn.is_some()
+        self.goal.is_some() || self.turn.is_some()
     }
 
     /// What Codex is told to run with.
@@ -1486,6 +1517,7 @@ fn error(error: &Value) -> Value {
 
 #[cfg(test)]
 mod tests {
+    mod between;
     mod goals;
     use super::super::items::tests::turn;
     use super::super::peer::MAX_LINE_BYTES;

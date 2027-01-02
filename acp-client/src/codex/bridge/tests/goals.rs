@@ -1,18 +1,18 @@
 use super::*;
 
-fn goal(status: &str) -> Value {
+pub(super) fn goal(status: &str) -> Value {
     json!({"goal": {"threadId": THREAD, "status": status, "objective": "Count to three",
         "tokensUsed": 12, "timeUsedSeconds": 5}})
 }
 
-fn command(words: &str) -> Value {
+pub(super) fn command(words: &str) -> Value {
     let mut sent = message(&[words]);
     sent["_iii"] = json!({"person": true, "session": "s1"});
     sent
 }
 
 impl Lab {
-    async fn activate(&mut self, words: &str) -> Vec<Value> {
+    pub(super) async fn activate(&mut self, words: &str) -> Vec<Value> {
         let script = [
             ("thread/settings/update", json!({})),
             ("thread/goal/set", goal("active")),
@@ -141,13 +141,13 @@ async fn pause_and_clear_let_the_running_turn_finish() {
 }
 
 impl Lab {
-    fn stop_goal(&self) {
+    pub(super) fn stop_goal(&self) {
         self.rpc
             .notify("session/cancel", json!({"sessionId": THREAD}))
             .unwrap();
     }
 
-    async fn pause_goal(&mut self) {
+    pub(super) async fn pause_goal(&mut self) {
         let pause = [("thread/goal/set", goal("paused"))];
         let told = Lab::answers(&mut self.codex, &pause).await;
         assert_eq!(told[0]["status"], "paused");

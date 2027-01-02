@@ -231,6 +231,10 @@ impl ChatMode {
         option: &AgentOption,
         start: Option<&OptionValue>,
     ) -> Option<OptionValue> {
+        self.narrow(start).filter(|_| follows(option))
+    }
+
+    pub(crate) fn narrow(self, start: Option<&OptionValue>) -> Option<OptionValue> {
         let looser = ["agent-full-access", "agent"];
         let (mode, looser) = match self {
             ChatMode::Manual => ("workspace-write", &looser[..]),
@@ -241,7 +245,7 @@ impl ChatMode {
         let replaces = start.is_none_or(|start| {
             *start == mode || matches!(start, OptionValue::Text(s) if looser.contains(&s.as_str()))
         });
-        (follows(option) && replaces).then_some(mode)
+        replaces.then_some(mode)
     }
 }
 
@@ -254,29 +258,33 @@ pub(crate) fn follows(option: &AgentOption) -> bool {
 /// The chat's permission mode; none without a chat or without approval-gate.
 /// A gate that is there and gives no clear answer counts as `Manual`.
 async fn chat_mode(host: &dyn Host, session_id: &str) -> Option<ChatMode> {
+    read_chat_mode(host, session_id).await.unwrap_or_else(|error| {
+        tracing::warn!(%session_id, %error, "could not read the chat's permission mode, so it counts as manual");
+        Some(ChatMode::Manual)
+    })
+}
+
+/// A goal must distinguish a missing answer from a choice of Manual.
+pub(crate) async fn read_chat_mode(
+    host: &dyn Host,
+    session_id: &str,
+) -> Result<Option<ChatMode>, String> {
     if session_id.is_empty() {
-        return None;
+        return Ok(None);
     }
     let payload = json!({"session_id": session_id});
     let call = host.call(CHAT_MODE_FN, payload, CHAT_MODE_TIMEOUT_MS);
     let limit = std::time::Duration::from_millis(CHAT_MODE_TIMEOUT_MS);
     match tokio::time::timeout(limit, call).await {
-        Ok(Ok(answer)) => Some(
-            match answer.pointer("/settings/mode").and_then(Value::as_str) {
-                Some("full") => ChatMode::Full,
-                Some("auto") => ChatMode::Auto,
-                _ => ChatMode::Manual,
-            },
-        ),
-        Ok(Err(error)) if error.starts_with("remote error (function_not_found)") => None,
-        Ok(Err(error)) => {
-            tracing::warn!(%session_id, %error, "could not read the chat's permission mode, so it counts as manual");
-            Some(ChatMode::Manual)
-        }
-        Err(_) => {
-            tracing::warn!(%session_id, "the chat's permission mode did not come in time, so it counts as manual");
-            Some(ChatMode::Manual)
-        }
+        Ok(Ok(answer)) => match answer.pointer("/settings/mode").and_then(Value::as_str) {
+            Some("full") => Ok(Some(ChatMode::Full)),
+            Some("auto") => Ok(Some(ChatMode::Auto)),
+            Some("manual") => Ok(Some(ChatMode::Manual)),
+            _ => Err("unknown permission mode".into()),
+        },
+        Ok(Err(error)) if error.starts_with("remote error (function_not_found)") => Ok(None),
+        Ok(Err(error)) => Err(error),
+        Err(_) => Err("no answer in time".into()),
     }
 }
 

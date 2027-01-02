@@ -752,7 +752,17 @@ impl Turn {
                 cwd: start,
                 also: &[],
             };
+            let manager = Arc::downgrade(&self.manager);
+            let session = self.req.session_id.clone();
+            let key = entry.key.clone();
             let options = codex::bridge::Options {
+                pending_mode: Some(Arc::new(move || {
+                    let record = manager.upgrade()?.chat_record(&session, &key);
+                    record
+                        .waiting
+                        .contains("mode")
+                        .then(|| record.values.get("mode").cloned())
+                })),
                 iii_url: engine_url.clone(),
                 host: Some(self.manager.host().clone()),
                 off: self.req.tools_off.clone().unwrap_or_default(),
@@ -1730,6 +1740,8 @@ impl Turn {
         if live.tools_off.is_some() {
             params["_iii"] = json!({
                 "session": self.req.session_id, "person": self.req.person,
+                "follow": self.mode_rule.is_some() && self.manager.auto_allow().chat_sets_mode(),
+                "idleMs": turn_idle.as_millis(),
                 "limited": self.req.limited, "delegated": self.req.parent_session_id.is_some(),
             });
         }

@@ -34,6 +34,10 @@ impl Picks {
         picks
     }
 
+    pub(super) fn mode(&self) -> &str {
+        &self.mode
+    }
+
     /// The session's options.
     pub fn options(&self, modes: &Modes, models: &[Model]) -> Value {
         let mut options = vec![modes.option(&self.mode)];

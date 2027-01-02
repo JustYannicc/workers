@@ -1,0 +1,123 @@
+//! A goal between two Codex turns.
+use super::goals::{command, goal};
+use super::*;
+use crate::host::{FunctionDef, Handler, Registration};
+use std::sync::Mutex;
+
+struct Gate(Mutex<Value>);
+
+#[async_trait::async_trait]
+impl Host for Gate {
+    fn register(&self, _: &FunctionDef, _: Handler) -> Box<dyn Registration> {
+        unreachable!()
+    }
+
+    async fn call(&self, method: &str, params: Value, _: u64) -> Result<Value, String> {
+        assert_eq!(method, "approval::get-settings");
+        assert_eq!(params["session_id"], "s1");
+        let mode = self.0.lock().unwrap().clone();
+        Ok(json!({"settings":{"mode":mode}}))
+    }
+}
+
+impl Lab {
+    async fn boundary(&mut self) {
+        self.codex_ends("a").await;
+        self.pause_goal().await;
+        assert!(
+            matches!(self.next().await, Inbound::State { state, .. } if state["state"] == "running")
+        );
+    }
+
+    async fn continued(&mut self) -> Vec<Value> {
+        self.tell("thread/goal/updated", THREAD, goal("paused"))
+            .await;
+        let script = [
+            ("thread/settings/update", json!({})),
+            ("thread/goal/set", goal("active")),
+        ];
+        let told = Lab::answers(&mut self.codex, &script).await;
+        assert_eq!(told[1]["status"], "active");
+        assert!(told[1].get("objective").is_none());
+        told
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_gap_is_busy_and_stop_there_never_resumes_the_goal() {
+    let (mut lab, _) = Lab::open().await;
+    lab.activate("/goal count").await;
+    lab.codex_starts("a").await;
+    lab.boundary().await;
+    tokio::time::advance(STILL_ASLEEP).await;
+    assert!(
+        matches!(lab.next().await, Inbound::State { state, .. } if state["state"] == "running")
+    );
+    lab.stop_goal();
+    Lab::answers(
+        &mut lab.codex,
+        &[("thread/backgroundTerminals/clean", json!({}))],
+    )
+    .await;
+    lab.tell("thread/goal/updated", THREAD, goal("paused"))
+        .await;
+    let (seen, idle) = lab.until_idle().await;
+    assert_eq!(idle["stopReason"], "cancelled");
+    assert!(said(&seen).contains("paused"));
+    // Even a start that crossed the pause is interrupted.
+    lab.tell("turn/started", THREAD, json!({"turn":{"id":"late"}}))
+        .await;
+    let script = [
+        ("turn/interrupt", json!({})),
+        ("thread/backgroundTerminals/clean", json!({})),
+    ];
+    let told = Lab::answers(&mut lab.codex, &script).await;
+    assert_eq!(told[0]["turnId"], "late");
+}
+
+#[tokio::test]
+async fn the_next_turn_uses_a_stricter_mode_and_an_unreadable_one_leaves_the_goal_paused() {
+    for mode in [json!("manual"), Value::Null] {
+        let gate = Arc::new(Gate(Mutex::new(json!("full"))));
+        let (mut lab, _) =
+            Lab::open_on(Lab::with(Some(gate.clone())), Some(json!({"data":[]}))).await;
+        let pick = json!({"sessionId": THREAD, "configId":"mode", "value":"agent-full-access","type":"id"});
+        lab.ask("session/set_config_option", pick, &[])
+            .await
+            .0
+            .unwrap();
+        let mut sent = command("/goal count");
+        sent["_iii"]["follow"] = json!(true);
+        let script = [
+            ("thread/settings/update", json!({})),
+            ("thread/goal/set", goal("active")),
+        ];
+        let (ok, told) = lab.ask("session/prompt", sent, &script).await;
+        ok.unwrap();
+        assert_eq!(told[0]["sandboxPolicy"]["type"], "dangerFullAccess");
+        lab.next().await;
+        lab.codex_starts("a").await;
+        *gate.0.lock().unwrap() = mode.clone();
+        lab.boundary().await;
+        if mode.is_null() {
+            lab.tell("thread/goal/updated", THREAD, goal("paused"))
+                .await;
+            let answer = said(&lab.until_idle().await.0);
+            assert!(
+                answer.contains("paused") && answer.contains("permission mode"),
+                "{answer}"
+            );
+        } else {
+            let told = lab.continued().await;
+            assert_eq!(told[0]["sandboxPolicy"]["type"], "workspaceWrite");
+            assert_eq!(told[0]["approvalsReviewer"], "user");
+            lab.codex_starts("b").await;
+            lab.tell("thread/goal/updated", THREAD, goal("complete"))
+                .await;
+            lab.codex_ends("b").await;
+            let (seen, idle) = lab.until_idle().await;
+            assert!(said(&seen).contains("Goal complete"));
+            assert_eq!(idle["stopReason"], "end_turn");
+        }
+    }
+}
