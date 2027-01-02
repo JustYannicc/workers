@@ -350,7 +350,7 @@ attach)
     printf '%s' "$box" > box.new; mv box.new box
     gone=$over; asks && over=1 || over=
     [ -z "$over" ] || {{ printf '%s' $'\033[2J\033[H'"$(<dialog)"; return; }}
-    [ -z "$gone" ] || [ ! -e late ] || {{ printf '\033[2J\033[H❯ first'; sleep 0.4; }}
+    [ -z "$gone" ] || [ ! -e late ] || {{ printf '\033[2J\033[H❯ first'; wait=$(<late); sleep "${{wait:-0.4}}"; }}
     printf '%s' $'\033[2J\033[H● done\r\n'"$rule"$'\r\n'"$mark $text"$'\r\n'"$rule"$'\r\n'"  $foot"
   }}
   printf '\033[?2004h'; draw
@@ -1112,6 +1112,10 @@ async fn a_message_that_waited_is_not_typed_behind_their_words() {
         rig.ask();
         rig.until("not asked", |_| pane.screen().contains("tab to amend"))
             .await;
+    }
+    // Longer than the worker waits for the prompt to be drawn.
+    if let Ok(seconds) = std::env::var("PUT_BACK_LATE") {
+        std::fs::write(rig.root.join("late"), seconds).unwrap();
     }
     record_calls(&rig.w);
     rig.start("second").await;
