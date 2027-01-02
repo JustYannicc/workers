@@ -224,7 +224,9 @@ export const BottomSheetContent = React.forwardRef<
         <SheetPopup
           ref={ref}
           className={cn(
-            'relative mx-3 mb-3 z-50 flex max-h-[calc(100dvh-1.5rem)] flex-col overflow-hidden overscroll-contain md:hidden',
+            // Scroll snap positions the sheet by its top and offsetHeight,
+            // which excludes the bottom margin used by the flex driver.
+            'relative mx-3 mb-3 data-[driver=scroll-snap]:-mt-3 z-50 flex max-h-[calc(100dvh-1.5rem)] flex-col overflow-hidden overscroll-contain md:hidden',
             'rounded-lg border border-edge bg-panel-raised text-ink shadow-floating',
             'pb-[max(0.75rem,env(safe-area-inset-bottom))] focus:outline-none',
             className,
@@ -237,7 +239,7 @@ export const BottomSheetContent = React.forwardRef<
         >
           <div
             data-sheet-grip=""
-            className="flex h-6 shrink-0 touch-none items-center justify-center"
+            className="flex h-6 shrink-0 touch-pan-y items-center justify-center"
             aria-hidden
           >
             <span className="h-1 w-10 rounded-full bg-ink-ghost/60" />
