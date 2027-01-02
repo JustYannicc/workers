@@ -138,7 +138,13 @@ impl Bridge {
         let id = json!({"threadId": chat.thread});
         let goal = match action {
             Goal::Show => {
-                let result = peer.request("thread/goal/get", id, SHORT).await?;
+                let mut result = peer.request("thread/goal/get", id, SHORT).await?;
+                // A pause to check permissions belongs to the bridge.
+                if result["goal"]["status"] == "paused"
+                    && chat.goal.as_ref().is_some_and(|run| run.checking)
+                {
+                    result["goal"]["status"] = json!("active");
+                }
                 return Ok(Some(show(&result["goal"])));
             }
             Goal::Clear => {

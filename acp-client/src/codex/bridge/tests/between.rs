@@ -265,3 +265,28 @@ async fn a_pause_or_clear_during_the_mode_check_never_restarts_codex() {
         assert!(said(&seen).contains(if clear { "cleared" } else { "paused" }));
     }
 }
+
+#[tokio::test]
+async fn the_goal_is_active_in_the_chat_while_codex_is_paused_for_a_mode_check() {
+    let (mut lab, _) = Lab::open().await;
+    lab.activate("/goal count").await;
+    lab.codex_starts("a").await;
+    lab.boundary().await;
+    lab.prompt("/goal", &[("thread/goal/get", goal("paused"))])
+        .await
+        .0
+        .unwrap();
+    lab.continued().await;
+    lab.tell("turn/started", THREAD, json!({"turn":{"id":"b"}}))
+        .await;
+    lab.tell("thread/goal/updated", THREAD, goal("complete"))
+        .await;
+    lab.codex_ends("b").await;
+    let answer = said(&lab.until_idle().await.0);
+    assert!(
+        answer.contains("Goal active. Count to three (12 tokens, 5 s)"),
+        "{answer}"
+    );
+    assert!(!answer.contains("paused"), "{answer}");
+    assert!(answer.contains("Goal complete."), "{answer}");
+}
