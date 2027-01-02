@@ -348,7 +348,7 @@ attach)
     printf '%s' "$box" > box.new; mv box.new box
     gone=$over; asks && over=1 || over=
     [ -z "$over" ] || {{ printf '%s' $'\033[2J\033[H'"$(<dialog)"; return; }}
-    [ -z "$gone" ] || [ ! -e late ] || {{ printf '\033[2J\033[H❯ first'; sleep 0.4; }}
+    [ -z "$gone" ] || [ ! -e late ] || {{ printf '\033[2J\033[H❯ first'; wait=$(<late); sleep "${{wait:-0.4}}"; }}
     printf '%s' $'\033[2J\033[H● done\r\n'"$rule"$'\r\n'"$mark $text"$'\r\n'"$rule"$'\r\n'"  $foot"
   }}
   printf '\033[?2004h'; draw
@@ -978,10 +978,43 @@ async fn a_message_that_waited_is_not_typed_behind_their_words() {
         .await;
     rig.w.with("c1", |s| (s.steers.clear(), s.turn = None));
     assert_eq!(rig.w.with("c1", |s| s.typed.is_some()), Some(true));
+    // What the rounds before left: their words kept a message.
+    if std::env::var("PUT_BACK_RESET").is_ok() {
+        std::fs::remove_file(rig.root.join("dialog")).unwrap();
+        rig.until("not empty", |_| pane.draft().is_some_and(|d| d.is_empty()))
+            .await;
+        assert!(!pane.keeps_words(false).unwrap());
+        rig.ask();
+        rig.until("not asked", |_| pane.screen().contains("tab to amend"))
+            .await;
+    }
+    // Longer than the worker waits for the prompt to be drawn.
+    if let Ok(seconds) = std::env::var("PUT_BACK_LATE") {
+        std::fs::write(rig.root.join("late"), seconds).unwrap();
+    }
+    record_calls(&rig.w);
     rig.start("second").await;
     sleep_ms(1_000).await;
     std::fs::write(rig.root.join("type"), "first").unwrap();
-    rig.until("not sent", |rig| rig.sent().len() == 2).await;
+    let end = Instant::now() + Duration::from_secs(20);
+    while rig.sent().len() != 2 && Instant::now() < end {
+        sleep_ms(20).await;
+    }
+    if rig.sent().len() != 2 {
+        let reports: Vec<Value> = calls(&rig.w)
+            .into_iter()
+            .filter(|(function, _)| function == "harness::turn::report")
+            .map(|(_, end)| json!([end["status"], end["undelivered"], end["reason"]]))
+            .collect();
+        eprintln!(
+            "WHY sent {:?}, prompt {:?}, draft {:?}, turn runs {:?}, typed {:?}, reports {reports:?}",
+            rig.sent(),
+            rig.read("box"),
+            pane.draft().map(|d| d.text),
+            rig.w.with("c1", |s| s.turn.is_some()),
+            rig.w.with("c1", |s| s.typed.is_some()),
+        );
+    }
     assert_eq!(rig.sent(), ["first", "second"]);
 }
 
