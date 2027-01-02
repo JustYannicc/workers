@@ -27,12 +27,7 @@ import { InstalledThemes } from '@/components/InstalledThemes'
 import { OnboardingWizardHost } from '@/components/onboarding/OnboardingWizard'
 import { PaletteHost, type PaletteWorkspace } from '@/components/PaletteHost'
 import { ShortcutsDialog } from '@/components/ShortcutsDialog'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-} from '@/components/shadcn/dialog'
+import { LateSettings } from '@/components/settings/LateSettings'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { Sheet } from '@/components/ui/Sheet'
 import { EmptyPane } from '@/components/workspace/EmptyPane'
@@ -66,11 +61,7 @@ import { useMediaQuery } from '@/hooks/use-media-query'
 import { usePanelsAtOnce } from '@/hooks/use-panels-at-once'
 import { useStyleSwitch } from '@/hooks/use-style-switch'
 import { useTabLimit } from '@/hooks/use-tab-limit'
-import {
-  type ThemePreference,
-  useTheme,
-  useThemePreference,
-} from '@/hooks/use-theme'
+import { useTheme, useThemePreference } from '@/hooks/use-theme'
 import {
   type SplitTarget,
   type UseWorkspaceTabsReturn,
@@ -135,7 +126,6 @@ import {
   type WorkspaceTab,
   withPaneSplit,
 } from '@/lib/workspace-tabs'
-import { Configuration } from '@/pages/Configuration'
 import { useUnsavedGuard } from '@/pages/Configuration/tabs/WorkersTab/useUnsavedGuard'
 import { ExtPage } from '@/pages/Ext'
 import { TracesV2 } from '@/pages/TracesV2'
@@ -697,7 +687,7 @@ export function App({
           onConfirm={() => discardPrompt?.proceed()}
         />
         {view === 'configuration' ? (
-          <ConfigurationOverlay
+          <LateSettings
             hasWorkspace
             theme={themePreference}
             onThemeChange={setThemePreference}
@@ -2054,64 +2044,5 @@ function PaneScreens({
         })}
       </div>
     </>
-  )
-}
-
-interface ConfigurationOverlayProps {
-  hasWorkspace?: boolean
-  theme: ThemePreference
-  onThemeChange: (next: ThemePreference) => void
-  onDirtyChange: (dirty: boolean) => void
-  tryNavigate: (action: () => void) => boolean
-  onClose: () => void
-}
-
-/**
- * Console settings in one modal over the workspace — never a tab screen (the
- * tab model rejects it; `screenForView` maps the route to null). The workspace
- * stays mounted underneath, so closing restores the panes exactly as they
- * were. Deep-linkable via `#/configuration` and its worker sub-routes.
- */
-export function ConfigurationOverlay({
-  hasWorkspace,
-  theme,
-  onThemeChange,
-  onDirtyChange,
-  tryNavigate,
-  onClose,
-}: ConfigurationOverlayProps) {
-  return (
-    <Dialog
-      open
-      // A full-page sheet has no "outside": a press on a worker form's
-      // portaled popup (a select's list, a menu) must not close settings.
-      // Back and Escape are the ways out.
-      disablePointerDismissal
-      onOpenChange={(open) => {
-        if (!open) onClose()
-      }}
-    >
-      <DialogContent
-        showCloseButton={false}
-        initialFocus={() =>
-          document.querySelector<HTMLElement>('[data-settings-focus-root]') ??
-          true
-        }
-        className="fixed inset-0 top-0 left-0 flex h-dvh max-h-none w-screen max-w-none translate-x-0 translate-y-0 flex-col gap-0 rounded-none bg-card p-0 ring-0 sm:max-w-none data-open:animate-none data-closed:animate-none"
-      >
-        <DialogTitle className="sr-only">Settings</DialogTitle>
-        <DialogDescription className="sr-only">
-          Configure the ADE and registered workers.
-        </DialogDescription>
-        <Configuration
-          hasWorkspace={hasWorkspace}
-          theme={theme}
-          onThemeChange={onThemeChange}
-          onDirtyChange={onDirtyChange}
-          tryNavigate={tryNavigate}
-          onClose={onClose}
-        />
-      </DialogContent>
-    </Dialog>
   )
 }

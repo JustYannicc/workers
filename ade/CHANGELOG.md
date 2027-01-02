@@ -29,6 +29,8 @@
   screen, and in the ADE it lets the person choose.
 - Switching a conversation to a model the router no longer lists is refused while
   `context-manager` only remembers its limits, as it is for one it knows nothing about.
+- **Settings load when you open them,** not with the first page. If their file doesn't arrive, the console says
+  so and lets you try again.
 - **Update `ide` together with the ADE.** The chat's side panel asks the `ide` worker which repository
   on GitHub a folder belongs to (`shell::scm::repository`) and no longer reads the remote's address
   itself. Beside an `ide` up to 0.13.24 it shows no repository and no pull requests for the folder.

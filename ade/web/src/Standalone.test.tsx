@@ -10,7 +10,6 @@ import { Standalone } from './Standalone'
 ;(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true
 
 vi.mock('./App', () => ({
-  ConfigurationOverlay: () => null,
   usePaneCommandsApi: () => undefined,
 }))
 vi.mock('@/pages/TracesV2', () => ({ TracesV2: () => null }))

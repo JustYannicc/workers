@@ -3,6 +3,7 @@ import { AgentLookNotice } from '@/components/AgentLookNotice'
 import { ExtOverlays } from '@/components/ExtOverlays'
 import { EngineHost } from '@/components/engine/EngineHost'
 import { InstalledThemes } from '@/components/InstalledThemes'
+import { LateSettings } from '@/components/settings/LateSettings'
 import { Sheet } from '@/components/ui/Sheet'
 import {
   hashForSettingsLanding,
@@ -28,7 +29,7 @@ import { useExtPages } from '@/lib/ui-slots'
 import { useUnsavedGuard } from '@/pages/Configuration/tabs/WorkersTab/useUnsavedGuard'
 import { ExtPage } from '@/pages/Ext'
 import { TracesV2 } from '@/pages/TracesV2'
-import { ConfigurationOverlay, usePaneCommandsApi } from './App'
+import { usePaneCommandsApi } from './App'
 
 /** The one pane root: a page's keyed commands dispatch to the focused pane. */
 const PANE_ID = 'standalone'
@@ -94,7 +95,7 @@ export function Standalone({
         <InstalledThemes />
         <EngineHost />
         {settingsOpen ? (
-          <ConfigurationOverlay
+          <LateSettings
             theme={theme}
             onThemeChange={setTheme}
             onDirtyChange={setDirty}
