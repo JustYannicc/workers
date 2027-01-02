@@ -6,6 +6,8 @@
 //! waits for Codex, what Codex says meanwhile waits in its queue, so nothing
 //! overtakes the answer it belongs to.
 
+mod goal;
+
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::pin::pin;
@@ -294,6 +296,7 @@ struct Chat {
     note: Option<String>,
     /// The turn that runs, by the id its end has.
     turn: Option<String>,
+    goal: bool,
     /// The same by the id that stops it: a review begins under another one
     /// (tried with 0.156.0 and 0.180.0).
     begun: Option<String>,
@@ -353,12 +356,17 @@ impl Bridge {
         let Some(says) = self.says.take() else {
             return;
         };
+        let idle = self.chat.as_ref().is_some_and(|chat| !chat.busy());
+        self.line(says, idle).await;
+    }
+
+    async fn line(&mut self, says: String, idle: bool) {
         self.said += 1;
         let id = format!("command_{}", self.said);
         let said = json!({"type": "text", "text": says});
         let mut updates =
             vec![json!({"sessionUpdate": "agent_message_chunk", "messageId": id, "content": said})];
-        if self.chat.as_ref().is_some_and(|chat| chat.turn.is_none()) {
+        if idle {
             updates.push(
                 json!({"sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn"}),
             );
@@ -746,6 +754,7 @@ impl Bridge {
             picks,
             note: (!note.is_empty()).then(|| note.join("\n\n")),
             turn: None,
+            goal: false,
             begun: None,
             leaked: None,
             plans: (opened["collaborationMode"]["mode"] == "plan").then_some(true),
@@ -784,11 +793,12 @@ impl Bridge {
         }
         let chat = self.chat(params)?;
         chat.stopped = false;
-        let works = chat.turn.is_some();
+        let works = chat.busy();
         let Some(command) = commands::parse(&params["prompt"]) else {
             return self.message(params, &params["prompt"]).await;
         };
         let says = match command {
+            Command::Goal(goal) => return self.goal(params, goal).await,
             // Codex would drop what it works on for it (tried with 0.180.0).
             Command::Compact | Command::Review(_) if works => {
                 "Codex is still at work. Send this again when it is done.".to_string()
@@ -1097,6 +1107,8 @@ impl Bridge {
                 }
                 self.running().await;
             }
+            "thread/goal/updated" => self.goal_update(&params["goal"]).await,
+            "thread/goal/cleared" => self.goal_update(&Value::Null).await,
             "thread/name/updated" => {
                 let name = &params["threadName"];
                 self.updates(vec![
@@ -1169,12 +1181,18 @@ impl Bridge {
         chat.sleep = None;
         let cut = turn["status"] != "completed";
         let mut updates = chat.items.finish(cut);
+        let thread = chat.thread.clone();
+        let goal = chat.goal;
+        self.withdraw_of(&thread).await;
+        if goal && !cut {
+            self.updates(updates).await;
+            self.running().await;
+            return;
+        }
         let mut state = end_of(&turn);
         state["sessionUpdate"] = json!("state_update");
         state["state"] = json!("idle");
         updates.push(state);
-        let thread = chat.thread.clone();
-        self.withdraw_of(&thread).await;
         self.updates(updates).await;
     }
 
@@ -1279,6 +1297,10 @@ impl Bridge {
 }
 
 impl Chat {
+    fn busy(&self) -> bool {
+        self.goal || self.turn.is_some()
+    }
+
     /// What Codex is told to run with.
     fn runs_with(&self, modes: &Modes, models: &[Model]) -> Map<String, Value> {
         let mut told = self.picks.turn(modes, models);
@@ -1430,6 +1452,7 @@ fn error(error: &Value) -> Value {
 
 #[cfg(test)]
 mod tests {
+    mod goals;
     use super::super::items::tests::turn;
     use super::super::peer::MAX_LINE_BYTES;
     use super::super::peer::tests::{Fake, SOON, connect};
@@ -1540,6 +1563,7 @@ mod tests {
             };
             let listed = &params["update"]["availableCommands"];
             assert!(listed.to_string().contains("\"compact\""));
+            assert!(listed.to_string().contains("\"goal\""));
             (lab, told.pop().unwrap())
         }
 

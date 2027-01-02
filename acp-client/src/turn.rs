@@ -1724,7 +1724,15 @@ impl Turn {
             prompt.insert(0, json!({"type": "text", "text": note}));
             live.note_owed = false;
         }
-        let params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
+        let mut params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
+        // Only the in-process bridge sees this. A process can serve many
+        // turns, each with its own author.
+        if live.tools_off.is_some() {
+            params["_iii"] = json!({
+                "session": self.req.session_id, "person": self.req.person,
+                "limited": self.req.limited, "delegated": self.req.parent_session_id.is_some(),
+            });
+        }
         self.said_before_prompt = self.mapper.said();
         let rpc = live.process.rpc.clone();
         // On v2 the answer only says the message was taken in: an idle state

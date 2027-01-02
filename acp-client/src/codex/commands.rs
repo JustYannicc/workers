@@ -4,7 +4,17 @@
 use serde_json::{Value, json};
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum Goal {
+    Show,
+    Set(String),
+    Pause,
+    Resume,
+    Clear,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum Command {
+    Goal(Goal),
     Compact,
     /// What to review, as `review/start` takes it.
     Review(Value),
@@ -20,7 +30,7 @@ pub enum Command {
 }
 
 /// The name, what it does, and what may follow it.
-const LISTED: [(&str, &str, Option<&str>); 9] = [
+const LISTED: [(&str, &str, Option<&str>); 10] = [
     (
         "compact",
         "Summarize the conversation, so that it takes less room",
@@ -42,6 +52,11 @@ const LISTED: [(&str, &str, Option<&str>); 9] = [
         "Plan before anything is changed; once more turns it off",
         Some("what to plan"),
     ),
+    (
+        "goal",
+        "Set a goal to keep pursuing",
+        Some("objective, pause, resume or clear"),
+    ),
     ("status", "Show what this conversation runs with", None),
     ("skills", "List Codex's skills", None),
     ("mcp", "List Codex's MCP servers", None),
@@ -53,13 +68,7 @@ const LISTED: [(&str, &str, Option<&str>); 9] = [
 ];
 
 /// The adapter's commands that aren't here.
-const ELSEWHERE: [(&str, &str); 2] = [
-    (
-        "goal",
-        "/goal isn't there while Codex runs without its adapter.",
-    ),
-    ("logout", "Sign Codex out in Settings › Harnesses."),
-];
+const ELSEWHERE: [(&str, &str); 1] = [("logout", "Sign Codex out in Settings › Harnesses.")];
 
 /// The list for the chat's `/` menu.
 pub fn listed() -> Value {
@@ -107,6 +116,18 @@ pub fn parse(prompt: &Value) -> Option<Command> {
             Command::Review(json!({"type": "commit", "sha": sha, "title": null}))
         }
         ("plan", given) => Command::Plan(given),
+        ("goal", None) => Command::Goal(Goal::Show),
+        ("goal", Some(text)) => Command::Goal(match text.to_ascii_lowercase().as_str() {
+            "pause" => Goal::Pause,
+            "resume" => Goal::Resume,
+            "clear" => Goal::Clear,
+            _ if text.chars().count() > 4000 => {
+                return say(
+                    "Command \"/goal\" requires goal text of at most 4000 characters.".into(),
+                );
+            }
+            _ => Goal::Set(text),
+        }),
         ("status", _) => Command::Status,
         ("skills", _) => Command::Skills,
         ("mcp", _) => Command::Mcp,
@@ -240,7 +261,17 @@ mod tests {
         assert!(says("/review-branch").contains("branch name"));
         assert!(says("/rename").contains("new name"));
         assert!(says("/logout").contains("Settings"));
-        assert!(says("/goal win").contains("/goal"));
+        assert_eq!(
+            of("/goal win"),
+            Some(Command::Goal(Goal::Set("win".into())))
+        );
+        assert_eq!(of("/goal"), Some(Command::Goal(Goal::Show)));
+        assert_eq!(of(" /GOAL PaUse "), Some(Command::Goal(Goal::Pause)));
+        assert_eq!(of("/goal resume"), Some(Command::Goal(Goal::Resume)));
+        assert_eq!(of("/goal clear"), Some(Command::Goal(Goal::Clear)));
+        let long = format!("/goal {}", "é".repeat(4000));
+        assert!(matches!(of(&long), Some(Command::Goal(Goal::Set(_)))));
+        assert!(says(&format!("{long}é")).contains("4000"));
     }
 
     /// Prevents: a message that never reaches Codex, because it begins like a

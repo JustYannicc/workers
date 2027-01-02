@@ -1,0 +1,128 @@
+//! A goal owns one ACP prompt across the turns Codex starts for it.
+
+use super::*;
+use commands::Goal;
+
+fn refused(who: &Value) -> Option<&'static str> {
+    if who["limited"] == true {
+        Some("A chat with limits can't start or resume a goal.")
+    } else if who["delegated"] == true {
+        Some("A delegated chat can't start or resume a goal.")
+    } else if who["person"] != true {
+        Some("Only a person can start or resume a goal.")
+    } else {
+        None
+    }
+}
+
+fn status(goal: &Value) -> &'static str {
+    match goal["status"].as_str() {
+        Some("complete") => "Goal complete.",
+        Some("paused") => "Goal paused. Use `/goal resume` to continue.",
+        Some("blocked") => "Goal blocked.",
+        Some("budgetLimited") => "Goal stopped at its token limit.",
+        Some("usageLimited") => "Goal stopped at the account's usage limit.",
+        Some("active") => "Goal active.",
+        _ if goal.is_null() => "Goal cleared.",
+        _ => "Codex didn't say what happened to the goal.",
+    }
+}
+
+fn show(goal: &Value) -> String {
+    if goal.is_null() {
+        return "No goal. Set one with `/goal <objective>`.".into();
+    }
+    let text = goal["objective"].as_str().unwrap_or_default();
+    let tokens = goal["tokensUsed"].as_u64().unwrap_or_default();
+    let seconds = goal["timeUsedSeconds"].as_u64().unwrap_or_default();
+    format!("{} {text} ({tokens} tokens, {seconds} s)", status(goal))
+}
+
+fn unsupported(error: &PeerError) -> bool {
+    matches!(error, PeerError::Refused { code, message, .. }
+        if *code == NO_METHOD || message.contains("unknown variant") || message.contains("unknown method"))
+}
+
+async fn set(
+    peer: &Peer,
+    thread: &str,
+    active: bool,
+    text: Option<String>,
+) -> Result<Value, PeerError> {
+    let status = if active { "active" } else { "paused" };
+    let mut params = json!({"threadId": thread, "origin": "user", "status": status});
+    if let Some(text) = text {
+        params["objective"] = json!(text);
+    }
+    let answer = peer.request("thread/goal/set", params, SHORT).await?;
+    Ok(answer["goal"].clone())
+}
+
+impl Bridge {
+    pub(super) async fn goal(&mut self, params: &Value, action: Goal) -> Result<Value, Refusal> {
+        let result = self.control(params, action).await;
+        self.says = match result {
+            Ok(says) => says,
+            Err(error) if unsupported(&error) => {
+                Some("This Codex doesn't support /goal. Update Codex to use it.".into())
+            }
+            Err(error) => return Err(error.into()),
+        };
+        Ok(json!({}))
+    }
+
+    async fn control(&mut self, params: &Value, action: Goal) -> Result<Option<String>, PeerError> {
+        let chat = self.chat.as_mut().expect("prompt checked the session");
+        let peer = &self.peer;
+        let id = json!({"threadId": chat.thread});
+        let goal = match action {
+            Goal::Show => {
+                let result = peer.request("thread/goal/get", id, SHORT).await?;
+                return Ok(Some(show(&result["goal"])));
+            }
+            Goal::Clear => {
+                peer.request("thread/goal/clear", id, SHORT).await?;
+                Value::Null
+            }
+            Goal::Pause => set(peer, &chat.thread, false, None).await?,
+            Goal::Set(_) | Goal::Resume => {
+                if let Some(why) = refused(&params["_iii"]) {
+                    return Ok(Some(why.into()));
+                }
+                if chat.busy() {
+                    return Ok(Some("Codex is still at work. Stop it first.".into()));
+                }
+                let objective = match action {
+                    Goal::Set(text) => Some(text),
+                    _ => None,
+                };
+                let picked = chat.runs_with(&self.modes, &self.models);
+                let mut settings = picked.clone();
+                settings.insert("threadId".into(), json!(chat.thread));
+                chat.told = None;
+                peer.request("thread/settings/update", Value::Object(settings), SHORT)
+                    .await?;
+                chat.told = Some(picked);
+                let result = set(peer, &chat.thread, true, objective).await?;
+                if result["status"] == "active" {
+                    chat.goal = true;
+                    return Ok(None);
+                }
+                result
+            }
+        };
+        chat.goal = false;
+        Ok(Some(status(&goal).into()))
+    }
+
+    pub(super) async fn goal_update(&mut self, goal: &Value) {
+        let Some(chat) = self.chat.as_mut().filter(|chat| chat.goal) else {
+            return;
+        };
+        if goal["status"] != "active" {
+            chat.goal = false;
+            let idle = chat.turn.is_none();
+            self.line(status(goal).into(), idle).await;
+        }
+    }
+}
