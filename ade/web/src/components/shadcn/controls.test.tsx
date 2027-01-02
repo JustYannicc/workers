@@ -13,6 +13,8 @@ import { Input } from './input'
 import { Progress, ProgressValue } from './progress'
 import { ScrollArea } from './scroll-area'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { Slider } from './slider'
+import { TickSlider } from '../ui/TickSlider'
 import { Separator } from './separator'
 
 ;(
@@ -124,4 +126,38 @@ it('keeps the scroll area viewport and vertical track', () => {
   expect(html).toContain('data-slot="scroll-area-viewport"')
   expect(html).toContain('data-slot="scroll-area-scrollbar"')
   expect(html).toContain('data-vertical=""')
+})
+
+it('submits each range value separately, omitting disabled sliders', () => {
+  const container = mount(
+    <form>
+      <Slider name="range" aria-label="Range" defaultValue={[2, 8]} />
+      <Slider name="single" aria-label="One" value={0} />
+      <Slider disabled name="skip" aria-label="Off" value={[1, 9]} />
+    </form>,
+  )
+  const fields = new FormData(container.querySelector('form')!)
+  expect(fields.getAll('range')).toEqual(['2', '8'])
+  expect(fields.get('single')).toBe('0')
+  expect(fields.has('skip')).toBe(false)
+  expect(container.querySelectorAll('[data-slot="slider-thumb"]')).toHaveLength(5)
+})
+
+it('names a tick slider and commits a keyboard step once', () => {
+  const change = vi.fn()
+  const commit = vi.fn()
+  const container = mount(
+    <TickSlider label="Limit" value={4} min={1} max={10} valueText={(v) => `${v}k`} onValueChange={change} onValueCommitted={commit} />,
+  )
+  const thumb = container.querySelector('input[type="range"]')!
+  expect(thumb.getAttribute('aria-label')).toBe('Limit')
+  expect(thumb.getAttribute('aria-valuetext')).toBe('4k')
+  act(() => {
+    for (const type of ['keydown', 'keyup']) {
+      thumb.dispatchEvent(new KeyboardEvent(type, { key: 'ArrowRight', bubbles: true, cancelable: true }))
+    }
+  })
+  expect(change.mock.calls[0][0]).toBe(5)
+  expect(commit).toHaveBeenCalledTimes(1)
+  expect(commit.mock.calls[0][0]).toBe(5)
 })

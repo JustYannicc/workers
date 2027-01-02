@@ -1,5 +1,12 @@
-import { Slider as SliderPrimitive } from '@base-ui/react/slider'
+import {
+  Slider,
+  SliderControl,
+  SliderIndicator,
+  SliderThumb,
+  SliderTrack,
+} from '@ui-sdk/react/slider'
 import type { CSSProperties } from 'react'
+import { controlRender } from '@/lib/control'
 import { cn } from '@/lib/utils'
 
 export interface SliderTick {
@@ -29,7 +36,7 @@ export interface TickSliderProps {
 type TickStyle = CSSProperties & { '--tick-x': string }
 
 /**
- * A one-thumb slider with grey ticks on its track: the Base UI slider in
+ * A one-thumb slider with grey ticks on its track: the UI SDK slider in
  * the shadcn look, the thumb centred on its value so a tick at a value sits
  * under the thumb there (chat-projects §3.3.1: a tick per model's limit).
  */
@@ -49,21 +56,33 @@ export function TickSlider({
   const span = max - min
   const shown = ticks.filter((t) => t.value >= min && t.value <= max)
   return (
-    <SliderPrimitive.Root
-      data-slot="tick-slider"
+    <Slider
+      render={controlRender('div', 'tick-slider')}
+      data-horizontal=""
+      format={valueText}
+      largeStep={10}
       value={value}
       min={min}
       max={max}
       step={step}
       disabled={disabled}
       thumbAlignment="center"
-      onValueChange={(next) => onValueChange(next as number)}
-      onValueCommitted={(next) => onValueCommitted?.(next as number)}
+      onValueChange={onValueChange}
+      onValueCommit={onValueCommitted}
       className={cn('w-full', className)}
     >
-      <SliderPrimitive.Control className="relative flex h-6 w-full touch-none items-center select-none data-disabled:opacity-50">
-        <SliderPrimitive.Track className="relative h-1 w-full grow rounded-full bg-muted select-none">
-          <SliderPrimitive.Indicator className="rounded-full bg-primary select-none data-horizontal:h-full" />
+      <SliderControl
+        data-horizontal=""
+        className="relative flex h-6 w-full touch-none items-center select-none data-disabled:opacity-50"
+      >
+        <SliderTrack
+          data-horizontal=""
+          className="relative h-1 w-full grow rounded-full bg-muted select-none"
+        >
+          <SliderIndicator
+            data-horizontal=""
+            className="rounded-full bg-primary select-none data-horizontal:h-full"
+          />
           {shown.map((tick) => (
             <span
               key={`${tick.value}:${tick.label}`}
@@ -78,15 +97,13 @@ export function TickSlider({
               }
             />
           ))}
-        </SliderPrimitive.Track>
-        <SliderPrimitive.Thumb
-          getAriaLabel={() => label}
-          getAriaValueText={
-            valueText ? (_formatted, v) => valueText(v) : undefined
-          }
+        </SliderTrack>
+        <SliderThumb
+          aria-label={label}
+          data-horizontal=""
           className="relative block size-4 shrink-0 rounded-full border border-ring bg-background ring-ring/50 transition-[color,box-shadow] select-none after:absolute after:-inset-2 hover:ring-3 focus-visible:ring-3 focus-visible:outline-hidden active:ring-3 disabled:pointer-events-none disabled:opacity-50 pointer-coarse:size-5"
         />
-      </SliderPrimitive.Control>
-    </SliderPrimitive.Root>
+      </SliderControl>
+    </Slider>
   )
 }
