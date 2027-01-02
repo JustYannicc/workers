@@ -1,6 +1,6 @@
 import { XIcon } from '@iii-workers/icons'
 import * as Primitive from '@ui-sdk/react/dialog'
-import type * as React from 'react'
+import * as React from 'react'
 import { Button } from '@/components/shadcn/button'
 import {
   Tooltip,
@@ -104,6 +104,7 @@ function DialogContent({
   variant = 'default',
   initialFocus,
   finalFocus,
+  onFocus,
   role,
   ...props
 }: Omit<
@@ -119,6 +120,29 @@ function DialogContent({
     <DialogPortal>
       <DialogOverlay />
       <Primitive.DialogContent
+        onFocus={(event) => {
+          onFocus?.(event)
+          const field = event.target
+          if (
+            field instanceof HTMLInputElement &&
+            field.value &&
+            event.currentTarget.hasAttribute('data-starting-style')
+          ) {
+            // UI SDK selects a filled input just after focusing it. Keep
+            // its caret so typing in a newly opened form edits the value.
+            const caret = field.selectionStart
+            if (caret === null || caret !== field.selectionEnd) return
+            queueMicrotask(() => {
+              if (
+                field.ownerDocument.activeElement === field &&
+                field.selectionStart === 0 &&
+                field.selectionEnd === field.value.length
+              ) {
+                field.setSelectionRange(caret, caret)
+              }
+            })
+          }
+        }}
         initialFocus={focusTarget(initialFocus)}
         finalFocus={focusTarget(finalFocus)}
         render={role ? <div role={role} /> : undefined}
@@ -131,11 +155,24 @@ function DialogContent({
         {...props}
       >
         {children}
-        {showCloseButton && (
-          <Tooltip>
+        {showCloseButton && <DialogDismiss />}
+      </Primitive.DialogContent>
+    </DialogPortal>
+  )
+}
+
+function DialogDismiss() {
+  const [open, setOpen] = React.useState(false)
+  return (
+          <Tooltip open={open} onOpenChange={setOpen}>
             <TooltipTrigger
               render={
                 <Primitive.DialogClose
+                  onFocus={(event) => {
+                    // The dialog can place initial focus here without a Tab.
+                    if (event.currentTarget.matches(':focus-visible')) setOpen(true)
+                  }}
+                  onBlur={() => setOpen(false)}
                   data-slot="dialog-close"
                   render={
                     <Button
@@ -152,9 +189,6 @@ function DialogContent({
             </TooltipTrigger>
             <TooltipContent side="bottom">Close</TooltipContent>
           </Tooltip>
-        )}
-      </Primitive.DialogContent>
-    </DialogPortal>
   )
 }
 

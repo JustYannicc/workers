@@ -66,6 +66,28 @@ describe('DialogContent sheet', () => {
     expect(sheet.className).toContain('grid-cols-[minmax(0,1fr)]')
   })
 
+  it('focuses a filled name without selecting it for replacement', async () => {
+    const container = document.body.appendChild(document.createElement('div'))
+    const root = createRoot(container)
+    cleanups.push(() => {
+      act(() => root.unmount())
+      container.remove()
+    })
+    const name = { current: null as HTMLInputElement | null }
+    await act(async () =>
+      root.render(
+        <Dialog open>
+          <DialogContent initialFocus={name}>
+            <DialogTitle>Project</DialogTitle>
+            <input ref={name} defaultValue="acme-web" />
+          </DialogContent>
+        </Dialog>,
+      ),
+    )
+    expect(document.activeElement).toBe(name.current)
+    expect(name.current?.selectionStart).toBe(name.current?.selectionEnd)
+  })
+
   it('still lets a caller choose its own columns', () => {
     const sheet = mount('grid-cols-2')
     expect(sheet.className).toContain('grid-cols-2')
