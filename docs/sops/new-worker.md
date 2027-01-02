@@ -90,6 +90,10 @@ happened ("A run ended"). In Rust, test them with
 [`crates/function-titles`](../../crates/function-titles/src/lib.rs), as `cron`
 and `state` do in `tests/titles.rs`.
 
+When agents call the worker and it has a console page, word their calls too:
+`rowSummary` says what happened, in the right tense, and links the thing it
+happened to (`ade/skills/injectable-ui.md` › Say what happened).
+
 ## Events and watches
 
 A worker whose data can change announces it: a private
@@ -114,10 +118,11 @@ captions) and name each entry that fails; see [`screenshots.md`](screenshots.md)
 
 Commit the source metadata in `source.package_manifest`. The descriptor index
 workflow records its version at the merged source SHA, while Release Control
-selects the exact deployment target version independently. Prepare never edits
-the manifest. Ensure each declared
-bundle file exists, every binary target is supported, and OCI Docker inputs are
-fully pinned before requesting a release.
+selects the exact deployment target version independently. Release Control
+never edits the manifest. [Prepare the source commit](release.md#before-starting)
+with that version before deploying it. Ensure each declared bundle file exists,
+every binary target is supported, and OCI Docker inputs are fully pinned before
+requesting a release.
 
 New release policy belongs in Release Control. Do not add another tag-triggered
 or repository-local release orchestrator.

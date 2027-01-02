@@ -15,23 +15,33 @@ pub mod filesystem;
 pub mod folders;
 pub mod function_call;
 pub mod function_resolve;
+mod handover_rights;
 pub mod harnesses;
+pub mod hold_queued;
 pub mod hooks_list;
 pub mod link_card;
 pub mod metrics;
+pub mod move_to_worktree;
 pub mod observe;
 pub mod observer_deliver;
 pub mod observers_list;
 pub mod on_session_deleted;
 pub mod outside;
+pub mod pending_handover;
 pub mod projects;
+pub mod repositories;
+pub mod repick_queued;
+pub mod resume;
 pub mod send;
+pub mod send_queued;
 pub mod session_tree;
 pub mod spawn;
 pub mod status;
 pub mod stop;
+pub mod stop_and_hold;
 pub mod sweep_pending;
 pub mod switch;
+pub(crate) mod switch_iii;
 pub mod system_prompt;
 pub mod teardown;
 pub mod turn;
@@ -49,7 +59,7 @@ use serde_json::Value;
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::linked_items;
-use crate::titles::regenerate;
+use crate::titles::{next_prompt, regenerate};
 
 pub const SEND_ID: &str = "harness::send";
 pub const SEND_DESC: &str = "Entry point: ensure the session, persist the incoming message, and kick off a turn; returns \
@@ -71,7 +81,9 @@ pub const SPAWN_DESC: &str = "Spawn a sub-agent in a child session (never an obs
      is running is partial. Children are leaves unless options.orchestrator is true. To run \
      the child in Claude Code, pass `harness: \"claude-code\"` and a `model` from \
      `harness::harnesses::models {\"harness\":\"claude-code\"}`; where the approval gate runs, the \
-     person approves each such spawn, and its permission questions go to the person, never to you.";
+     person approves each such spawn, and its permission questions go to the person, never to you. To give \
+     the child a git worktree and branch of its own, pass `options.isolation: \"worktree\"`; it starts from the \
+     commit you have checked out, without your uncommitted changes.";
 
 pub const ASK_ID: &str = "harness::ask";
 pub const ASK_DESC: &str = "Ask the user for a decision between discrete options: 1-4 questions, 2-4 options each; \
@@ -100,8 +112,9 @@ pub const STOP_DESC: &str =
     "Request cancellation of an in-flight turn (cascades to spawned children).";
 
 pub const STATUS_ID: &str = "harness::status";
-pub const STATUS_DESC: &str = "Read a session's current turn. Returns a lean summary by default; pass verbose: true for the \
-     full runtime report and untruncated result.";
+pub const STATUS_DESC: &str = "Read a session's current turn. While `waits_for` is there, the session isn't \
+     finished, also when its turn `completed`. Returns a lean summary by default; pass verbose: true \
+     for the full runtime report and untruncated result.";
 pub const CONTEXT_POLICY_ID: &str = "harness::context-policy";
 pub const CONTEXT_POLICY_DESC: &str = "Return the Harness context-pruning policy for a destination model without making a model request.";
 
@@ -134,6 +147,19 @@ pub const EDIT_QUEUED_DESC: &str = "Internal control-plane: edit a still-parked 
 
 pub const MOVE_QUEUED_ID: &str = "harness::move_queued";
 pub const MOVE_QUEUED_DESC: &str = "Internal control-plane: move a still-parked queued message to another place in the queue by entry_id (the console's reorder and send next).";
+
+pub const HOLD_QUEUED_ID: &str = "harness::hold_queued";
+pub const HOLD_QUEUED_DESC: &str = "Internal control-plane: `held: true` holds one still-parked queued message by entry_id at its place while the person edits it, `held: false` lets it go on.";
+pub const REPICK_QUEUED_ID: &str = "harness::repick_queued";
+pub const REPICK_QUEUED_DESC: &str = "Internal control-plane: the person picked another model, effort or speed for the conversation: puts it into the still-parked queued messages that follow the conversation's (`options.model_follows` of their send), held or not. Nothing else of them changes. `changed` says how many.";
+pub const SEND_QUEUED_ID: &str = "harness::send_queued";
+pub const SEND_QUEUED_DESC: &str = "Internal control-plane: send one still-parked queued message now by entry_id (the console's Send now): a running turn takes it in, an idle session starts a turn with it. `sent` says what became of it.";
+
+pub const STOP_AND_HOLD_ID: &str = "harness::stop_and_hold";
+pub const STOP_AND_HOLD_DESC: &str = "Internal control-plane: a person's Stop that holds the session's queued messages where they are instead of writing them to the transcript; harness::resume_queued or the person's next message sends them. Safe to repeat.";
+
+pub const RESUME_QUEUED_ID: &str = "harness::resume_queued";
+pub const RESUME_QUEUED_DESC: &str = "Internal control-plane: release the session's held queued messages (held since a restart or a Stop); an idle session starts a turn with them. Safe to repeat.";
 
 pub const FILESYSTEM_GRANT_ID: &str = "harness::filesystem::grant";
 pub const FILESYSTEM_GRANT_DESC: &str =
@@ -298,6 +324,7 @@ fn register_with_metadata_meta<Req, Resp, F, Fut>(
 
 pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     crate::child_report::register(iii, deps);
+    crate::finished::register(iii, deps);
     crate::chat_key::register_functions(iii, deps);
     register_internal(
         iii,
@@ -428,6 +455,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
     register(
         iii,
         deps,
+        move_to_worktree::ID,
+        move_to_worktree::DESC,
+        |_d, r| async move { move_to_worktree::direct_handle(r).await },
+    );
+    register(
+        iii,
+        deps,
         linked_items::LINK_ID,
         linked_items::LINK_DESC,
         |d, r| async move { linked_items::link(&d, r).await },
@@ -452,6 +486,20 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         linked_items::LINKED_CHATS_ID,
         linked_items::LINKED_CHATS_DESC,
         |d, r| async move { linked_items::linked_chats(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        linked_items::standing::STANDING_ID,
+        linked_items::standing::STANDING_DESC,
+        |d, r| async move { linked_items::standing::standing(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        linked_items::by_branch::BY_BRANCH_ID,
+        linked_items::by_branch::BY_BRANCH_DESC,
+        |d, r| async move { linked_items::by_branch::by_branch(&d, r).await },
     );
     // An agent outside iii calls them with `iii call`, which then says whose
     // chat it is by itself (crates/caller-session).
@@ -524,7 +572,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         stop::handle_call(&d, r).await
     });
     register(iii, deps, STATUS_ID, STATUS_DESC, |d, r| async move {
-        status::handle(&d, r).await
+        status::answer(&d, r).await
     });
     register_internal(
         iii,
@@ -593,6 +641,56 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         MOVE_QUEUED_ID,
         MOVE_QUEUED_DESC,
         |d, r| async move { send::move_queued(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        RESUME_QUEUED_ID,
+        RESUME_QUEUED_DESC,
+        |d, r| async move { crate::held_queue::resume(&d, r).await },
+    );
+    // A stopped chat goes on: the person's Resume, and what it would do.
+    register_internal(
+        iii,
+        deps,
+        resume::GET_ID,
+        resume::GET_DESC,
+        |d, r| async move { resume::get(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        resume::RESUME_ID,
+        resume::RESUME_DESC,
+        |d, r| async move { resume::resume(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        SEND_QUEUED_ID,
+        SEND_QUEUED_DESC,
+        |d, r| async move { send_queued::handle(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        HOLD_QUEUED_ID,
+        HOLD_QUEUED_DESC,
+        |d, r| async move { hold_queued::handle(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        REPICK_QUEUED_ID,
+        REPICK_QUEUED_DESC,
+        |d, r| async move { repick_queued::handle(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        STOP_AND_HOLD_ID,
+        STOP_AND_HOLD_DESC,
+        |d, r| async move { stop_and_hold::handle(&d, r).await },
     );
     // The console's ask card records (and reads back) what became of each card.
     register_internal(
@@ -734,6 +832,13 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         chat_settings::SET_ID,
         chat_settings::SET_DESC,
         |d, r| async move { chat_settings::set(&d, r).await },
+    );
+    register_internal(
+        iii,
+        deps,
+        repositories::ID,
+        repositories::DESC,
+        |d, r| async move { repositories::handle(&d, r).await },
     );
 
     // Sidechats (chat-projects phase 2, D14-D16) — console and app
@@ -1048,12 +1153,23 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Arc<Deps>) {
         regenerate::DESC,
         |d, r| async move { regenerate::handle(&d, r).await },
     );
+    register_meta(
+        iii,
+        deps,
+        next_prompt::ID,
+        next_prompt::DESC,
+        Some(next_prompt::metadata()),
+        |d, r| async move { next_prompt::handle(&d, r).await },
+    );
     register_internal(
         iii,
         deps,
         crate::handoff::RENDER_ID,
         crate::handoff::RENDER_DESC,
-        |d, r| async move { crate::handoff::render(&d, r).await },
+        |d, r| async move {
+            let caller = crate::ask_store::RelayCaller::current();
+            crate::handoff::render(&d, r, &caller).await
+        },
     );
     register_internal(
         iii,
@@ -1175,11 +1291,18 @@ mod tests {
             "harness::projects::on-changed",
             "harness::chat-settings::on-changed",
             "harness::harnesses::on-models-changed",
+            "harness::links::on-changed",
             crate::background::ON_CHANGED_ID,
         ];
         let mut callers = std::collections::BTreeSet::new();
         let mut record = |frame: serde_json::Value| {
             let id = frame["id"].as_str().unwrap_or_default().to_string();
+            if id == crate::linked_items::standing::ON_CHANGED_ID {
+                assert_eq!(frame["private"], true);
+                let format = &frame["request_format"];
+                assert_eq!(format, &frame["response_format"]);
+                assert_eq!(format["properties"]["event_id"]["type"], "string");
+            }
             if frame["metadata"]["caller_session_field"] == "session_id" {
                 callers.insert(id.clone());
             }
@@ -1242,6 +1365,7 @@ mod tests {
             "harness::on-context-widget-of-changed",
             "harness::chat-settings::get",
             "harness::chat-settings::set",
+            "harness::repositories::settings",
             "harness::projects::on-changed",
             "harness::chat-settings::on-changed",
             "harness::side-chat::open",
@@ -1249,6 +1373,8 @@ mod tests {
             "harness::side-chat::keep",
             "harness::side-chat::summarize",
             "harness::retry",
+            "harness::resume",
+            "harness::resume::get",
             "harness::usage-limits::list",
             "harness::usage-limits::check",
             "harness::usage-limits::carry-on",
@@ -1266,8 +1392,12 @@ mod tests {
             "harness::ask::open",
             "harness::agent-named",
             "harness::regenerate-title",
+            "harness::next-prompt",
             "harness::ask::relay",
             "harness::needs-you::list",
+            "harness::links::standing",
+            "harness::links::by-branch",
+            "harness::links::on-changed",
             "iii::background::list",
             "iii::background::read",
             "iii::background::stop",
@@ -1318,6 +1448,7 @@ mod tests {
                 "harness::linked-chats",
                 "harness::links",
                 "harness::metrics",
+                "harness::move-to-worktree",
                 "harness::observe",
                 "harness::observers::dispose",
                 "harness::observers::list",
@@ -1346,7 +1477,9 @@ mod tests {
              is running is partial. Children are leaves unless options.orchestrator is true. To run \
              the child in Claude Code, pass `harness: \"claude-code\"` and a `model` from \
              `harness::harnesses::models {\"harness\":\"claude-code\"}`; where the approval gate runs, the \
-             person approves each such spawn, and its permission questions go to the person, never to you."
+             person approves each such spawn, and its permission questions go to the person, never to you. To give \
+             the child a git worktree and branch of its own, pass `options.isolation: \"worktree\"`; it starts from the \
+             commit you have checked out, without your uncommitted changes."
         );
     }
 }

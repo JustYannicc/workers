@@ -15,6 +15,22 @@ const mode = {
 }
 
 describe('parseAgentOptions', () => {
+  it('reads which of the model’s options a row is, where the worker says so', () => {
+    const read = (model_option: unknown) =>
+      parseAgentOptions({ rev: 1, options: [{ ...mode, model_option }] })
+        ?.options[0].modelOption
+    expect(read({ id: 'fastMode', value: true })).toEqual({
+      id: 'fastMode',
+      value: true,
+    })
+    expect(read({ id: 'fastMode', value: null })).toEqual({
+      id: 'fastMode',
+      value: null,
+    })
+    expect(read(undefined)).toBeUndefined()
+    expect(read({ value: true })).toBeUndefined()
+  })
+
   it('reads the view the worker answers', () => {
     expect(
       parseAgentOptions({
@@ -26,6 +42,7 @@ describe('parseAgentOptions', () => {
         chosen: true,
         asks: true,
         auto_allow: false,
+        mode_follows: true,
       }),
     ).toEqual({
       rev: 3,
@@ -55,6 +72,7 @@ describe('parseAgentOptions', () => {
       chosen: true,
       asks: true,
       autoAllow: false,
+      modeFollows: true,
     })
   })
 
@@ -74,6 +92,19 @@ describe('parseAgentOptions', () => {
     })
     expect(view?.options.map((option) => option.id)).toEqual(['mode'])
     expect(view?.autoAllow).toBe(true)
+    // An older acp-client doesn't say.
+    expect(view?.modeFollows).toBe(false)
+    expect(view?.modeSays).toBeUndefined()
+  })
+
+  it('reads what the permission modes mean for the agent', () => {
+    const says = 'Codex asks before it changes other files.'
+    const view = parseAgentOptions({
+      rev: 0,
+      options: [],
+      mode_says: { manual: says },
+    })
+    expect(view?.modeSays).toEqual({ manual: says })
   })
 
   it('reads the level acp-client allows on its own', () => {

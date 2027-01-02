@@ -1,6 +1,7 @@
 import { mergeProps } from '@base-ui/react/merge-props'
 import { useRender } from '@base-ui/react/use-render'
 import { cva, type VariantProps } from 'class-variance-authority'
+import { part } from '@/lib/parts'
 import { cn } from '@/lib/utils'
 
 const badgeVariants = cva(
@@ -16,7 +17,7 @@ const badgeVariants = cva(
         outline:
           'border-border text-foreground [a]:hover:bg-surface-hover [a]:hover:text-muted-foreground',
         ghost: 'hover:bg-surface-hover hover:text-muted-foreground',
-        link: 'text-primary underline-offset-4 hover:underline',
+        link: 'text-accent-ink underline-offset-4 hover:underline',
       },
     },
     defaultVariants: {
@@ -36,6 +37,7 @@ function Badge({
     props: mergeProps<'span'>(
       {
         className: cn(badgeVariants({ variant }), className),
+        ...part('badge'),
       },
       props,
     ),

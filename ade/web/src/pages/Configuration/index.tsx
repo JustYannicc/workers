@@ -38,6 +38,7 @@ import {
 import { MotionConfig } from 'motion/react'
 import { useCallback, useEffect, useMemo } from 'react'
 import { Skeleton } from '@/components/ui/Skeleton'
+import { useChatSettings } from '@/hooks/use-chat-settings'
 import { useContainerNarrow } from '@/hooks/use-container-narrow'
 import {
   hashForWorkersConfiguration,
@@ -54,6 +55,8 @@ import {
 } from '@/lib/configuration-family'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
+import { repositorySettings } from '@/lib/repository-settings'
+import { parseNextPromptSetting } from '@/lib/next-prompt'
 import { useTerminalSessions } from '@/lib/terminal-sessions'
 import {
   useExtConfigForms,
@@ -199,7 +202,7 @@ const CONFIGURATION_NAMES: Record<string, string> = {
   worktree: 'Worktree',
 }
 
-interface ConfigurationProps {
+export interface ConfigurationProps {
   /** Only the workspace can reveal another pane behind Settings. */
   hasWorkspace?: boolean
   theme: ThemePreference
@@ -334,6 +337,19 @@ export function Configuration({
   const skipPermissions = useSkipPermissions(
     getDefaultBackend().id === 'real',
   ).visible
+  const hasRepositories =
+    repositorySettings(
+      useChatSettings(getDefaultBackend().id === 'real').settings,
+    ) !== null
+  const carryOn =
+    useChatSettings(getDefaultBackend().id === 'real').carryOn !== null
+  const afterRestart =
+    useChatSettings(getDefaultBackend().id === 'real').goOnAfterRestart !== null
+  const { newChats } = useChatSettings(getDefaultBackend().id === 'real')
+  const chatSettings = useChatSettings(getDefaultBackend().id === 'real')
+  const worktrees = chatSettings.worktrees !== null
+  const nextPrompt = parseNextPromptSetting(chatSettings.settings) !== null
+  const hasProjectsFolder = chatSettings.projectsFolder !== undefined
   const terminalSessions = useTerminalSessions().ask !== null
   const chatSearch = useMemo(
     () => ({
@@ -341,8 +357,15 @@ export function Configuration({
       descriptions: chatCaps.chatSettings && chatCaps.setDescription,
       claudeAccounts: chatCaps.harnessRetry,
       skipPermissions,
+      carryOn,
+      afterRestart,
+      worktrees,
+      nextPrompt,
       autocompact: chatCaps.autocompact && chatCaps.chatSettings,
       harnesses: chatCaps.harnesses,
+      repositories: hasRepositories,
+      newChats: newChats !== null,
+      projectsFolder: hasProjectsFolder,
       terminalSessions,
     }),
     [
@@ -351,8 +374,15 @@ export function Configuration({
       chatCaps.setDescription,
       chatCaps.harnessRetry,
       skipPermissions,
+      carryOn,
+      afterRestart,
+      worktrees,
+      nextPrompt,
       chatCaps.autocompact,
       chatCaps.harnesses,
+      hasRepositories,
+      newChats,
+      hasProjectsFolder,
       terminalSessions,
     ],
   )

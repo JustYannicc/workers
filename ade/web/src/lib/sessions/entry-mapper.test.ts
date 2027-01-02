@@ -1,4 +1,6 @@
+import { briefOf } from '@iii-dev/console-ui/result-brief'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { forgetHostTimeForTests, noteHostTime } from '@/lib/host-clock'
 import type {
   Attachment,
   FunctionCallMessage,
@@ -1036,6 +1038,31 @@ describe('entrySegments', () => {
     expect((call as FunctionCallMessage).description).toBeUndefined()
   })
 
+  it('keeps the folder a step worked in, on its text and its calls', () => {
+    const roots = (origin?: Record<string, unknown>) =>
+      entrySegments({
+        ...assistantItem('e-a', [
+          { type: 'text', text: 'See `src/a.ts`.' },
+          { type: 'thinking', text: 'hm' },
+          {
+            type: 'function_call',
+            id: 'fc-1',
+            function_id: 'shell::exec',
+            arguments: {},
+          },
+        ]),
+        ...(origin ? { origin } : {}),
+      }).map((segment) => segment.root)
+    const all = (root: unknown) => [root, root, root]
+    expect(roots({ turn_id: 't1', root: '/work/app' })).toEqual(
+      all('/work/app'),
+    )
+    expect(roots({ turn_id: 't1', root: null })).toEqual(all(null))
+    expect(roots({ turn_id: 't1' })).toEqual(all(undefined))
+    expect(roots({ root: 7 })).toEqual(all(undefined))
+    expect(roots()).toEqual(all(undefined))
+  })
+
   it('reads the bank of each recalled memory from the hook annotations', () => {
     const item = {
       ...assistantItem('e-a', [{ type: 'text', text: 'hi' }]),
@@ -1120,6 +1147,21 @@ describe('entrySegments', () => {
       kind: 'compaction',
       summaryText: 'older turns',
       tokensBefore: 1200,
+    })
+  })
+
+  it('maps the line of a fresh session, which sums nothing up', () => {
+    const [line] = entrySegments({
+      entry_id: 'e-n',
+      custom: {
+        custom_type: 'compaction',
+        data: { summary: '', trigger: 'clear', cleared: true, timestamp: 9 },
+      },
+    })
+    expect(line).toMatchObject({
+      kind: 'compaction',
+      cleared: true,
+      content: 'New session',
     })
   })
 
@@ -1416,6 +1458,18 @@ describe('entrySegments', () => {
     })
   })
 
+  it('does not repeat the earlier conversation below a move to iii', () => {
+    expect(
+      entrySegments({
+        entry_id: 'e_earlier',
+        custom: {
+          custom_type: 'model_notice',
+          data: { kind: 'earlier_conversation', text: 'The earlier chat.' },
+        },
+      }),
+    ).toEqual([])
+  })
+
   it('hides the registry-changed model_notice from the chat', () => {
     expect(
       entrySegments({
@@ -1425,6 +1479,21 @@ describe('entrySegments', () => {
           data: {
             text: 'NOTE: the function registry changed.',
             kind: 'registry-changed',
+          },
+        },
+      }),
+    ).toEqual([])
+  })
+
+  it('hides the day the model is told from the chat', () => {
+    expect(
+      entrySegments({
+        entry_id: 'e_t1_notice_0',
+        custom: {
+          custom_type: 'model_notice',
+          data: {
+            text: 'NOTE: today is Sunday, 27 December 2026 (UTC).',
+            kind: 'today',
           },
         },
       }),
@@ -1824,6 +1893,87 @@ describe('entrySegments', () => {
       }),
     ).toEqual([])
   })
+
+  const move = (
+    custom_type: string,
+    details: Record<string, unknown>,
+  ): TranscriptItem => ({
+    entry_id: 'e_switch_1',
+    message: {
+      role: 'custom',
+      custom_type,
+      content: [{ type: 'text', text: String(details.message ?? '') }],
+      details,
+      timestamp: 9,
+    },
+  })
+
+  it('keeps a handover one line that changes in place', () => {
+    const ids = { from: 'codex', to: 'opencode', now: 'opencode' }
+    const before = applyEntryUpsert(
+      [],
+      move('harness_switch', {
+        ...ids,
+        state: 'handing_over',
+        message: 'Handing over from Codex to OpenCode.',
+      }),
+    )
+    const after = applyEntryUpsert(
+      before,
+      move('harness_switch', {
+        ...ids,
+        state: 'done',
+        message: 'Handed over from Codex to OpenCode.',
+      }),
+    )
+    expect(before).toMatchObject([
+      {
+        content: 'Handing over from Codex to OpenCode.',
+        harnessSwitch: { handover: { state: 'handing_over' } },
+      },
+    ])
+    expect(after).toHaveLength(1)
+    expect(after[0]).toMatchObject({
+      id: before[0].id,
+      kind: 'harness-switch',
+      content: 'Handed over from Codex to OpenCode.',
+      harnessSwitch: { handover: { state: 'done' } },
+    })
+  })
+
+  it('maps a move that did not happen to a line of its own', () => {
+    expect(
+      entrySegments(
+        move('harness_switch_failed', {
+          from: 'codex',
+          to: 'opencode',
+          now: 'codex',
+          state: 'failed',
+          message: 'Handing over from Codex to OpenCode failed.',
+        }),
+      ),
+    ).toMatchObject([
+      {
+        kind: 'harness-switch',
+        tone: 'warn',
+        content: 'Handing over from Codex to OpenCode failed.',
+        harnessSwitch: { handover: { state: 'failed', moved: false } },
+      },
+    ])
+    // Without a sentence it must not read as a move that worked.
+    expect(
+      entrySegments(
+        move('harness_switch_failed', { from: 'codex', to: 'opencode' }),
+      )[0],
+    ).toMatchObject({ content: 'Handing over from codex to opencode failed' })
+  })
+
+  it('shows the sentence of a move that does not name both sides', () => {
+    for (const type of ['harness_switch', 'harness_switch_failed'])
+      expect(
+        entrySegments(move(type, { to: 'opencode', message: 'It moved.' })),
+      ).toMatchObject([{ kind: 'notice', content: 'It moved.' }])
+  })
 })
 
 /* An ACP agent's reply can carry pictures between its text (chat-media-composer
@@ -2037,6 +2187,69 @@ describe('inChainOrder', () => {
   })
 })
 
+describe('a long transcript', () => {
+  const user = (id: string) => userItem(id, 'go on')
+  const calls = (id: string, ...ids: string[]) =>
+    assistantItem(
+      id,
+      ids.map((call) => ({
+        type: 'function_call',
+        id: call,
+        function_id: 'shell::run',
+        arguments: { command: call },
+      })),
+    )
+
+  it('is put together at once', () => {
+    // One entry after the other over the whole list took 11 s for this.
+    const items = Array.from({ length: 1000 }, (_, turn) => [
+      user(`e-u${turn}`),
+      ...Array.from({ length: 9 }, (_, step) => [
+        calls(`e-${turn}-${step}`, `fc-${turn}-${step}`),
+        resultItem(`fr-${turn}-${step}`, `fc-${turn}-${step}`, 'ok'),
+      ]).flat(),
+      assistantItem(`e-${turn}`, [{ type: 'text', text: 'done' }]),
+    ]).flat()
+    const messages = transcriptToMessages(items, 's')
+    expect(messages).toHaveLength(11_000)
+    expect(messages.every((m) => m.role !== 'function-call' || m.output)).toBe(
+      true,
+    )
+  })
+
+  it('reads as when every entry is looked up in the whole list', () => {
+    // Results that come late, twice or before their call, ids used again,
+    // entries that come again: made up, but the same ones each time.
+    let seed = 7
+    const pick = (below: number) => {
+      seed = (seed * 48271) % 2147483647
+      return seed % below
+    }
+    for (let round = 0; round < 60; round++) {
+      const items = Array.from({ length: 220 }, (_, at) => {
+        const near = `fc-${Math.max(0, at - pick(6))}`
+        const far = `fc-${pick(at + 1)}`
+        const id = pick(60) === 0 ? `e-${pick(at + 1)}` : `e-${at}`
+        const kind = pick(10)
+        if (kind === 0) return user(id)
+        if (kind < 5) return calls(id, `fc-${at}`)
+        if (kind === 5) return calls(id, `fc-${at}`, near)
+        if (kind === 6) return assistantItem(id, [{ type: 'text', text: id }])
+        return resultItem(id, pick(40) === 0 ? far : near, `${at}`)
+      })
+      const working = round % 2 === 0
+      const last = items.map((i) => i.message?.role).lastIndexOf('assistant')
+      let expected: Message[] = []
+      for (const [at, item] of items.entries())
+        expected = applyEntryUpsert(expected, item, {
+          sessionId: 's',
+          working: working && at === last,
+        })
+      expect(transcriptToMessages(items, 's', { working })).toEqual(expected)
+    }
+  })
+})
+
 describe('applyEntryUpsert', () => {
   // `/compact` never becomes a user message: the harness writes its start
   // notice under the send's entry id, so the sender's optimistic command row
@@ -2179,6 +2392,168 @@ describe('applyEntryUpsert', () => {
       running: true,
       pendingApproval: true,
       functionCallId: 'fc-1',
+    })
+  })
+
+  // Some models use the ids of an earlier turn again.
+  describe('a call id that is used again', () => {
+    const runs = (entry: string, command: string) =>
+      assistantItem(entry, [
+        {
+          type: 'function_call',
+          id: 'call_1',
+          function_id: 'shell::run',
+          arguments: { command },
+        },
+      ])
+    const twoTurns = [
+      runs('e-a', 'one'),
+      resultItem('fr-a', 'call_1', 'first'),
+      userItem('e-u', 'again'),
+      runs('e-b', 'two'),
+    ]
+    const text = (out: string) => ({
+      content: [{ type: 'text', text: out }],
+      details: {},
+    })
+    const calls = (messages: Message[]) =>
+      messages.flatMap((m) =>
+        m.role === 'function-call'
+          ? [{ id: m.id, input: m.input, output: m.output, running: m.running }]
+          : [],
+      )
+
+    it('leaves the finished call its row, and the new one runs', () => {
+      const messages = transcriptToMessages(twoTurns, 's', { working: true })
+      expect(messages.map((m) => m.id)).toEqual(['e-a:0', 'e-u', 'e-b:0'])
+      expect(calls(messages)).toEqual([
+        {
+          id: 'e-a:0',
+          input: { command: 'one' },
+          output: text('first'),
+          running: false,
+        },
+        {
+          id: 'e-b:0',
+          input: { command: 'two' },
+          output: undefined,
+          running: true,
+        },
+      ])
+    })
+
+    it('gives each call its own result', () => {
+      const messages = transcriptToMessages(
+        [...twoTurns, resultItem('fr-b', 'call_1', 'second')],
+        's',
+      )
+      expect(calls(messages).map((c) => c.output)).toEqual([
+        text('first'),
+        text('second'),
+      ])
+      // The first one's result, delivered once more.
+      const again = applyEntryUpsert(
+        messages,
+        resultItem('fr-a', 'call_1', 'first'),
+      )
+      expect(calls(again)).toEqual(calls(messages))
+    })
+
+    it('pairs a result that comes before its call', () => {
+      const messages = [
+        resultItem('fr-b', 'call_1', 'second'),
+        runs('e-b', 'two'),
+      ].reduce(
+        (held, item) => applyEntryUpsert(held, item),
+        transcriptToMessages(twoTurns.slice(0, 3)),
+      )
+      expect(calls(messages).map((c) => c.output)).toEqual([
+        text('first'),
+        text('second'),
+      ])
+    })
+
+    it.each([
+      ['whole', false],
+      ['left out of the page', true],
+    ])(
+      'pairs it also when nobody wrote in between, its result %s',
+      (_what, elided) => {
+        const late = resultItem('fr-b', 'call_1', 'second')
+        const second = elided ? { ...late, elided: true } : late
+        const messages = [second, runs('e-b', 'two')].reduce(
+          (held, item) => applyEntryUpsert(held, item),
+          transcriptToMessages(twoTurns.slice(0, 2)),
+        )
+        const rows = messages.filter((m) => m.role === 'function-call')
+        expect(rows.map((m) => [m.id, m.resultEntryId])).toEqual([
+          ['e-a:0', 'fr-a'],
+          ['e-b:0', 'fr-b'],
+        ])
+        expect(rows[0].output).toEqual(text('first'))
+        if (!elided) expect(rows[1].output).toEqual(text('second'))
+      },
+    )
+
+    it('fills its own row again when a result comes twice', () => {
+      const once = transcriptToMessages(twoTurns.slice(0, 2))
+      const twice = applyEntryUpsert(
+        once,
+        resultItem('fr-a', 'call_1', 'first'),
+      )
+      expect(calls(twice)).toEqual(calls(once))
+      expect(twice).toHaveLength(1)
+    })
+
+    it('does not take a result whose own call is on an older page', () => {
+      const messages = transcriptToMessages(twoTurns.slice(1), 's', {
+        working: true,
+      })
+      expect(calls(messages).map((c) => [c.output, c.running])).toEqual([
+        [text('first'), undefined],
+        [undefined, true],
+      ])
+    })
+
+    it('stays when the later call is one the chat does not show', () => {
+      const messages = applyEntryUpsert(
+        transcriptToMessages([runs('e-a', 'one'), userItem('e-u', 'again')]),
+        {
+          entry_id: 'fr-b',
+          message: {
+            role: 'function_result',
+            function_call_id: 'call_1',
+            function_id: 'harness::set-description',
+            content: [],
+            details: {},
+            is_error: false,
+            timestamp: 3,
+          },
+        },
+      )
+      expect(calls(messages).map((c) => c.id)).toEqual(['e-a:0'])
+    })
+
+    it("leaves a sub-agent's waiting call alone", () => {
+      const child: Message = {
+        id: 'local-1',
+        role: 'function-call',
+        functionId: 'shell::run',
+        input: { command: 'child' },
+        pendingApproval: true,
+        functionCallId: 'call_1',
+        sessionId: 'child',
+        createdAt: 0,
+      }
+      const messages = [
+        runs('e-a', 'one'),
+        resultItem('fr-a', 'call_1', 'first'),
+      ].reduce(
+        (held, item) => applyEntryUpsert(held, item, { sessionId: 's' }),
+        [child] as Message[],
+      )
+      expect(messages[0]).toEqual(child)
+      expect(calls(messages)[1]).toMatchObject({ output: text('first') })
     })
   })
 
@@ -2900,6 +3275,150 @@ describe('elided placeholders', () => {
     expect((bare[0] as FunctionCallMessage).running).toBeUndefined()
   })
 
+  describe('a long result that comes as its brief', () => {
+    const text = (n: number) => `first\n${'a line\n'.repeat(n)}last`
+    const call = assistantItem(
+      'e_a1',
+      [
+        {
+          type: 'function_call',
+          id: 'fc_1',
+          function_id: 'coder::read-file',
+          arguments: { path: 'a.ts' },
+        },
+      ],
+      'function_call',
+    )
+    const whole = (n: number, revision = 0): TranscriptItem => ({
+      ...resultItem('e_r1', 'fc_1', text(n)),
+      revision,
+    })
+    const inBrief = (n: number, revision = 0): TranscriptItem => {
+      const { message } = whole(n)
+      if (message?.role !== 'function_result') throw new Error('no result')
+      const brief = briefOf(message)
+      if (!brief) throw new Error('no brief')
+      return {
+        ...elidedResult('e_r1', 'fc_1', 'coder::read-file'),
+        brief,
+        revision,
+      }
+    }
+    const output = (n: number) => ({
+      content: [{ type: 'text', text: text(n) }],
+      details: {},
+    })
+
+    it('settles the row, which has its arguments and the brief', () => {
+      const [row] = transcriptToMessages([call, inBrief(900)], 's-1', {
+        working: true,
+      })
+      expect(row).toMatchObject({
+        input: { path: 'a.ts' },
+        running: false,
+        unloaded: true,
+        brief: { content: [{ type: 'text', text: 'first\n…\nlast' }] },
+      })
+      expect(row).not.toHaveProperty('output')
+    })
+
+    it('makes way for the whole one when the row is opened', () => {
+      const again = applyEntryUpsert(
+        transcriptToMessages([call, inBrief(900)]),
+        call,
+      )
+      expect(again[0]).toMatchObject({ unloaded: true, brief: { details: {} } })
+      const [row] = applyEntryUpsert(again, whole(900))
+      expect(row).toMatchObject({ unloaded: false, output: output(900) })
+      expect(row).toHaveProperty('brief', undefined)
+    })
+
+    it('leaves a whole output this window holds', () => {
+      const held = transcriptToMessages([call, whole(900)])
+      const [row] = applyEntryUpsert(held, inBrief(900))
+      expect(row).toMatchObject({ unloaded: false, output: output(900) })
+    })
+
+    // Of the same size, too: it goes by the revision.
+    it('says when the result has changed since: the old output goes', () => {
+      const held = transcriptToMessages([call, whole(900)])
+      const [row] = applyEntryUpsert(held, inBrief(900, 1))
+      expect(row).toMatchObject({ unloaded: true, input: { path: 'a.ts' } })
+      expect(row).toHaveProperty('output', undefined)
+    })
+
+    it('stays with its arguments when a later page leaves both out', () => {
+      const held = transcriptToMessages([call, inBrief(900)])
+      const page = [
+        elidedCall('e_a1', [{ id: 'fc_1', functionId: 'coder::read-file' }]),
+        elidedResult('e_r1', 'fc_1', 'coder::read-file'),
+      ]
+      const [row] = page.reduce(
+        (rows, item) => applyEntryUpsert(rows, item),
+        held,
+      )
+      expect(row).toMatchObject({
+        input: { path: 'a.ts' },
+        unloaded: true,
+        brief: { details: {} },
+      })
+    })
+
+    it('stands for a call whose own entry is lost, too', () => {
+      const page = transcriptToMessages([inBrief(900, 2)])
+      expect(page[0]).toMatchObject({ unloaded: true, brief: { details: {} } })
+      expect(applyEntryUpsert(page, inBrief(800, 1))).toEqual(page)
+      // Opened, it shows its output: no call comes that it could wait for.
+      expect(applyEntryUpsert(page, whole(900, 2))[0]).toMatchObject({
+        unloaded: false,
+        output: output(900),
+      })
+    })
+
+    it('leaves the words of an older brief behind, too', () => {
+      const held = transcriptToMessages([call, inBrief(900)])
+      const leftOut = {
+        ...elidedResult('e_r1', 'fc_1', 'coder::read-file'),
+        revision: 1,
+      }
+      expect(applyEntryUpsert(held, leftOut)[0]).toMatchObject({
+        unloaded: true,
+        brief: undefined,
+      })
+    })
+
+    it('takes nothing older than what the row has', () => {
+      const held = transcriptToMessages([call, whole(900, 2)])
+      for (const older of [inBrief(800, 1), whole(800, 1)])
+        expect(applyEntryUpsert(held, older)[0]).toMatchObject({
+          unloaded: false,
+          output: output(900),
+          resultRevision: 2,
+        })
+      const [row] = applyEntryUpsert(
+        transcriptToMessages([call, inBrief(900, 2)]),
+        inBrief(800, 1),
+      )
+      expect(row).toMatchObject({ resultRevision: 2 })
+      expect(applyEntryUpsert([row], whole(800, 1))).toEqual([row])
+    })
+
+    it('is no longer red when a failed result turned out well', () => {
+      const held = transcriptToMessages([
+        call,
+        {
+          ...elidedResult('e_r1', 'fc_1', 'coder::read-file', true),
+          revision: 0,
+        },
+      ])
+      expect(held[0]).toMatchObject({ unloaded: true, failed: true })
+      expect(applyEntryUpsert(held, inBrief(900, 1))[0]).toMatchObject({
+        unloaded: true,
+        failed: false,
+      })
+    })
+  })
+
   it('records the result entry on a whole row too', () => {
     const messages = transcriptToMessages([
       assistantItem(
@@ -3152,8 +3671,12 @@ describe('queuedRowText', () => {
    watches stream. An assistant entry's timestamp is when the model call
    began, which is when a thought that opens the reply began too. */
 describe('thought timing', () => {
-  afterEach(() => vi.useRealTimers())
+  afterEach(() => {
+    vi.useRealTimers()
+    forgetHostTimeForTests()
+  })
 
+  const HOST = 1_800_000_000_000
   const thinking = { type: 'thinking' as const, text: 'pondering' }
   const text = { type: 'text' as const, text: 'first, a word' }
   const call = {
@@ -3223,6 +3746,37 @@ describe('thought timing', () => {
     expect(thoughtOf(ahead)?.startedAt).toBe(10_000)
     const stale = applyEntryUpsert([], reply([thinking], -3_600_000), live)
     expect(thoughtOf(stale)?.startedAt).toBe(10_000)
+  })
+
+  it.each([3 * 60_000, -3 * 60_000])(
+    'times it right on a device that is %i ms off',
+    (off) => {
+      vi.useFakeTimers()
+      vi.setSystemTime(HOST + off)
+      noteHostTime(HOST)
+      const calledAt = HOST - 1_000
+      let messages = applyEntryUpsert([], reply([thinking], calledAt), live)
+      expect(thoughtOf(messages)?.startedAt).toBe(calledAt)
+      vi.setSystemTime(HOST + off + 4_500)
+      messages = applyEntryUpsert(
+        messages,
+        reply([thinking, call], calledAt),
+        live,
+      )
+      expect(thoughtOf(messages)?.durationMs).toBe(5_500)
+    },
+  )
+
+  it('adds nothing to a later thought when the host clock is known better', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(HOST)
+    // The first event came half a minute late.
+    noteHostTime(HOST - 30_000)
+    let messages = applyEntryUpsert([], reply([text, thinking]), live)
+    vi.setSystemTime(HOST + 4_500)
+    noteHostTime(HOST + 4_500)
+    messages = applyEntryUpsert(messages, reply([text, thinking, call]), live)
+    expect(thoughtOf(messages)?.durationMs).toBe(4_500)
   })
 
   it('leaves a thought it never saw stream without a duration', () => {

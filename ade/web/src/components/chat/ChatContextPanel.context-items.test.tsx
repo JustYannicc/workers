@@ -121,6 +121,13 @@ async function render(
   return container
 }
 
+const showPrevious = (view: HTMLElement) =>
+  act(() =>
+    [...view.querySelectorAll('button')]
+      .find((el) => el.textContent?.startsWith('Previous agents'))
+      ?.click(),
+  )
+
 const sectionLabels = (view: HTMLElement) =>
   [...view.querySelectorAll('section[data-reorder-item]')]
     .filter((s) => !(s as HTMLElement).hidden)
@@ -168,6 +175,31 @@ describe('the context pane reading harness::context-items (D10, D11)', () => {
     expect(view.querySelector('[data-direction="received"]')).not.toBeNull()
   })
 
+  // Prevents: a picture another chat sent, listed as the person's own.
+  it('calls a picture received when a loaded message names its sender', async () => {
+    const sent: Message = {
+      id: 'e-i1',
+      role: 'user',
+      content: '',
+      createdAt: 1,
+      sender: { kind: 'session', sessionId: 's_1' },
+      attachments: [
+        {
+          id: 'a',
+          name: 'shot.png',
+          size: 1,
+          type: 'image/png',
+          attachmentId: 'img-1',
+        },
+      ],
+    }
+    const view = await render(chat({ messages: [sent] }), { items })
+    const directions = [
+      ...view.querySelectorAll('[data-image-grid] [data-direction]'),
+    ].map((tile) => tile.getAttribute('data-direction'))
+    expect(directions).toEqual(['received', 'received'])
+  })
+
   it('falls back to its own parse of the loaded transcript without them', async () => {
     const say: Message = {
       id: 'e-1:0',
@@ -181,6 +213,34 @@ describe('the context pane reading harness::context-items (D10, D11)', () => {
     expect(text).toContain('example.com')
     expect(text).not.toContain('Webhook retry guidance')
     expect(sectionLabels(view)).toContain('Links')
+  })
+
+  it('says how many checks run where the engine counted them', async () => {
+    const pr = (number: number, check_counts?: unknown) => ({
+      repo: 'acme/web',
+      number,
+      url: `https://github.com/acme/web/pull/${number}`,
+      state: 'open',
+      checks: 'pending',
+      check_counts,
+      entry_id: 'e-1',
+      source: 'created',
+    })
+    const view = await render(chat(), {
+      items: parseContextItems({
+        session_id: 'main',
+        message_count: 1,
+        generated_at_ms: 1,
+        pull_requests: [
+          pr(1, { total: 22, passed: 13, failed: 0, running: 9 }),
+          pr(2),
+        ],
+      }),
+    })
+    const text = view.textContent ?? ''
+    expect(text).toContain('9 of 22 running')
+    // An older harness only says the word.
+    expect(text).toContain('checks running')
   })
 
   it('draws a pull request the engine could not read (no github worker) without a state', async () => {
@@ -223,6 +283,7 @@ describe('the context pane reading harness::context-items (D10, D11)', () => {
         ],
       }),
     })
+    showPrevious(view)
     const text = view.textContent ?? ''
     expect(text.split('Count files')).toHaveLength(2)
     expect(text).toContain('ExploreRead the retry code')
@@ -250,6 +311,7 @@ describe('the context pane reading harness::context-items (D10, D11)', () => {
         }),
       ],
     })
+    showPrevious(view)
     const text = view.textContent ?? ''
     expect(text.split('Count files')).toHaveLength(2)
     expect(text.split('Retry code')).toHaveLength(2)

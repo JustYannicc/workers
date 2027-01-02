@@ -45,6 +45,8 @@ export interface DraftAttachmentChange {
 /** One conversation's live chips, keyed by conversation id. */
 export interface DraftAttachmentStore {
   get(id: string): Attachment[] | undefined
+  /** The chats with a list, also an empty one. */
+  keys(): Iterable<string>
   /**
    * Record the composer's list. Fields the store already learned for a chip
    * (`attachmentId` and `name` from an upload, `file`/`dataUrl` from
@@ -68,6 +70,7 @@ export function createDraftAttachmentStore(): DraftAttachmentStore {
   const lists = new Map<string, Attachment[]>()
   return {
     get: (id) => lists.get(id),
+    keys: () => lists.keys(),
     set: (id, attachments) => {
       const merged = mergeSyncedAttachments(attachments, lists.get(id) ?? [])
       lists.set(id, merged)
@@ -268,6 +271,18 @@ export function removedStoredAttachmentIds(
   return previous.flatMap((a) =>
     a.attachmentId && !kept.has(a.id) ? [a.attachmentId] : [],
   )
+}
+
+/**
+ * A chip that an undo brings back to the draft. Its stored copy was released
+ * when it was removed, so it goes in as a new file and is stored again. One
+ * whose bytes never came back keeps its id: there is nothing to store.
+ */
+export function restoredDraftAttachment(chip: Attachment): Attachment {
+  if (!chip.file || !chip.attachmentId) return chip
+  const { attachmentId, ...unstored } = chip
+  void attachmentId
+  return unstored
 }
 
 /**

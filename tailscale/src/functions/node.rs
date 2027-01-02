@@ -75,27 +75,69 @@ pub fn catalog() -> Vec<FunctionSpec> {
 }
 
 pub fn register(iii: &IIIClient, config: &SharedConfig) {
-    register_fn!(iii, config, STATUS_ID, STATUS_DESC, EmptyInput, status);
+    register_fn!(
+        iii,
+        config,
+        STATUS_ID,
+        STATUS_DESC,
+        EmptyInput,
+        status,
+        needs_human: false
+    );
     register_fn!(
         iii,
         config,
         CONFIGURATION_ID,
         CONFIGURATION_DESC,
         EmptyInput,
-        configuration
+        configuration,
+        needs_human: false
     );
-    register_fn!(iii, config, CONNECT_ID, CONNECT_DESC, EmptyInput, connect);
+    register_fn!(
+        iii,
+        config,
+        CONNECT_ID,
+        CONNECT_DESC,
+        EmptyInput,
+        connect,
+        needs_human: true
+    );
     register_fn!(
         iii,
         config,
         DISCONNECT_ID,
         DISCONNECT_DESC,
         EmptyInput,
-        disconnect
+        disconnect,
+        needs_human: true
     );
-    register_fn!(iii, config, LOGIN_ID, LOGIN_DESC, EmptyInput, login);
-    register_fn!(iii, config, LOGOUT_ID, LOGOUT_DESC, EmptyInput, logout);
-    register_fn!(iii, config, VERSION_ID, VERSION_DESC, VersionInput, version);
+    register_fn!(
+        iii,
+        config,
+        LOGIN_ID,
+        LOGIN_DESC,
+        EmptyInput,
+        login,
+        needs_human: true
+    );
+    register_fn!(
+        iii,
+        config,
+        LOGOUT_ID,
+        LOGOUT_DESC,
+        EmptyInput,
+        logout,
+        needs_human: true
+    );
+    register_fn!(
+        iii,
+        config,
+        VERSION_ID,
+        VERSION_DESC,
+        VersionInput,
+        version,
+        needs_human: false
+    );
     register_fn!(iii, config, IP_ID, IP_DESC, IpInput, ip);
     register_fn!(
         iii,
@@ -103,7 +145,8 @@ pub fn register(iii: &IIIClient, config: &SharedConfig) {
         NETCHECK_ID,
         NETCHECK_DESC,
         EmptyInput,
-        netcheck
+        netcheck,
+        needs_human: false
     );
     register_fn!(iii, config, PING_ID, PING_DESC, PingInput, ping);
     register_fn!(iii, config, WHOIS_ID, WHOIS_DESC, WhoisInput, whois);
@@ -113,7 +156,8 @@ pub fn register(iii: &IIIClient, config: &SharedConfig) {
         DNS_STATUS_ID,
         DNS_STATUS_DESC,
         EmptyInput,
-        dns_status
+        dns_status,
+        needs_human: false
     );
     register_fn!(
         iii,
@@ -167,7 +211,7 @@ pub struct StatusOutput {
 pub struct ConfigurationOutput {
     /// Local Console URL the Console share routes proxy to; empty asks this project's ADE (`ade::status`) at share time.
     pub console_url: String,
-    /// HTTPS port used when a share request omits one.
+    /// HTTPS port used when a share request omits one; 0: a request must name its port.
     pub default_https_port: u16,
     /// Whether public Funnel shares are permitted by the operator.
     pub allow_funnel: bool,

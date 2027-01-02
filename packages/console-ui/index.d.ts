@@ -65,6 +65,12 @@ export interface ObserveSource {
    * each with an explicit operator: `{ 'input.session_id': { $eq: id } }`.
    */
   filters?: Record<string, unknown>
+  /**
+   * The fields of the call the target receives, in an envelope. `[]` sends
+   * none of them: for a handler that only needs to know that a call was made.
+   * Unset, the target receives the event itself.
+   */
+  capture?: readonly ('input' | 'output' | 'error' | 'caller' | 'metadata')[]
   /** What the target receives: the event (`'output'`, the default), the call's `'input'`, or the `'envelope'`. */
   deliver?: 'envelope' | 'input' | 'output'
 }
@@ -122,12 +128,12 @@ export interface ScreenOpenRequest {
   replaces?: string
   /** The column directly on `direction`'s side of `relativeTo` takes the
    *  screen when it shows a session chat (`chat:<id>`): a page's side chat
-   *  found from the shared layout, whichever browser opened it. The
-   *  workspace's own chat column is never taken. */
+   *  found from this window's layout. The workspace's own chat column is
+   *  never taken. */
   reuseBeside?: boolean
   /** `screen` is an unsent chat draft (`chat:<id>` from `chat.openDraft`):
-   *  its title and text are kept with the layout, so a reload or another
-   *  browser opens the same draft instead of a missing chat. */
+   *  its title and text are kept with the layout, so a reload opens the
+   *  same draft instead of a missing chat. */
   draft?: { title?: string; text: string }
 }
 
@@ -212,6 +218,8 @@ export interface PageRenderProps {
   workingDir?: string | null
   /** Latest context sent through `host.panels.open()` for this page. */
   panelContext?: PanelContextEvent
+  /** Keep a request through a new setup until the page can act on it. */
+  setPanelContextPending?: (event: PanelContextEvent, pending: boolean) => void
   /** Active chat session id. Reactive pages use it to subscribe to exact
       Harness turn boundaries without receiving another chat's events. */
   conversationId?: string | null
@@ -307,6 +315,13 @@ export interface PageRegistration {
    * configuration button.
    */
   configurationId?: string
+  /**
+   * The page can wait out of sight: its effects work a second time after
+   * their cleanup, with the state kept. The console then keeps it as it was
+   * left while another workspace is on screen. Without it the page starts
+   * over each time its workspace is shown.
+   */
+  resumable?: boolean
   /** The page body (right pane). Receives `PageRenderProps` — a plain
       `() => <Page />` render stays valid and simply ignores them. */
   render: React.ComponentType<PageRenderProps>
@@ -330,11 +345,22 @@ export interface FunctionCallMessage {
   createdAt: number
 }
 
+/** What the named thing on a row opens. A file opens in the IDE. */
+export type FunctionCallRowTarget =
+  | { session: string }
+  | { file: string; line?: number }
+  | { page: string; context?: JsonValue }
+  | { url: string }
+
 /** The collapsed row's words, from `FunctionCallRenderer.rowSummary`. */
 export interface FunctionCallRowSummary {
-  /** Replaces the function id as the row's title. */
+  /**
+   * One plain sentence for what happened, in the tense of the call's state
+   * (`callState` and `actionTitle` in `@iii-dev/console-ui/row-words`). It
+   * replaces the agent's description, which then follows it on the line.
+   */
   title: string
-  /** Replaces the line under the title, including a failed call's error digest. */
+  /** What follows the title, in place of a failed call's error too. */
   subtitle?: string
   /**
    * The settled call failed though its output is no `{ error }` envelope (a
@@ -342,6 +368,12 @@ export interface FunctionCallRowSummary {
    * while the call is pending or running.
    */
   failed?: boolean
+  /**
+   * Makes the thing the title names clickable. `text` is that part of the
+   * title, word for word; a link whose text is not in the title, or whose
+   * target cannot be opened here, stays plain text.
+   */
+  link?: { text: string; to: FunctionCallRowTarget }
 }
 
 /**
@@ -395,13 +427,25 @@ export interface FunctionCallRenderer {
   redactRaw?(value: unknown): unknown
   /**
    * Words for the collapsed row of a call this renderer claims. `title`
-   * replaces the function id (an agent's own `description` still wins);
-   * `subtitle` replaces the line under it, a failed call's error digest
-   * included (a pending approval and a gate denial keep theirs). Plain text:
-   * the host makes both one line and clips them. Receives the message after
-   * `redactRaw`. Pure; a throw or `null` keeps the host's row.
+   * replaces the function id and the agent's own `description`, which moves
+   * behind it; `subtitle` takes that place, a failed call's
+   * error digest included (a pending approval and a gate denial keep theirs).
+   * Plain text: the host makes both one line and clips them. Receives the
+   * message after `redactRaw`. Pure; a throw or `null` keeps the host's row.
    */
   rowSummary?(message: FunctionCallMessage): FunctionCallRowSummary | null
+  /**
+   * Functions whose closed row reads the same from a brief of the result:
+   * `rowSummary`, or the console's own words when there is none. The console
+   * then fetches a long output only when the row is opened, and `rowSummary`
+   * is called with an `output` that has its texts cut to their first and last
+   * line and its lists to their first items (null after them), at their full
+   * length. Exact ids, each covered by a test with `briefOf` from
+   * `@iii-dev/console-ui/result-brief`. Failed and running calls always come
+   * whole; so does what a `metadata.display` renderer claims. Not for a
+   * function that returns pictures: the side panel lists them from the output.
+   */
+  rowFromBrief?: readonly string[]
 }
 
 /**
@@ -658,6 +702,12 @@ export interface ComposerActionRegistration {
   render: React.ComponentType<ComposerActionProps>
   /** Optional palette row and shortcut for the same action. */
   command?: ComposerActionCommand
+  /**
+   * The worker does not know yet whether it can offer the action: it holds the
+   * place until something else is registered there or it is taken away. An
+   * action without `command` that is not pending is one nobody can start.
+   */
+  pending?: boolean
 }
 
 /**
@@ -722,6 +772,50 @@ export interface ComposerControlRegistration {
    * renders `null`.
    */
   label?: string
+}
+
+/**
+ * The finished text a reply action belongs to. A turn that wrote something,
+ * called functions and wrote again has a button under each text; `text` and
+ * `element()` are always that one text, never the whole turn.
+ */
+export interface ReplyActionProps {
+  sessionId: string
+  /** The entry's id in the session's transcript: `entry_id` of
+   *  `session::messages-tail`, the same after a reload. */
+  messageId: string
+  /** Tells an entry's texts apart, when it has more than one. A chat that is
+   *  read again (a reload, a new connection) can number them anew: then look
+   *  for the button with the same `messageId` and `text`. */
+  textId: string
+  /** What the agent wrote, in Markdown. Some agents don't say when a text is
+   *  done and add to it: the button is drawn again with the whole of it. */
+  text: string
+  /**
+   * The element `text` is drawn in; null while the reply isn't on the page. A
+   * long chat draws only the rows near the view, so ask each time. Read it,
+   * change nothing in it; a code block has its header and buttons in there too.
+   * It and `reveal` go on working after the button has left the page.
+   */
+  element(): HTMLElement | null
+  /** Brings the reply into view in its open chat, or once that chat is opened.
+   *  Only the newest request in the console counts. */
+  reveal(): void
+}
+
+/**
+ * A button under each finished text of a reply, after "Copy reply" and before the
+ * time: `Button` with `variant="quiet"` and `size="icon-xs"`, and a tooltip.
+ * One that renders `null` takes no room. The reply leaves the page when it is
+ * scrolled away, and its button with it: keep what is under way outside of the
+ * component. Duplicate `id`: last registration wins.
+ */
+export interface ReplyActionRegistration {
+  /** kebab-case; convention `<worker>-<name>`. */
+  id: string
+  /** Lower comes first; 100 without one, and those in registration order. */
+  order?: number
+  render: React.ComponentType<ReplyActionProps>
 }
 
 /** Props for a worker-owned annotation detail rendered in the transcript. */
@@ -816,6 +910,13 @@ export interface Host {
   useTheme(): 'light' | 'dark'
   /** Stable namespaced CSS recipes for lists, cards, panels and controls. */
   uiClasses: UiClasses
+  /**
+   * This browser tab of the console: the same after a reload and when a closed
+   * tab is opened again, new in a duplicated tab and in a new window. Key what
+   * one window holds by it, such as a terminal it shows. Absent on consoles
+   * that predate it.
+   */
+  windowId?: string
   /** The script's asset path, e.g. `state/page.js`. */
   path: string
   /**
@@ -973,6 +1074,8 @@ export interface Host {
     registerComposerAction?(action: ComposerActionRegistration): () => void
     /** Optional on consoles that predate the composer footer control slot. */
     registerComposerControl?(control: ComposerControlRegistration): () => void
+    /** Optional on consoles that predate buttons under a reply. */
+    registerReplyAction?(action: ReplyActionRegistration): () => void
     registerTranscriptRenderer?(renderer: TranscriptRendererRegistration): () => void
     /** Optional on consoles that predate worker-driven conversation switching. */
     selectConversation?(sessionId: string): void
@@ -1221,6 +1324,13 @@ export interface BadgeProps extends React.HTMLAttributes<HTMLSpanElement> {
 /** Compact semantic status label shared by the Console and worker UIs. */
 export declare const Badge: React.ComponentType<BadgeProps>
 
+/** What pressing a control does for good, as one sentence for the person:
+    `risky="Deletes the table and its rows"`. `false` says that it was looked at
+    and is harmless ("Remove filter"). It is written on the control for whoever
+    acts for a person; it asks nothing and holds nothing back, so a control that
+    needs a question still needs `ConfirmDialog`. Older consoles ignore it. */
+export type Risky = string | false
+
 export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   /** The action looks are `primary`, `secondary` and `destructive` (the
       console's one shadcn Button, Inter 14px). `pill` and `terminal`
@@ -1232,8 +1342,19 @@ export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElemen
   size?: 'sm' | 'md' | 'lg' | 'icon' | 'icon-xs' | 'icon-sm' | 'icon-lg' | 'icon-touch'
   /** Render as the child element (Radix Slot) instead of a `<button>`. */
   asChild?: boolean
+  risky?: Risky
 }
 export declare const Button: React.ComponentType<ButtonProps & React.RefAttributes<HTMLButtonElement>>
+
+export interface PressableProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
+  risky?: Risky
+}
+/** The control without a look: a row, a card, anything pressed that is no
+    `Button`. A real `<button>` of type button with the shared focus ring and
+    disabled state; the page paints the rest. New in the console that ships
+    this version: a page that must run on older ones reads
+    `host.components.Pressable` and falls back to a `<button>`. */
+export declare const Pressable: React.ComponentType<PressableProps & React.RefAttributes<HTMLButtonElement>>
 
 export interface CardProps extends React.HTMLAttributes<HTMLDivElement> {
   /** Neutral selected treatment: surface, edge and ink; never accent. */
@@ -1392,12 +1513,21 @@ export type ConfirmOptions = Pick<
   'title' | 'description' | 'confirmLabel' | 'cancelLabel' | 'tone'
 >
 
-/** Root is state-only; compose with `DialogTrigger`/`DialogContent`. */
+/**
+ * Root is state-only; compose with `DialogTrigger`/`DialogContent`. Once
+ * somebody changed a text field in it, a click beside the dialog and Escape
+ * no longer close it, so nothing typed is lost; the X, Cancel and your own
+ * `open={false}` always do. Search fields (`SearchField`, or an input with
+ * `type="search"`, `role="searchbox"` or `role="combobox"`) don't count.
+ */
 export interface DialogProps {
   open?: boolean
   defaultOpen?: boolean
   onOpenChange?(open: boolean): void
   modal?: boolean
+  /** Closes on a stray click after typing too: for a dialog that keeps its
+   *  draft, saves while one types, or asks by itself. */
+  closesWithTypedText?: boolean
   children?: React.ReactNode
 }
 export declare const Dialog: React.ComponentType<DialogProps>
@@ -1450,6 +1580,7 @@ export interface DropdownMenuItemProps extends Omit<React.HTMLAttributes<HTMLDiv
   onClick?: React.MouseEventHandler<HTMLElement>
   /** `false` keeps the menu open after the row is activated (a multi-select toggle). */
   closeOnClick?: boolean
+  risky?: Risky
 }
 export declare const DropdownMenuItem: React.ComponentType<DropdownMenuItemProps>
 /**
@@ -1460,7 +1591,7 @@ export declare const DropdownMenuItem: React.ComponentType<DropdownMenuItemProps
 export declare const DropdownMenuLabel: React.ComponentType<React.HTMLAttributes<HTMLDivElement>>
 export declare const DropdownMenuSeparator: React.ComponentType<React.HTMLAttributes<HTMLDivElement>>
 export declare const DropdownMenuGroup: React.ComponentType<React.HTMLAttributes<HTMLDivElement>>
-export interface DropdownMenuCheckboxItemProps extends DropdownMenuItemProps {
+export interface DropdownMenuCheckboxItemProps extends Omit<DropdownMenuItemProps, 'risky'> {
   checked?: boolean
   indeterminate?: boolean
   onCheckedChange?(checked: boolean): void
@@ -1474,7 +1605,7 @@ export interface DropdownMenuRadioGroupProps extends React.HTMLAttributes<HTMLDi
   onValueChange?(value: string): void
 }
 export declare const DropdownMenuRadioGroup: React.ComponentType<DropdownMenuRadioGroupProps>
-export interface DropdownMenuRadioItemProps extends DropdownMenuItemProps {
+export interface DropdownMenuRadioItemProps extends Omit<DropdownMenuItemProps, 'risky'> {
   value: string
 }
 /** A single-choice row inside `DropdownMenuRadioGroup`; the chosen one wears the check. */
@@ -2290,6 +2421,7 @@ export interface ShadcnDropdownMenuItemProps extends Omit<React.HTMLAttributes<H
   disabled?: boolean
   closeOnClick?: boolean
   onClick?: React.MouseEventHandler<HTMLElement>
+  risky?: Risky
 }
 export declare const ShadcnDropdownMenuItem: React.ComponentType<ShadcnDropdownMenuItemProps>
 export interface ShadcnDropdownMenuCheckboxItemProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'onChange'> {
@@ -2340,6 +2472,7 @@ export interface ShadcnButtonProps extends Omit<React.ButtonHTMLAttributes<HTMLB
   variant?: ShadcnButtonVariant
   size?: ShadcnButtonSize
   render?: ShadcnRender
+  risky?: Risky
 }
 export declare const ShadcnButton: React.ComponentType<ShadcnButtonProps & React.RefAttributes<HTMLButtonElement>>
 
@@ -2352,6 +2485,8 @@ export interface ShadcnDialogProps {
   defaultOpen?: boolean
   onOpenChange?: (open: boolean) => void
   modal?: boolean
+  /** See `DialogProps`: closes on a stray click after typing too. */
+  closesWithTypedText?: boolean
   children?: React.ReactNode
 }
 export declare const ShadcnDialog: React.ComponentType<ShadcnDialogProps>
@@ -2772,7 +2907,9 @@ export declare const Wordmark: React.ComponentType<WordmarkProps>
 /* ── 2026-09 additions: sheets, keys, live regions, labels, strips ───── */
 
 /** Mobile bottom sheet (Radix Dialog underneath); the portal keeps the worker's `data-iii-ui` scope. */
-export declare const BottomSheet: React.ComponentType<DialogProps>
+export declare const BottomSheet: React.ComponentType<
+  Omit<DialogProps, 'closesWithTypedText'>
+>
 export declare const BottomSheetTrigger: React.ComponentType<DialogTriggerProps>
 export declare const BottomSheetClose: React.ComponentType<DialogTriggerProps>
 export interface BottomSheetContentProps extends React.HTMLAttributes<HTMLDivElement> {

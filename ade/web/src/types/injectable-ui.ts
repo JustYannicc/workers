@@ -110,7 +110,8 @@ export interface PanelOpenRequest<T extends JsonValue = JsonValue> {
 
 /** A workspace screen placed from this browser, in the tab on screen. */
 export interface ScreenOpenRequest {
-  /** `traces`, `workers`, `chat`, `chat:<session-id>`, or `ext:<page-id>`. */
+  /** `traces`, `workers`, `pull-requests`, `issues`, `chat`,
+   * `chat:<session-id>`, or `ext:<page-id>`. */
   screen: string
   /** Screen the new column goes beside; a named one is looked for in every
    *  tab, the one on screen first. Defaults to chat. */
@@ -127,12 +128,12 @@ export interface ScreenOpenRequest {
   replaces?: string
   /** The column directly on `direction`'s side of `relativeTo` takes the
    *  screen when it shows a session chat (`chat:<id>`): a page's side chat
-   *  found from the shared layout, whichever browser opened it. The
-   *  workspace's own chat column is never taken. */
+   *  found from this window's layout. The workspace's own chat column is
+   *  never taken. */
   reuseBeside?: boolean
   /** `screen` is an unsent chat draft (`chat:<id>` from `chat.openDraft`):
-   *  its title and text are kept with the layout, so a reload or another
-   *  browser opens the same draft instead of a missing chat. */
+   *  its title and text are kept with the layout, so a reload opens the
+   *  same draft instead of a missing chat. */
   draft?: { title?: string; text: string }
 }
 
@@ -214,6 +215,8 @@ export interface PageRenderProps {
    * not this payload.
    */
   panelContext?: PanelContextEvent
+  /** Keep a request through a new setup until the page can act on it. */
+  setPanelContextPending?: (event: PanelContextEvent, pending: boolean) => void
   /** Active chat session id. Reactive pages use it to subscribe to exact
       Harness turn boundaries without receiving another chat's events. */
   conversationId?: string | null
@@ -330,16 +333,34 @@ export interface PageRegistration {
    * settings modal. Pages must not render a second configuration button.
    */
   configurationId?: string
+  /**
+   * The page can wait out of sight: its effects work a second time after
+   * their cleanup, with the state kept. The console then keeps it as it was
+   * left while another workspace is on screen. Without it the page starts
+   * over each time its workspace is shown.
+   */
+  resumable?: boolean
   /** The page body (right pane). Receives `PageRenderProps` — a plain
       `() => <Page />` render stays valid and simply ignores them. */
   render: React.ComponentType<PageRenderProps>
 }
 
+/** What the named thing on a row opens. A file opens in the IDE. */
+export type FunctionCallRowTarget =
+  | { session: string }
+  | { file: string; line?: number }
+  | { page: string; context?: JsonValue }
+  | { url: string }
+
 /** The collapsed row's words, from `FunctionCallRenderer.rowSummary`. */
 export interface FunctionCallRowSummary {
-  /** Replaces the function id as the row's title. */
+  /**
+   * One plain sentence for what happened, in the tense of the call's state
+   * (`callState` and `actionTitle` in `@iii-dev/console-ui/row-words`). It
+   * replaces the agent's description, which then follows it on the line.
+   */
   title: string
-  /** Replaces the line under the title, including a failed call's error digest. */
+  /** What follows the title, in place of a failed call's error too. */
   subtitle?: string
   /**
    * The settled call failed though its output is no `{ error }` envelope (a
@@ -347,6 +368,12 @@ export interface FunctionCallRowSummary {
    * while the call is pending or running.
    */
   failed?: boolean
+  /**
+   * Makes the thing the title names clickable. `text` is that part of the
+   * title, word for word; a link whose text is not in the title, or whose
+   * target cannot be opened here, stays plain text.
+   */
+  link?: { text: string; to: FunctionCallRowTarget }
 }
 
 /**
@@ -403,13 +430,25 @@ export interface FunctionCallRenderer {
   redactRaw?(value: unknown): unknown
   /**
    * Words for the collapsed row of a call this renderer claims. `title`
-   * replaces the function id (an agent's own `description` still wins);
-   * `subtitle` replaces the line under it, a failed call's error digest
-   * included (a pending approval and a gate denial keep theirs). Plain text:
-   * the host makes both one line and clips them. Receives the message after
-   * `redactRaw`. Pure; a throw or `null` keeps the host's row.
+   * replaces the function id and the agent's own `description`, which moves
+   * behind it; `subtitle` takes that place, a failed call's
+   * error digest included (a pending approval and a gate denial keep theirs).
+   * Plain text: the host makes both one line and clips them. Receives the
+   * message after `redactRaw`. Pure; a throw or `null` keeps the host's row.
    */
   rowSummary?(message: FunctionCallMessage): FunctionCallRowSummary | null
+  /**
+   * Functions whose closed row reads the same from a brief of the result:
+   * `rowSummary`, or the console's own words when there is none. The console
+   * then fetches a long output only when the row is opened, and `rowSummary`
+   * is called with an `output` that has its texts cut to their first and last
+   * line and its lists to their first items (null after them), at their full
+   * length. Exact ids, each covered by a test with `briefOf` from
+   * `@iii-dev/console-ui/result-brief`. Failed and running calls always come
+   * whole; so does what a `metadata.display` renderer claims. Not for a
+   * function that returns pictures: the side panel lists them from the output.
+   */
+  rowFromBrief?: readonly string[]
 }
 
 /**
@@ -711,6 +750,56 @@ export interface ComposerActionRegistration {
   render: React.ComponentType<ComposerActionProps>
   /** Optional palette row and shortcut for the same action. */
   command?: ComposerActionCommand
+  /**
+   * The worker does not know yet whether it can offer the action: it holds the
+   * place until something else is registered there or it is taken away. An
+   * action without `command` that is not pending is one nobody can start.
+   */
+  pending?: boolean
+}
+
+/**
+ * The finished text a reply action belongs to. A turn that wrote something,
+ * called functions and wrote again has a button under each text; `text` and
+ * `element()` are always that one text, never the whole turn.
+ */
+export interface ReplyActionProps {
+  sessionId: string
+  /** The entry's id in the session's transcript: `entry_id` of
+   *  `session::messages-tail`, the same after a reload. */
+  messageId: string
+  /** Tells an entry's texts apart, when it has more than one. A chat that is
+   *  read again (a reload, a new connection) can number them anew: then look
+   *  for the button with the same `messageId` and `text`. */
+  textId: string
+  /** What the agent wrote, in Markdown. Some agents don't say when a text is
+   *  done and add to it: the button is drawn again with the whole of it. */
+  text: string
+  /**
+   * The element `text` is drawn in; null while the reply isn't on the page. A
+   * long chat draws only the rows near the view, so ask each time. Read it,
+   * change nothing in it; a code block has its header and buttons in there too.
+   * It and `reveal` go on working after the button has left the page.
+   */
+  element(): HTMLElement | null
+  /** Brings the reply into view in its open chat, or once that chat is opened.
+   *  Only the newest request in the console counts. */
+  reveal(): void
+}
+
+/**
+ * A button under each finished text of a reply, after "Copy reply" and before the
+ * time: `Button` with `variant="quiet"` and `size="icon-xs"`, and a tooltip.
+ * One that renders `null` takes no room. The reply leaves the page when it is
+ * scrolled away, and its button with it: keep what is under way outside of the
+ * component. Duplicate `id`: last registration wins.
+ */
+export interface ReplyActionRegistration {
+  /** kebab-case; convention `<worker>-<name>`. */
+  id: string
+  /** Lower comes first; 100 without one, and those in registration order. */
+  order?: number
+  render: React.ComponentType<ReplyActionProps>
 }
 
 /**
@@ -751,18 +840,18 @@ export interface ComposerControlProps {
 /**
  * A compact per-session control rendered in the composer: beside the model
  * picker (a value that applies to the session from its next turn on, the way
- * the model does), or with `placement: 'project'` in the working-directory
- * strip after the folder. Duplicate `id`: last registration wins.
+ * the model does), or with `placement: 'project'` beside the chat's folder. Duplicate `id`: last registration wins.
  */
 export interface ComposerControlRegistration {
   /** kebab-case; convention `<worker>-<name>`. */
   id: string
   render: React.ComponentType<ComposerControlProps>
   /**
-   * `footer` (the default) sits beside the model picker. `project` sits in
-   * the working-directory strip above the composer, right after the folder,
-   * for what belongs to that folder (its git branch); it shows only where
-   * the console shows that strip. `agent` sits right after the agent
+   * `footer` (the default) sits beside the model picker. `project` sits
+   * beside the chat's folder, for what belongs to that folder (its git
+   * branch): above the composer in a new chat, and in the Context pane's
+   * Project section once it has started. It can be mounted in both at once.
+   * `agent` sits right after the agent
    * picker, for what belongs to the chat's agent profile (its run
    * settings); a chat without that picker shows it in the footer.
    * Consoles that predate a placement render the control in the footer.
@@ -867,6 +956,13 @@ export interface Host {
   components: ConsoleApi['components']
   useTheme: ConsoleApi['useTheme']
   uiClasses: ConsoleApi['uiClasses']
+  /**
+   * This browser tab of the console: the same after a reload and when a closed
+   * tab is opened again, new in a duplicated tab and in a new window. Key what
+   * one window holds by it, such as a terminal it shows. Absent on consoles
+   * that predate it.
+   */
+  windowId?: string
   /** The script's asset path, e.g. `state/page.js`. */
   path: string
   /**
@@ -1002,6 +1098,8 @@ export interface Host {
     ): () => void
     registerComposerAction(action: ComposerActionRegistration): () => void
     registerComposerControl(control: ComposerControlRegistration): () => void
+    /** Feature-detect on older consoles. */
+    registerReplyAction?(action: ReplyActionRegistration): () => void
     /** Jump the sidebar to this session. Feature-detect on older consoles. */
     selectConversation?(sessionId: string): void
     /**
@@ -1094,7 +1192,8 @@ declare global {
       ReactDOMClient: unknown
       JsxRuntime: unknown
       /** `lucide-react`, served as /vendor/lucide-react.js for worker pages
-       *  built outside this repo. Nothing in this repo imports it. */
+       *  built outside this repo. Nothing in this repo imports it. Null until
+       *  its file is here, which is before any injected script runs. */
       Lucide: unknown
       /** `@iii-workers/icons`, served as /vendor/icons.js. */
       Icons: unknown

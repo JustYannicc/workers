@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { connectionLostError, engineReturned } from '@/lib/engine-return'
 import { getIiiClient, type IiiClient } from '@/lib/iii-client'
 import {
   DELETE_TREE_WAIT_MS,
@@ -275,6 +276,18 @@ describe('deleteSessionTree', () => {
     cleaned()
   })
 
+  it.each(['abort', 'timeout'])('does not retry after %s', async (end) => {
+    const controller = new AbortController()
+    const { result } = await start({ signal: controller.signal })
+    if (end === 'abort') controller.abort()
+    else await vi.advanceTimersByTimeAsync(DELETE_TREE_WAIT_MS)
+    await expect(result).rejects.toThrow(/waiting/)
+    accepted.reject(connectionLostError())
+    await vi.advanceTimersByTimeAsync(0)
+    expect(client.call).toHaveBeenCalledOnce()
+    cleaned()
+  })
+
   it('does not start after unmount while the SDK is still loading', async () => {
     const loading = deferred<IiiClient>()
     vi.mocked(getIiiClient).mockReturnValueOnce(loading.promise)
@@ -294,4 +307,20 @@ describe('deleteSessionTree', () => {
     await expect(result).rejects.toThrow('Invalid deletion response')
     cleaned()
   })
+})
+
+it('finds a deletion that ended while the connection was gone', async () => {
+  const { result } = await start()
+  accepted.resolve(snapshot())
+  await vi.advanceTimersByTimeAsync(0)
+  vi.mocked(client.call).mockResolvedValue(snapshot('completed'))
+  engineReturned()
+  await expect(result).resolves.toMatchObject({ status: 'completed' })
+})
+
+it('goes on with a deletion whose start was answered to the lost connection', async () => {
+  const { result } = await start()
+  vi.mocked(client.call).mockResolvedValue(snapshot('completed'))
+  accepted.reject(connectionLostError())
+  await expect(result).resolves.toMatchObject({ status: 'completed' })
 })

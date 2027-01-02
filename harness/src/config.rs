@@ -16,6 +16,7 @@ use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::repositories::RepositoriesConfig;
 use crate::types::turn::FunctionPolicy;
 
 /// How [`WorkerConfig::call_reconciliation`] repairs malformed call arguments.
@@ -62,6 +63,24 @@ pub struct WorkerConfig {
     /// llm-router.
     #[serde(default = "default_max_transient_resumes")]
     pub max_transient_resumes: u32,
+
+    /// How often a standing rule (an observer with a `rule`) notifies its session
+    /// within an hour before it slows down to every five minutes, with what it
+    /// collected in between; 0 is no limit. A clock is not slowed down.
+    // Left out of the stored entry while default, like the next: an older
+    // harness refuses a key it does not know, and must still boot on it.
+    #[serde(
+        default = "default_rule_turns_per_hour",
+        skip_serializing_if = "is_default_per_hour"
+    )]
+    pub rule_turns_per_hour: u32,
+
+    /// The same within a day, before it slows down to every half hour.
+    #[serde(
+        default = "default_rule_turns_per_day",
+        skip_serializing_if = "is_default_per_day"
+    )]
+    pub rule_turns_per_day: u32,
 
     /// Capture-time byte cap on a function result (`content` + `details`);
     /// over it, an elision marker replaces the result. 0 disables, values
@@ -227,10 +246,28 @@ pub struct WorkerConfig {
     #[serde(skip)]
     pub claude_code: ClaudeCodeConfig,
 
+    /// [`ChatEntry::worktrees`], filled from the chat entry. Never in this
+    /// entry, as `default_model`.
+    #[serde(skip)]
+    pub worktrees: WorktreesConfig,
+    /// [`ChatEntry::next_prompt`], filled from the chat entry. Never in this
+    /// entry, as `default_model`.
+    #[serde(skip)]
+    pub next_prompt: NextPromptConfig,
+
     /// [`ChatEntry::limits`], filled from the chat entry. Never in this
     /// entry, as `default_model`.
     #[serde(skip)]
     pub limits: LimitsConfig,
+
+    /// [`ChatEntry::repositories`], filled from the chat entry. Never in this
+    /// entry, as `default_model`.
+    #[serde(skip)]
+    pub repositories: RepositoriesConfig,
+    /// [`ChatEntry::queue`], filled from the chat entry. Never in this
+    /// entry, as `default_model`.
+    #[serde(skip)]
+    pub queue: QueueConfig,
 }
 
 /// The harness's second configuration entry, `<id>-chat`
@@ -277,11 +314,36 @@ pub struct ChatEntry {
     #[serde(default, skip_serializing_if = "ClaudeCodeConfig::is_default")]
     pub claude_code: ClaudeCodeConfig,
 
+    /// Whether new chats get a git worktree of their own, for every project
+    /// that inherits it. Read and written by devices through
+    /// `harness::chat-settings::get|set`. Left out while it is the default.
+    #[serde(default, skip_serializing_if = "WorktreesConfig::is_default")]
+    pub worktrees: WorktreesConfig,
+    /// Whether an open chat suggests the person's next message
+    /// (`harness::next-prompt`). Read and written by devices through
+    /// `harness::chat-settings::get|set`. Left out while it is the default.
+    #[serde(default, skip_serializing_if = "NextPromptConfig::is_default")]
+    pub next_prompt: NextPromptConfig,
+
     /// What a conversation does at its provider's usage limit. Read and
     /// written by devices through `harness::chat-settings::get|set`. Left out
     /// while it is the default.
     #[serde(default, skip_serializing_if = "LimitsConfig::is_default")]
     pub limits: LimitsConfig,
+
+    /// What a merge from the console starts with, for every project that says
+    /// nothing else. Read and written by devices through
+    /// `harness::chat-settings::get|set`. Left out while it is the default.
+    /// Its schema says only that it is an object: one a later harness has
+    /// written never keeps this one from starting.
+    #[serde(default, skip_serializing_if = "RepositoriesConfig::is_default")]
+    #[schemars(with = "serde_json::Map<String, Value>")]
+    pub repositories: RepositoriesConfig,
+    /// What a conversation's queued messages do after a restart. Read and
+    /// written by devices through `harness::chat-settings::get|set`. Left out
+    /// while it is the default.
+    #[serde(default, skip_serializing_if = "QueueConfig::is_default")]
+    pub queue: QueueConfig,
 }
 
 /// The keys a pre-release build kept in the harness entry, which live in the
@@ -295,7 +357,11 @@ impl Default for ChatEntry {
             folder_preload: default_folder_preload(),
             handoff_budget_bytes: default_handoff_budget_bytes(),
             claude_code: ClaudeCodeConfig::default(),
+            worktrees: WorktreesConfig::default(),
+            next_prompt: NextPromptConfig::default(),
             limits: LimitsConfig::default(),
+            repositories: RepositoriesConfig::default(),
+            queue: QueueConfig::default(),
         }
     }
 }
@@ -346,12 +412,44 @@ impl ChatEntry {
                 }
             },
         }
+        match map.get("worktrees") {
+            None | Some(Value::Null) => {}
+            Some(stored) => match serde_json::from_value::<WorktreesConfig>(stored.clone()) {
+                Ok(worktrees) => entry.worktrees = worktrees,
+                Err(error) => {
+                    tracing::warn!(%error, "unreadable worktrees in the harness chat entry; using the default");
+                }
+            },
+        }
+        match map.get("next_prompt") {
+            None | Some(Value::Null) => {}
+            Some(stored) => match serde_json::from_value::<NextPromptConfig>(stored.clone()) {
+                Ok(next_prompt) => entry.next_prompt = next_prompt,
+                Err(error) => {
+                    // Not the default: somebody may have turned it off.
+                    entry.next_prompt = NextPromptConfig { enabled: false };
+                    tracing::warn!(%error, "unreadable next_prompt in the harness chat entry; turned off");
+                }
+            },
+        }
         match map.get("limits") {
             None | Some(Value::Null) => {}
             Some(stored) => match serde_json::from_value::<LimitsConfig>(stored.clone()) {
                 Ok(limits) => entry.limits = limits,
                 Err(error) => {
                     tracing::warn!(%error, "unreadable limits in the harness chat entry; using the default");
+                }
+            },
+        }
+        if let Some(stored) = map.get("repositories") {
+            entry.repositories = RepositoriesConfig::from_stored(stored);
+        }
+        match map.get("queue") {
+            None | Some(Value::Null) => {}
+            Some(stored) => match serde_json::from_value::<QueueConfig>(stored.clone()) {
+                Ok(queue) => entry.queue = queue,
+                Err(error) => {
+                    tracing::warn!(%error, "unreadable queue in the harness chat entry; using the default");
                 }
             },
         }
@@ -364,7 +462,11 @@ impl ChatEntry {
             folder_preload: cfg.folder_preload.clone(),
             handoff_budget_bytes: cfg.handoff_budget_bytes,
             claude_code: cfg.claude_code.clone(),
+            worktrees: cfg.worktrees.clone(),
+            next_prompt: cfg.next_prompt.clone(),
             limits: cfg.limits.clone(),
+            repositories: cfg.repositories.clone(),
+            queue: cfg.queue.clone(),
         }
     }
 
@@ -374,7 +476,11 @@ impl ChatEntry {
         cfg.folder_preload = self.folder_preload;
         cfg.handoff_budget_bytes = self.handoff_budget_bytes;
         cfg.claude_code = self.claude_code;
+        cfg.worktrees = self.worktrees;
+        cfg.next_prompt = self.next_prompt;
         cfg.limits = self.limits;
+        cfg.repositories = self.repositories;
+        cfg.queue = self.queue;
     }
 
     pub fn to_json(&self) -> Value {
@@ -439,7 +545,8 @@ pub struct ClaudeCodeConfig {
     /// Claude Code runs with `--dangerously-skip-permissions` in the
     /// conversations of every project that inherits it: it edits files, runs
     /// commands and uses tools without asking. Off by default (D1). A
-    /// project's `skip_permissions` overrides it.
+    /// project's `skip_permissions` overrides it, and so does a permission
+    /// mode picked in the chat.
     #[serde(default)]
     pub skip_permissions: bool,
     /// Where a conversation compacts when no Auto-compact size applies to it.
@@ -465,6 +572,86 @@ impl ClaudeCodeConfig {
     }
 }
 
+/// [`ChatEntry::worktrees`]. Read leniently, as [`ClaudeCodeConfig`].
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
+pub struct WorktreesConfig {
+    /// A new chat in a git repository gets a worktree and a branch of its
+    /// own. Off by default. A project's `worktree` overrides it.
+    #[serde(default)]
+    pub new_chats: bool,
+    /// The base branch is fetched first, so that the worktree starts from the
+    /// remote's newest commit. On by default. Holds for every project whose
+    /// `worktree` names no `from_remote`, also one with `mode: "on"`.
+    #[serde(default = "default_true")]
+    pub from_remote: bool,
+    /// Worktrees made for chats that nobody used for this many days are
+    /// removed, once a day, when nothing gets lost with them. A whole number
+    /// from 1 to 365; `null`, the default, removes none.
+    #[serde(default, deserialize_with = "tidy_days")]
+    #[schemars(range(min = 1, max = 365))]
+    pub tidy_after_days: Option<u16>,
+}
+
+/// What [`WorktreesConfig::tidy_after_days`] can be.
+pub const TIDY_DAYS: std::ops::RangeInclusive<u16> = 1..=365;
+
+fn tidy_days<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u16>, D::Error> {
+    match Option::<u16>::deserialize(d)? {
+        Some(days) if !TIDY_DAYS.contains(&days) => Err(serde::de::Error::custom(
+            "tidy_after_days is a whole number from 1 to 365",
+        )),
+        days => Ok(days),
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for WorktreesConfig {
+    fn default() -> Self {
+        Self {
+            new_chats: false,
+            from_remote: true,
+            tidy_after_days: None,
+        }
+    }
+}
+
+impl WorktreesConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// [`ChatEntry::next_prompt`]: the suggested next prompt. Read leniently, as
+/// [`ClaudeCodeConfig`].
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq, JsonSchema)]
+pub struct NextPromptConfig {
+    /// After a reply, the end of an open chat goes to the small writing model,
+    /// whose provider can be another one than the chat's. On by default.
+    #[serde(default = "default_next_prompt")]
+    pub enabled: bool,
+}
+
+fn default_next_prompt() -> bool {
+    true
+}
+
+impl Default for NextPromptConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_next_prompt(),
+        }
+    }
+}
+
+impl NextPromptConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// [`ChatEntry::limits`]: what a conversation does at its provider's usage
 /// limit. Read leniently, as [`ClaudeCodeConfig`] is.
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
@@ -476,6 +663,23 @@ pub struct LimitsConfig {
 }
 
 impl LimitsConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// [`ChatEntry::queue`]: what a conversation's queued messages do. Read
+/// leniently, as [`ClaudeCodeConfig`] is.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq, JsonSchema)]
+pub struct QueueConfig {
+    /// What waited behind a turn when the harness or the worker of its agent
+    /// started again goes on by itself, instead of waiting for the person. Off
+    /// by default.
+    #[serde(default)]
+    pub go_on_after_restart: bool,
+}
+
+impl QueueConfig {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
     }
@@ -651,6 +855,18 @@ fn default_handoff_budget_bytes() -> usize {
 fn is_default_handoff_budget_bytes(value: &usize) -> bool {
     *value == default_handoff_budget_bytes()
 }
+fn default_rule_turns_per_hour() -> u32 {
+    20
+}
+fn default_rule_turns_per_day() -> u32 {
+    100
+}
+fn is_default_per_hour(turns: &u32) -> bool {
+    *turns == default_rule_turns_per_hour()
+}
+fn is_default_per_day(turns: &u32) -> bool {
+    *turns == default_rule_turns_per_day()
+}
 fn default_max_transient_resumes() -> u32 {
     // Provider overloads can span several generations of the same turn.
     3
@@ -764,6 +980,8 @@ impl Default for WorkerConfig {
             max_children: default_max_children(),
             max_validation_retries: default_max_validation_retries(),
             max_transient_resumes: default_max_transient_resumes(),
+            rule_turns_per_hour: default_rule_turns_per_hour(),
+            rule_turns_per_day: default_rule_turns_per_day(),
             max_result_bytes: default_max_result_bytes(),
             prompt_cache_sections: default_prompt_cache_sections(),
             co_author: default_co_author(),
@@ -788,7 +1006,11 @@ impl Default for WorkerConfig {
             folder_preload: default_folder_preload(),
             handoff_budget_bytes: default_handoff_budget_bytes(),
             claude_code: ClaudeCodeConfig::default(),
+            worktrees: WorktreesConfig::default(),
+            next_prompt: NextPromptConfig::default(),
             limits: LimitsConfig::default(),
+            repositories: RepositoriesConfig::default(),
+            queue: QueueConfig::default(),
         }
     }
 }
@@ -1025,6 +1247,42 @@ mod tests {
         }
     }
 
+    /// On unless somebody turned it off, and a value this harness can't read
+    /// never turns it on: it sends the end of a chat to another model.
+    #[test]
+    fn the_next_prompt_setting_lives_in_the_chat_entry() {
+        let cfg = WorkerConfig::default();
+        assert!(cfg.next_prompt.enabled);
+        assert!(ChatEntry::of(&cfg).to_json().get("next_prompt").is_none());
+        let off = ChatEntry::from_stored(&serde_json::json!({
+            "next_prompt": { "enabled": false }
+        }));
+        assert_eq!(
+            off.to_json(),
+            serde_json::json!({ "next_prompt": { "enabled": false } })
+        );
+        let mut applied = WorkerConfig::default();
+        off.apply(&mut applied);
+        assert!(!applied.next_prompt.enabled);
+        assert!(applied.to_json().get("next_prompt").is_none());
+        for (stored, enabled) in [
+            (serde_json::json!({}), true),
+            (serde_json::json!({ "next_prompt": null }), true),
+            (serde_json::json!({ "next_prompt": { "later": 1 } }), true),
+            (
+                serde_json::json!({ "next_prompt": { "enabled": "no" } }),
+                false,
+            ),
+            (serde_json::json!({ "next_prompt": false }), false),
+        ] {
+            assert_eq!(
+                ChatEntry::from_stored(&stored).next_prompt.enabled,
+                enabled,
+                "{stored}"
+            );
+        }
+    }
+
     /// As `claude_code`: in the chat entry only, left out while off, and a
     /// value this harness cannot read is off.
     #[test]
@@ -1044,6 +1302,25 @@ mod tests {
             serde_json::json!({ "limits": { "carry_on": "yes" } }),
             serde_json::json!({ "limits": true }),
             serde_json::json!({ "limits": null }),
+        ] {
+            assert_eq!(ChatEntry::from_stored(&off), ChatEntry::default(), "{off}");
+        }
+    }
+
+    #[test]
+    fn the_queue_settings_live_in_the_chat_entry() {
+        assert!(!WorkerConfig::default().queue.go_on_after_restart);
+        let stored = serde_json::json!({ "queue": { "go_on_after_restart": true } });
+        let on = ChatEntry::from_stored(&stored);
+        assert_eq!(on.to_json(), stored);
+        let mut applied = WorkerConfig::default();
+        on.apply(&mut applied);
+        assert!(ChatEntry::of(&applied).queue.go_on_after_restart);
+        assert!(applied.to_json().get("queue").is_none());
+        for off in [
+            serde_json::json!({ "queue": { "go_on_after_restart": false } }),
+            serde_json::json!({ "queue": { "go_on_after_restart": "yes" } }),
+            serde_json::json!({ "queue": null }),
         ] {
             assert_eq!(ChatEntry::from_stored(&off), ChatEntry::default(), "{off}");
         }

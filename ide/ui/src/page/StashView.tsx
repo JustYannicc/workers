@@ -16,6 +16,7 @@ import {
   uiClasses,
 } from '@iii-dev/console-ui'
 import { errorMessage, formatRelative } from '@iii-dev/console-ui/format'
+import { PrivateEmails, withoutEmails } from '@iii-dev/console-ui/private-text'
 import { Archive, CircleAlert, GitBranch, RefreshCw, Trash2 } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { anchorFromEvent, useContextMenu } from './ContextMenu'
@@ -78,7 +79,8 @@ export function StashView({
   const [unstashPop, setUnstashPop] = useState(false)
   const [unstashIndex, setUnstashIndex] = useState(false)
   const [dropFor, setDropFor] = useState<GitStash | null>(null)
-  const [clearOpen, setClearOpen] = useState(false)
+  /** The stashes Clear asks about: those on screen when it was picked. */
+  const [clearFor, setClearFor] = useState<GitStash[] | null>(null)
   const menu = useContextMenu()
   // The stash the open menu acts on, marked in the list while it is open.
   const [menuStash, setMenuStash] = useState<string | null>(null)
@@ -146,7 +148,7 @@ export function StashView({
 
   const apply = (stash: GitStash, pop: boolean) =>
     void perform(pop ? 'pop' : 'apply', async () => {
-      await gitStashApply(host, root ?? '', stash.ref, pop)
+      await gitStashApply(host, root ?? '', stash.sha, pop)
       return `${pop ? 'popped' : 'applied'} ${stash.ref}`
     })
 
@@ -237,7 +239,7 @@ export function StashView({
                     type="button"
                     className="shui-log-main"
                     aria-current={stash.sha === selected || undefined}
-                    title={stash.message}
+                    title={withoutEmails(stash.message)}
                     onClick={() => setSelected(stash.sha)}
                     onContextMenu={(event) => {
                       event.preventDefault()
@@ -251,13 +253,15 @@ export function StashView({
                           apply,
                           unstash,
                           drop: setDropFor,
-                          clear: () => setClearOpen(true),
+                          clear: () => setClearFor(stashes),
                           showDiff: (target, pin) => void showDiff(target, pin),
                         }),
                       )
                     }}
                   >
-                    <span className="subject">{stash.message}</span>
+                    <span className="subject">
+                      <PrivateEmails nested text={stash.message} />
+                    </span>
                     <span className="meta">
                       <span className="mono">{stash.ref}</span>
                       <span className="num" title={new Date(stash.time * 1000).toLocaleString()}>
@@ -294,7 +298,9 @@ export function StashView({
               </span>
             ) : null}
           </div>
-          <p className="shui-log-details-subject">{current.message}</p>
+          <p className="shui-log-details-subject">
+            <PrivateEmails text={current.message} />
+          </p>
           <FileList
             files={files}
             isActive={(file) =>
@@ -325,6 +331,7 @@ export function StashView({
         description="Sets your uncommitted changes aside and leaves a clean working tree."
         label="Message"
         placeholder="WIP: login form"
+        sentence
         allowEmpty
         write={(revision) => writeStashMessage(host, root ?? '', { untracked: includeUntracked }, revision)}
         confirmLabel="Stash"
@@ -351,9 +358,7 @@ export function StashView({
         placeholder="feat/login-form"
         allowEmpty
         write={
-          unstashFor === null
-            ? undefined
-            : (revision) => writeBranchForStash(host, root ?? '', unstashFor, revision)
+          unstashFor === null ? undefined : (revision) => writeBranchForStash(host, root ?? '', unstashFor, revision)
         }
         confirmLabel="Unstash"
         onCancel={() => setUnstashFor(null)}
@@ -364,13 +369,13 @@ export function StashView({
           if (name !== '') {
             void perform('branch', async () => {
               await refuseUnderAgents(host, root ?? '')
-              await gitStashBranch(host, root ?? '', name, stash.ref)
+              await gitStashBranch(host, root ?? '', name, stash.sha)
               return `switched to ${name} with ${stash.ref} applied`
             })
             return
           }
           void perform(unstashPop ? 'pop' : 'apply', async () => {
-            await gitStashApply(host, root ?? '', stash.ref, unstashPop, unstashIndex)
+            await gitStashApply(host, root ?? '', stash.sha, unstashPop, unstashIndex)
             return `${unstashPop ? 'popped' : 'applied'} ${stash.ref}${unstashIndex ? ' with its index' : ''}`
           })
         }}
@@ -387,17 +392,19 @@ export function StashView({
         />
       </TextDialog>
       <ConfirmDialog
-        open={clearOpen}
-        onOpenChange={(open) => (open ? undefined : setClearOpen(false))}
+        open={clearFor !== null}
+        onOpenChange={(open) => (open ? undefined : setClearFor(null))}
         title="Clear all stashes?"
-        description={`All ${stashes.length} stashes are deleted. This can't be undone.`}
+        description={`All ${clearFor?.length ?? 0} stashes are deleted. This can't be undone.`}
         confirmLabel="Clear stashes"
         tone="danger"
-        onCancel={() => setClearOpen(false)}
+        onCancel={() => setClearFor(null)}
         onConfirm={() => {
-          setClearOpen(false)
+          const shown = clearFor?.map((stash) => stash.sha)
+          setClearFor(null)
+          if (!shown) return
           void perform('clear', async () => {
-            await gitStashClear(host, root ?? '')
+            await gitStashClear(host, root ?? '', shown)
             return 'cleared every stash'
           })
         }}
@@ -407,7 +414,7 @@ export function StashView({
         open={dropFor !== null}
         onOpenChange={(open) => (open ? undefined : setDropFor(null))}
         title={dropFor ? `Drop ${dropFor.ref}?` : 'Drop stash?'}
-        description={`${dropFor ? `“${dropFor.message}”. ` : ''}The stashed changes are deleted. This can't be undone.`}
+        description={`${dropFor ? `“${withoutEmails(dropFor.message)}”. ` : ''}The stashed changes are deleted. This can't be undone.`}
         confirmLabel="Drop stash"
         tone="danger"
         onCancel={() => setDropFor(null)}
@@ -416,7 +423,7 @@ export function StashView({
           setDropFor(null)
           if (!stash) return
           void perform('drop', async () => {
-            await gitStashDrop(host, root ?? '', stash.ref)
+            await gitStashDrop(host, root ?? '', stash.sha)
             return `dropped ${stash.ref}`
           })
         }}

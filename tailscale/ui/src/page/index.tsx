@@ -33,10 +33,13 @@ import {
   TableViewport,
   uiClasses,
 } from '@iii-dev/console-ui'
-import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
+import { guardReason, type NodeAction, type NodeGuard, portHint, prefsActions, refuses, refusesPort } from '../lib/node-guard'
+import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { errorMessage, formatBytes } from '@iii-dev/console-ui/format'
-import { useCopyFlash } from '@iii-dev/console-ui/hooks'
+import { useCopyFlash, usePaneState, useWorkerLive } from '@iii-dev/console-ui/hooks'
+import { PrivateEmails, PrivateSentence, PrivateText } from '@iii-dev/console-ui/private-text'
 import { Activity, Check, Copy, ExternalLink, Globe, Laptop, QrCode, Radio, RefreshCw, Send, SlidersHorizontal as Sliders, Square, User } from '@iii-workers/icons'
+import { namesPort, shownPort } from './port'
 
 type Props = PageRenderProps & { host: Host }
 
@@ -64,7 +67,13 @@ type Status = {
   error?: string | null
 }
 
-type Configuration = { allow_funnel: boolean; default_https_port: number; console_url: string }
+type Configuration = {
+  allow_funnel: boolean
+  default_https_port: number
+  console_url: string
+  node_guard?: NodeGuard | null
+  node_guard_required?: boolean
+}
 
 type Share = {
   stage: 'authorization_required' | 'ready'
@@ -126,7 +135,6 @@ type DnsStatus = {
 type Prefs = {
   accept_routes: boolean
   accept_dns: boolean
-  exit_node_id?: string | null
   exit_node_allow_lan_access: boolean
   ssh: boolean
   webclient: boolean
@@ -134,13 +142,21 @@ type Prefs = {
   hostname?: string | null
   advertise_routes: string[]
   advertise_exit_node: boolean
-  auto_update_check: boolean
   auto_update_apply: boolean
 }
 
 type ExitNodes = { exit_nodes: Peer[]; current?: string | null }
 
 type FileTarget = { ip: string; name: string }
+
+type SectionData = {
+  peers?: Peer[]
+  hiddenIngress?: number
+  dns?: DnsStatus
+  exitNodes?: ExitNodes
+  prefs?: Prefs
+  fileTargets?: FileTarget[]
+}
 
 type Account = { id: string; account: string; tailnet: string; nickname?: string | null; selected: boolean }
 
@@ -215,6 +231,37 @@ function SectionCard({ title, actions, children, className }: { title: ReactNode
   )
 }
 
+/** Covered until the pointer is on them; `none` where there are none. */
+function Addresses({ of, none = '–' }: { of: (string | null | undefined)[]; none?: string }) {
+  const known = of.filter(Boolean).join(' · ')
+  return known ? <PrivateText value={known} what="IP address" /> : none
+}
+
+/** A device's name with the tailnet's: that one says whose it is. */
+function DnsNames({ of, what = 'DNS name', none = '–' }: { of: (string | null | undefined)[]; what?: string; none?: string }) {
+  const known = of.filter(Boolean).join(' · ')
+  return known ? <PrivateText value={known} what={what} /> : none
+}
+
+/** The device's own part of its DNS name, for where nothing can be covered. */
+const deviceOf = (dnsName: string) => dnsName.split('.', 1)[0]
+
+/** A sentence that can name a device in full, with the device's own part alone. */
+const withoutTailnet = (text: string, suffix: string | null | undefined) =>
+  (suffix ? text.replaceAll(`.${suffix}`, '') : text).replace(/(?<=[a-z0-9])\.[a-z0-9-]+\.ts\.net\b/gi, '')
+
+/** Two entries that would read the same are counted: one of each is another device. */
+const numbered = (options: { value: string; label: string }[]) =>
+  options.map((option, index) => {
+    const before = options.slice(0, index).filter(({ label }) => label === option.label).length
+    return before ? { ...option, label: `${option.label} (${before + 1})` } : option
+  })
+
+/** The tailnet of a personal account is called like its sign-in, such as `mira@github`. */
+function TailnetName({ name }: { name: string }) {
+  return name.includes('@') ? <PrivateText value={name} what="sign-in" /> : name
+}
+
 function LoadingRows({ rows = 3 }: { rows?: number }) {
   return (
     <div className="ts-skeletons" aria-busy="true" aria-label="Loading">
@@ -225,16 +272,16 @@ function LoadingRows({ rows = 3 }: { rows?: number }) {
   )
 }
 
-export function TailscalePage({ host, onRequestClose, panelSide, commands }: Props) {
-  const [section, setSection] = useState<Section>('overview')
-  const [status, setStatus] = useState<Status | null>(null)
-  const [configuration, setConfiguration] = useState<Configuration | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+export function TailscalePage({ host, onRequestClose, panelSide, tabId, paneId, commands }: Props) {
+  const [keptSection, setSection] = usePaneState<string>(`tailscale:${paneId || tabId}:section`, 'overview')
+  // The browser may hold a section that this version doesn't have.
+  const section = sections.find(({ id }) => id === keptSection)?.id ?? 'overview'
+  const id = useId().replace(/[^a-z0-9]/gi, '')
+  const [working, setBusy] = useState(false)
+  const [actionError, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [loginUrl, setLoginUrl] = useState<string | null>(null)
-  const [refreshing, setRefreshing] = useState(false)
-  const [updatedAt, setUpdatedAt] = useState<number | null>(null)
+  const [includeIngress, setIncludeIngress] = useState(false)
   const [, setTick] = useState(0)
 
   const call = useCallback(
@@ -243,27 +290,99 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
     [host],
   )
 
-  const refresh = useCallback(async () => {
-    setRefreshing(true)
-    try {
-      const [nextStatus, nextConfiguration] = await Promise.all([
-        call<Status>('tailscale::status'),
-        call<Configuration>('tailscale::configuration'),
-      ])
-      setStatus(nextStatus)
-      setConfiguration(nextConfiguration)
-      setUpdatedAt(Date.now())
-      setError(null)
-    } catch (cause) {
-      setError(errorMessage(cause))
-    } finally {
-      setRefreshing(false)
-    }
-  }, [call])
-
+  // Status includes route targets and the configuration includes raw Serve data.
+  const overview = useWorkerLive({
+    iii: host.iii,
+    handlerId: `iii::tailscale-ui::status-${id}`,
+    sources: [],
+    fetch: () => Promise.all([call<Status>('tailscale::status'), call<Configuration>('tailscale::configuration')]),
+  })
+  const [status, configuration] = overview.data ?? [null, null]
+  const { loading: refreshing, readAt: updatedAt, refresh: reloadStatus } = overview
+  const active = section === 'devices' || section === 'network' || section === 'files' || section === 'settings'
+  const read = active && overview.fresh && status ? section : null
+  const devices = useWorkerLive<SectionData | null>({
+    iii: host.iii,
+    handlerId: `iii::tailscale-ui::devices-${id}`,
+    sources: [],
+    remember: read === 'devices' ? ['tailscale', read, status?.tailnet ?? null, status?.dns_name ?? null,
+      status?.tailscale_ips ?? [], includeIngress] : undefined,
+    fetch: async () => {
+      if (read !== 'devices') return null
+      const result = await call<{ peers: Peer[]; hidden_ingress_count: number }>('tailscale::peers::list', {
+        include_ingress: includeIngress,
+      })
+      return { peers: result.peers, hiddenIngress: result.hidden_ingress_count }
+    },
+  })
+  const [local, setLocal] = useState<{
+    section: Section
+    device: Status
+    data: SectionData | null
+    error: string | null
+  } | null>(null)
+  const [reload, setReload] = useState(0)
+  const reloadLocal = useCallback(() => setReload((n) => n + 1), [])
+  const reloadSection = read === 'devices' ? devices.refresh : reloadLocal
+  // Preferences, DNS and exit node choices belong to this view only.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reload repeats the current section read
   useEffect(() => {
-    void refresh()
-  }, [refresh])
+    setLocal(null)
+    if (!status || !read || read === 'devices') return
+    let closed = false
+    const load = async (): Promise<SectionData> => {
+      switch (read) {
+        case 'network': {
+          const [dns, exitNodes] = await Promise.all([
+            call<DnsStatus>('tailscale::dns::status'),
+            call<ExitNodes>('tailscale::exit-node::list'),
+          ])
+          return { dns, exitNodes }
+        }
+        case 'files': {
+          const [dns, files] = await Promise.all([
+            call<DnsStatus>('tailscale::dns::status'),
+            call<{ targets: FileTarget[] }>('tailscale::file::targets'),
+          ])
+          return { dns, fileTargets: files.targets }
+        }
+        case 'settings': {
+          // The full answer also has a control server URL and sign-in state.
+          const prefs = await call<Prefs>('tailscale::prefs::get')
+          return { prefs: {
+            accept_routes: prefs.accept_routes, accept_dns: prefs.accept_dns, shields_up: prefs.shields_up,
+            ssh: prefs.ssh, advertise_exit_node: prefs.advertise_exit_node,
+            exit_node_allow_lan_access: prefs.exit_node_allow_lan_access,
+            auto_update_apply: prefs.auto_update_apply, webclient: prefs.webclient,
+            hostname: prefs.hostname, advertise_routes: prefs.advertise_routes,
+          } }
+        }
+      }
+    }
+    void load().then(
+      (data) => {
+        if (!closed) setLocal({ section: read, device: status, data, error: null })
+      },
+      (cause) => {
+        if (!closed) setLocal({ section: read, device: status, data: null, error: errorMessage(cause) })
+      },
+    )
+    return () => { closed = true }
+  }, [call, read, status, reload])
+  const current = local && local.section === read && local.device === status ? local : null
+  const details = read === 'devices' ? devices : {
+    data: current?.data, error: current?.error, fresh: !!current?.data, loading: !current,
+  }
+  const { peers = null, hiddenIngress = 0, dns = null, exitNodes = null, prefs = null, fileTargets = null } = details.data ?? {}
+  const [accountsFresh, setAccountsFresh] = useState(false)
+  const ready = overview.fresh && !overview.error && (!active || (details.fresh && !!details.data && !details.error))
+  const updating = !ready || (section === 'account' && !accountsFresh)
+  const busy = working || !ready || refreshing || (active && details.loading)
+  const error = actionError ?? overview.error ?? (active ? details.error : null)
+  const refresh = useCallback(() => {
+    setError(null)
+    reloadStatus()
+  }, [reloadStatus])
 
   useEffect(() => {
     if (updatedAt === null) return
@@ -281,20 +400,21 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
 
   const act = useCallback(
     async (work: () => Promise<string | null | undefined>) => {
+      if (busy) return
       setBusy(true)
       setError(null)
       setNotice(null)
       try {
         const message = await work()
         if (message) setNotice(message)
-        await refresh()
+        refresh()
       } catch (cause) {
         setError(errorMessage(cause))
       } finally {
         setBusy(false)
       }
     },
-    [refresh],
+    [busy, refresh],
   )
 
   const online = status?.online ?? false
@@ -327,22 +447,31 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
         ? 'Connected'
         : backendStateLabel(status.backend_state)
 
-  const [share, setShare] = useState<Share | null>(null)
+  const [savedShare, setShare] = useState<Share | null>(null)
   const [mode, setMode] = useState<Mode>('serve')
-  const [port, setPort] = useState('443')
+  const [typedPort, setTypedPort] = useState<string | null>(null)
+  const port = shownPort(typedPort, configuration?.default_https_port)
   const [path, setPath] = useState('/')
   const [target, setTarget] = useState('')
   const [confirming, setConfirming] = useState(false)
   const [stoppingRoute, setStoppingRoute] = useState<string | null>(null)
 
-  useEffect(() => {
-    if (configuration && port === '443') setPort(String(configuration.default_https_port))
-  }, [configuration, port])
-
   const funnelLocked = mode === 'funnel' && configuration !== null && !configuration.allow_funnel
-  const canCreate = online && !busy && !funnelLocked && Number.isInteger(Number(port)) && Number(port) > 0
-  const authorizationRequired = share?.stage === 'authorization_required'
-  const routeLive = share?.stage === 'ready'
+  const guard = configuration?.node_guard
+  const guardDetail = guardReason(guard, configuration?.node_guard_required)
+  const noPort = guard?.ports.length === 0
+  const funnelRefused = mode === 'funnel' && !noPort && refuses(guard, 'funnel')
+  const canCreate = online && !busy && !funnelLocked && !funnelRefused && !refusesPort(guard, Number(port)) && namesPort(port)
+  const authorizationRequired = savedShare?.stage === 'authorization_required'
+  const sharedRoute = savedShare?.stage === 'ready' && overview.fresh && !refreshing && !overview.error && !status?.error
+    ? status?.routes.find((route) =>
+      route.url === savedShare.url && route.host === new URL(savedShare.url).hostname &&
+      route.mode === savedShare.mode && route.target === savedShare.target &&
+      route.port === savedShare.https_port && route.path === savedShare.path)
+    : undefined
+  const share = authorizationRequired || sharedRoute ? savedShare : null
+  const routeLive = !!sharedRoute && !busy
+  const canStop = routeLive && share?.stage === 'ready' && !refusesPort(guard, share.https_port)
 
   const createShare = useCallback(
     (confirmPublic: boolean) =>
@@ -374,7 +503,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
         setStoppingRoute(key)
         let restoreError: string | null | undefined
         try {
-          const own = share && share.https_port === route.port && share.path === route.path
+          const own = route === sharedRoute
           const result = await call<{ restore_error?: string | null }>(own ? 'tailscale::share::stop' : 'tailscale::serve::remove', {
             mode: route.mode,
             https_port: route.port,
@@ -388,51 +517,25 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
         if (route.mode !== 'funnel') return 'Route stopped.'
         return restoreError ? `Public access removed; ${restoreError}` : 'Public access removed; the tailnet route stays.'
       }),
-    [act, call, share],
+    [act, call, sharedRoute],
   )
 
   const stopShare = useCallback(() => {
-    if (!share || share.stage !== 'ready') return
-    const route = status?.routes.find((r) => r.port === share.https_port && r.path === share.path)
-    if (route) void stopRoute(route)
-  }, [share, status, stopRoute])
+    if (routeLive && sharedRoute) void stopRoute(sharedRoute)
+  }, [routeLive, sharedRoute, stopRoute])
 
-  const { state: copyState, copy: copyLink } = useCopyFlash(share?.url ?? '', 1600)
-
+  const { state: copyState, copy } = useCopyFlash(share?.url ?? '', 1600)
+  const copyLink = useCallback(() => {
+    if (routeLive) copy()
+  }, [routeLive, copy])
   const openLink = useCallback(() => {
-    if (share) window.open(share.url, '_blank', 'noopener')
-  }, [share])
+    if (routeLive && share) window.open(share.url, '_blank', 'noopener')
+  }, [routeLive, share])
 
-  const [peers, setPeers] = useState<Peer[] | null>(null)
   const [onlineOnly, setOnlineOnly] = useState(false)
-  const [includeIngress, setIncludeIngress] = useState(false)
-  const [hiddenIngress, setHiddenIngress] = useState(0)
   const [pings, setPings] = useState<Record<string, Ping | 'pending' | string>>({})
 
-  const loadPeers = useCallback(
-    async (include = includeIngress) => {
-      try {
-        const result = await call<{ peers: Peer[]; hidden_ingress_count: number }>('tailscale::peers::list', {
-          include_ingress: include,
-        })
-        setPeers(result.peers)
-        setHiddenIngress(result.hidden_ingress_count)
-      } catch (cause) {
-        setError(errorMessage(cause))
-      }
-    },
-    [call, includeIngress],
-  )
-
-  const toggleIngress = useCallback(() => {
-    const next = !includeIngress
-    setIncludeIngress(next)
-    void loadPeers(next)
-  }, [includeIngress, loadPeers])
-
-  useEffect(() => {
-    if (section === 'devices' && peers === null) void loadPeers()
-  }, [section, peers, loadPeers])
+  const toggleIngress = () => setIncludeIngress((previous) => !previous)
 
   const pingPeer = useCallback(
     async (peer: Peer) => {
@@ -448,28 +551,9 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
   )
 
   const [netcheck, setNetcheck] = useState<Netcheck | null>(null)
-  const [dns, setDns] = useState<DnsStatus | null>(null)
-  const [exitNodes, setExitNodes] = useState<ExitNodes | null>(null)
-  const [exitChoice, setExitChoice] = useState<string>('')
+  const [exitDraft, setExitChoice] = useState<string>()
+  const exitChoice = exitDraft ?? exitNodes?.current ?? ''
   const [suggestion, setSuggestion] = useState<string | null>(null)
-
-  const loadNetwork = useCallback(async () => {
-    try {
-      const [nextDns, nextExit] = await Promise.all([
-        call<DnsStatus>('tailscale::dns::status'),
-        call<ExitNodes>('tailscale::exit-node::list'),
-      ])
-      setDns(nextDns)
-      setExitNodes(nextExit)
-      setExitChoice(nextExit.current ?? '')
-    } catch (cause) {
-      setError(errorMessage(cause))
-    }
-  }, [call])
-
-  useEffect(() => {
-    if (section === 'network' && dns === null) void loadNetwork()
-  }, [section, dns, loadNetwork])
 
   const runNetcheck = useCallback(
     () =>
@@ -484,10 +568,10 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
     () =>
       act(async () => {
         await call('tailscale::exit-node::set', { exit_node: exitChoice })
-        await loadNetwork()
+        setExitChoice((draft) => draft === exitDraft ? undefined : draft)
         return exitChoice ? `Routing internet traffic through ${exitChoice}.` : 'Exit node cleared.'
       }),
-    [act, call, exitChoice, loadNetwork],
+    [act, call, exitChoice, exitDraft],
   )
 
   const suggestExitNode = useCallback(
@@ -495,65 +579,43 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
       act(async () => {
         const result = await call<{ suggestion?: string | null; message: string }>('tailscale::exit-node::suggest')
         setSuggestion(result.suggestion ?? result.message)
-        if (result.suggestion) setExitChoice(result.suggestion)
+        if (result.suggestion) setExitChoice((draft) => draft === exitDraft ? result.suggestion ?? undefined : draft)
         return null
       }),
-    [act, call],
+    [act, call, exitDraft],
   )
 
-  const [prefs, setPrefs] = useState<Prefs | null>(null)
-  const [hostnameDraft, setHostnameDraft] = useState('')
-  const [routesDraft, setRoutesDraft] = useState('')
+  const [hostname, setHostnameDraft] = useState<string>()
+  const [routes, setRoutesDraft] = useState<string>()
+  const hostnameDraft = hostname ?? prefs?.hostname ?? ''
+  const routesDraft = routes ?? prefs?.advertise_routes.join(', ') ?? ''
 
-  const loadPrefs = useCallback(async () => {
-    try {
-      const next = await call<Prefs>('tailscale::prefs::get')
-      setPrefs(next)
-      setHostnameDraft(next.hostname ?? '')
-      setRoutesDraft(next.advertise_routes.join(', '))
-    } catch (cause) {
-      setError(errorMessage(cause))
-    }
-  }, [call])
-
-  useEffect(() => {
-    if (section === 'settings' && prefs === null) void loadPrefs()
-  }, [section, prefs, loadPrefs])
+  const namePatch = {
+    hostname: hostnameDraft.trim(),
+    advertise_routes: routesDraft
+      .split(',')
+      .map((r) => r.trim())
+      .filter(Boolean),
+  }
 
   const setPref = useCallback(
     (patch: Record<string, unknown>, message: string) =>
       act(async () => {
-        setPrefs(await call<Prefs>('tailscale::prefs::set', patch))
+        await call<Prefs>('tailscale::prefs::set', patch)
+        if ('hostname' in patch) setHostnameDraft((draft) => draft === hostname ? undefined : draft)
+        if ('advertise_routes' in patch) setRoutesDraft((draft) => draft === routes ? undefined : draft)
         return message
       }),
-    [act, call],
+    [act, call, hostname, routes],
   )
 
-  const [fileTargets, setFileTargets] = useState<FileTarget[] | null>(null)
   const [sendPath, setSendPath] = useState('')
   const [sendTarget, setSendTarget] = useState<string | undefined>(undefined)
   const [receiveDir, setReceiveDir] = useState('')
   const [conflict, setConflict] = useState('skip')
-  const [certDomain, setCertDomain] = useState<string | undefined>(undefined)
+  const [chosenDomain, setCertDomain] = useState<string>()
+  const certDomain = chosenDomain ?? (details.fresh ? dns?.cert_domains[0] : undefined)
   const [certDir, setCertDir] = useState('')
-
-  const loadFiles = useCallback(async () => {
-    try {
-      const [targets, nextDns] = await Promise.all([
-        call<{ targets: FileTarget[] }>('tailscale::file::targets'),
-        dns ? Promise.resolve(dns) : call<DnsStatus>('tailscale::dns::status'),
-      ])
-      setFileTargets(targets.targets)
-      setDns(nextDns)
-      if (!certDomain && nextDns.cert_domains[0]) setCertDomain(nextDns.cert_domains[0])
-    } catch (cause) {
-      setError(errorMessage(cause))
-    }
-  }, [call, dns, certDomain])
-
-  useEffect(() => {
-    if (section === 'files' && fileTargets === null) void loadFiles()
-  }, [section, fileTargets, loadFiles])
 
   const sendFile = useCallback(
     () =>
@@ -596,31 +658,46 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
   const [accounts, setAccounts] = useState<Account[] | null>(null)
   const [lock, setLock] = useState<LockStatus | null>(null)
   const [version, setVersion] = useState<Version | null>(null)
+  /** Why a part of the section could not be read. */
+  const [unread, setUnread] = useState<{ accounts?: string; lock?: string; version?: string }>({})
 
+  const accountRequest = useRef(0)
   const loadAccount = useCallback(async () => {
-    try {
-      const [nextAccounts, nextLock, nextVersion] = await Promise.all([
-        call<{ accounts: Account[] }>('tailscale::accounts::list'),
-        call<LockStatus>('tailscale::lock::status'),
-        call<Version>('tailscale::version', { check_upstream: true }),
-      ])
-      setAccounts(nextAccounts.accounts)
-      setLock(nextLock)
-      setVersion(nextVersion)
-    } catch (cause) {
-      setError(errorMessage(cause))
+    const request = ++accountRequest.current
+    setAccountsFresh(false)
+    setError(null)
+    const read = async <T,>(part: keyof typeof unread, reading: Promise<T>, show: (value: T | null) => void) => {
+      const [value, problem] = await reading.then(
+        (answer) => [answer, undefined] as const,
+        (cause) => [null, errorMessage(cause)] as const,
+      )
+      if (request !== accountRequest.current) return
+      if (part === 'accounts') setAccountsFresh(value !== null)
+      show(value)
+      setUnread((before) => ({ ...before, [part]: problem }))
     }
+    await Promise.all([
+      read('accounts', call<{ accounts: Account[] }>('tailscale::accounts::list'), (next) => setAccounts(next?.accounts ?? null)),
+      read('lock', call<LockStatus>('tailscale::lock::status'), setLock),
+      read('version', call<Version>('tailscale::version', { check_upstream: true }), setVersion),
+    ])
   }, [call])
 
   useEffect(() => {
-    if (section === 'account' && accounts === null) void loadAccount()
-  }, [section, accounts, loadAccount])
+    if (section !== 'account') return
+    void loadAccount()
+    return () => {
+      accountRequest.current++
+      setAccountsFresh(false)
+    }
+  }, [section, loadAccount])
 
   const switchAccount = useCallback(
     (id: string) =>
       act(async () => {
         const result = await call<{ accounts: Account[] }>('tailscale::accounts::switch', { account: id })
         setAccounts(result.accounts)
+        setUnread((before) => ({ ...before, accounts: undefined }))
         return 'Switched account.'
       }),
     [act, call],
@@ -668,18 +745,21 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
       commands?.register([
         { id: 'refresh', title: 'Refresh status', run: () => void refresh() },
         { id: 'create', title: 'Create link', enabled: () => canCreate, run: () => { setSection('share'); requestShare() } },
-        { id: 'copy', title: 'Copy link', enabled: () => share !== null, run: () => void copyLink() },
-        { id: 'open', title: 'Open link in a browser tab', enabled: () => share !== null, run: openLink },
-        { id: 'stop', title: 'Stop route', enabled: () => routeLive && !busy, run: stopShare },
-        ...sections.map((s, index) => ({
+        { id: 'copy', title: 'Copy link', enabled: () => routeLive, run: () => void copyLink() },
+        { id: 'open', title: 'Open link in a browser tab', enabled: () => routeLive, run: openLink },
+        { id: 'stop', title: 'Stop route', enabled: () => canStop, run: stopShare },
+        ...sections.map((s) => ({
           id: `section-${s.id}`,
           title: s.label,
           detail: s.description,
           run: () => setSection(s.id),
         })),
       ]),
-    [commands, refresh, requestShare, copyLink, openLink, stopShare, canCreate, share, routeLive, busy],
+    [commands, refresh, requestShare, copyLink, openLink, stopShare, canCreate, routeLive, canStop],
   )
+
+  // What Tailscale and the notices say can hold a device's full name.
+  const plain = (text: string) => withoutTailnet(text, status?.magic_dns_suffix)
 
   const visiblePeers = useMemo(() => (peers ?? []).filter((peer) => !onlineOnly || peer.online), [peers, onlineOnly])
 
@@ -687,14 +767,15 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
     () => [
       { value: '', label: 'No exit node' },
       { value: 'auto:any', label: 'Best available (auto)' },
-      ...(exitNodes?.exit_nodes ?? []).map((peer) => ({ value: peer.dns_name, label: `${peer.hostname} · ${peer.dns_name}` })),
+      ...numbered((exitNodes?.exit_nodes ?? []).map((peer) => ({ value: peer.dns_name, label: peer.hostname === deviceOf(peer.dns_name) ? peer.hostname : `${peer.hostname} · ${deviceOf(peer.dns_name)}` }))),
     ],
     [exitNodes],
   )
 
-  const sendOptions = useMemo(() => (fileTargets ?? []).map((t) => ({ value: t.name, label: `${t.name} · ${t.ip}` })), [fileTargets])
+  // By name alone: an entry of a menu can't be covered.
+  const sendOptions = useMemo(() => (fileTargets ?? []).map((t) => ({ value: t.name, label: t.name })), [fileTargets])
 
-  const certOptions = useMemo(() => (dns?.cert_domains ?? []).map((d) => ({ value: d, label: d })), [dns])
+  const certOptions = useMemo(() => numbered((dns?.cert_domains ?? []).map((d) => ({ value: d, label: deviceOf(d) }))), [dns])
 
   const sectionMeta = (id: Section): ReactNode => {
     switch (id) {
@@ -715,17 +796,25 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
     }
   }
 
+  // Whether a control below is switched off by the guard: then the section says why, once.
+  let switchedOff = false
+  const off = (refused: boolean) => {
+    switchedOff ||= refused
+    return refused
+  }
+  const refused = (...actions: NodeAction[]) => off(refuses(guard, ...actions))
+
   const prefRow = (label: string, value: boolean, key: string) => (
     <div className="ts-pref">
       <span className="ts-pref-label">{label}</span>
       <Chip tone={value ? 'success' : 'neutral'}>{value ? 'On' : 'Off'}</Chip>
-      <Button variant="pill" size="sm" disabled={busy} onClick={() => void setPref({ [key]: !value }, `${label}: ${value ? 'off' : 'on'}.`)}>
+      <Button variant="pill" size="sm" disabled={refused(...prefsActions({ [key]: !value })) || busy} onClick={() => void setPref({ [key]: !value }, `${label}: ${value ? 'off' : 'on'}.`)}>
         {value ? 'Turn off' : 'Turn on'}
       </Button>
     </div>
   )
 
-  const routesTable = (
+  const routesTable = () => (
     <SectionCard title="Active routes" actions={<Chip tone="neutral">{status?.routes.length ?? 0}</Chip>}>
       {status?.routes.length ? (
         <TableViewport>
@@ -744,16 +833,23 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
               <TableBody>
                 {status.routes.map((route) => {
                   const key = `${route.host}:${route.port}${route.path}`
+                  // A label shows when it is pointed at, so it has no name of the tailnet.
+                  const where = `port ${route.port}${route.path === '/' ? '' : ` ${route.path}`}`
                   return (
                     <TableRow key={key}>
                       <TableCell>{route.mode === 'funnel' ? 'Public' : 'Tailnet'}</TableCell>
-                      <TableCell className="ts-mono">{route.url}</TableCell>
+                      <TableCell className="ts-mono"><PrivateText value={route.url} what="link" /></TableCell>
                       <TableCell className="ts-mono">{route.target}</TableCell>
                       <TableCell className="ts-row-actions">
                         <IconButton
-                          label={route.mode === 'funnel' ? `Remove public access from ${route.url}` : `Stop ${route.url}`}
+                          risky={
+                            route.mode === 'funnel'
+                              ? 'Takes this address off the public internet; the tailnet can still open it'
+                              : 'Stops serving this address, for everybody who uses it'
+                          }
+                          label={route.mode === 'funnel' ? `Remove public access from ${where}` : `Stop ${where}`}
                           variant="ghost"
-                          disabled={stoppingRoute !== null}
+                          disabled={off(refusesPort(guard, route.port)) || busy || stoppingRoute !== null}
                           onClick={() => void stopRoute(route)}
                         >
                           <Square size={16} className={stoppingRoute === key ? uiClasses.spin : undefined} />
@@ -794,15 +890,15 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                   </div>
                   <div>
                     <dt>Tailnet</dt>
-                    <dd>{status.tailnet ?? '–'}</dd>
+                    <dd>{status.tailnet ? <TailnetName name={status.tailnet} /> : '–'}</dd>
                   </div>
                   <div>
                     <dt>MagicDNS</dt>
-                    <dd className="ts-mono">{status.dns_name ?? '–'}</dd>
+                    <dd className="ts-mono"><DnsNames of={[status.dns_name]} /></dd>
                   </div>
                   <div>
                     <dt>Tailscale IPs</dt>
-                    <dd className="ts-mono">{status.tailscale_ips.length ? status.tailscale_ips.join(' · ') : '–'}</dd>
+                    <dd className="ts-mono"><Addresses of={status.tailscale_ips} /></dd>
                   </div>
                   <div>
                     <dt>Devices</dt>
@@ -810,7 +906,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                   </div>
                   <div>
                     <dt>Exit node</dt>
-                    <dd>{status.exit_node ?? 'none'}</dd>
+                    <dd>{status.exit_node ? plain(status.exit_node) : 'none'}</dd>
                   </div>
                   <div>
                     <dt>Version</dt>
@@ -826,7 +922,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                   {status.health.length ? (
                     <div className="ts-facts-wide">
                       <dt>Health</dt>
-                      <dd>{status.health.join(' · ')}</dd>
+                      <dd><PrivateEmails text={status.health.join(' · ')} /></dd>
                     </div>
                   ) : null}
                 </dl>
@@ -840,8 +936,8 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
               ) : null}
               <div className="ts-actions">
                 {status?.installed && !online && (
-                  <Button variant="primary" disabled={busy} data-autofocus="" onClick={() => void (needsLogin ? login() : connect())}>
-                    {busy ? 'Working…' : needsLogin ? 'Sign in to Tailscale' : 'Connect to tailnet'}
+                  <Button variant="primary" disabled={refused('login') || busy} data-autofocus="" onClick={() => void (needsLogin ? login() : connect())}>
+                    {working ? 'Working…' : needsLogin ? 'Sign in to Tailscale' : 'Connect to tailnet'}
                   </Button>
                 )}
                 {loginUrl && (
@@ -850,13 +946,13 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                   </Button>
                 )}
                 {online && (
-                  <Button variant="pill" disabled={busy} onClick={() => void disconnect()}>
-                    {busy ? 'Working…' : 'Disconnect from tailnet'}
+                  <Button variant="pill" disabled={refused('down') || busy} onClick={() => void disconnect()}>
+                    {working ? 'Working…' : 'Disconnect from tailnet'}
                   </Button>
                 )}
               </div>
             </SectionCard>
-            {routesTable}
+            {routesTable()}
           </>
         )
       case 'share':
@@ -866,8 +962,8 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
               <SectionCard title="Publish">
                 <SegmentedControl variant="radio" aria-label="Visibility" value={mode} onChange={setMode} options={modeOptions} />
                 <div className="ts-fields">
-                  <Field label="HTTPS port">
-                    <Input value={port} onChange={setPort} inputMode="numeric" aria-label="HTTPS port" />
+                  <Field label="HTTPS port" hint={portHint(guard)}>
+                    <Input value={port} onChange={setTypedPort} inputMode="numeric" aria-label="HTTPS port" />
                   </Field>
                   <Field label="Path">
                     <Input value={path} onChange={setPath} aria-label="Path" />
@@ -881,12 +977,13 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                     ? 'Opens on any of your devices that are signed into this tailnet (phone or laptop with the Tailscale app), with no extra login. Each request carries Tailscale identity headers.'
                     : 'For devices that are not on your tailnet. Anyone with the link can open it; Funnel uses port 443, 8443, or 10000 and carries no identity headers.'}
                 </p>
-                {funnelLocked && (
+                {funnelRefused && <StatusPanel variant="warn" headline="Funnel is locked" detail={guardDetail} />}
+                {funnelLocked && !funnelRefused && (
                   <StatusPanel variant="warn" headline="Funnel is locked" detail="Set allow_funnel to true in the tailscale worker configuration to publish anything publicly." />
                 )}
                 <div className="ts-actions">
-                  <Button variant="primary" disabled={!canCreate} data-autofocus="" onClick={requestShare}>
-                    {busy ? 'Working…' : mode === 'funnel' ? 'Create public link…' : 'Create link'}
+                  <Button variant="primary" disabled={off(noPort) || !canCreate} data-autofocus="" onClick={requestShare}>
+                    {working ? 'Working…' : mode === 'funnel' ? 'Create public link…' : 'Create link'}
                   </Button>
                 </div>
               </SectionCard>
@@ -917,11 +1014,11 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                       detail="Tailscale requires a tailnet admin to allow it once. Open Tailscale, approve Funnel for this device, then check again. If the link is only for your own devices, use Tailnet only instead; it needs no approval."
                     />
                     <div className="ts-actions">
-                      <Button variant="primary" onClick={openLink}>
+                      <Button variant="primary" disabled={busy} onClick={() => window.open(share.url, '_blank', 'noopener')}>
                         Approve in Tailscale
                       </Button>
                       <Button variant="pill" disabled={busy} onClick={() => void createShare(true)}>
-                        {busy ? 'Checking…' : 'Check again'}
+                        {working ? 'Checking…' : 'Check again'}
                       </Button>
                       <Button
                         variant="pill"
@@ -943,13 +1040,13 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                       <span className="ts-mono">{share.target}</span>.
                     </p>
                     <div className="ts-actions">
-                      <IconButton label={copyState === 'copied' ? 'Copied' : copyState === 'failed' ? 'Copy failed' : 'Copy link'} variant="ghost" onClick={() => void copyLink()}>
+                      <IconButton label={copyState === 'copied' ? 'Copied' : copyState === 'failed' ? 'Copy failed' : 'Copy link'} variant="ghost" disabled={!routeLive} onClick={copyLink}>
                         {copyState === 'copied' ? <Check size={16} /> : <Copy size={16} />}
                       </IconButton>
-                      <IconButton label="Open link in a browser tab" variant="ghost" onClick={openLink}>
+                      <IconButton label="Open link in a browser tab" variant="ghost" disabled={!routeLive} onClick={openLink}>
                         <ExternalLink size={16} />
                       </IconButton>
-                      <IconButton label="Stop route" variant="ghost" disabled={busy} onClick={stopShare}>
+                      <IconButton label="Stop route" variant="ghost" disabled={!canStop} onClick={stopShare}>
                         <Square size={16} />
                       </IconButton>
                     </div>
@@ -957,7 +1054,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                 )}
               </SectionCard>
             </div>
-            {routesTable}
+            {routesTable()}
           </>
         )
       case 'devices':
@@ -974,7 +1071,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                     {includeIngress ? 'Hide Funnel relays' : `Show ${hiddenIngress} Funnel relays`}
                   </Button>
                 )}
-                <IconButton label="Reload devices" variant="ghost" onClick={() => void loadPeers()}>
+                <IconButton label="Reload devices" variant="ghost" onClick={reloadSection}>
                   <RefreshCw size={16} />
                 </IconButton>
               </div>
@@ -1027,16 +1124,16 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                                   </Chip>
                                 ))}
                               </div>
-                              {peer.dns_name && <div className="ts-mono ts-sub">{peer.dns_name}</div>}
+                              {peer.dns_name && <div className="ts-mono ts-sub"><DnsNames of={[peer.dns_name]} /></div>}
                             </TableCell>
-                            <TableCell className="ts-mono">{peer.tailscale_ips[0] ?? '–'}</TableCell>
+                            <TableCell className="ts-mono"><Addresses of={peer.tailscale_ips.slice(0, 1)} /></TableCell>
                             <TableCell>{peer.os ?? '–'}</TableCell>
                             <TableCell>{peer.online ? (peer.active ? 'Active' : 'Online') : 'Offline'}</TableCell>
                             <TableCell>
                               {ping === 'pending'
                                 ? 'Pinging…'
                                 : typeof ping === 'string'
-                                  ? ping
+                                  ? plain(ping)
                                   : ping
                                     ? `${ping.direct ? 'Direct' : 'Relay'} · ${ping.replies.map((r) => (r.latency_ms == null ? '?' : `${r.latency_ms.toFixed(0)}ms`)).join(' ')}`
                                     : peer.relay
@@ -1049,7 +1146,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                               ↓ {formatBytes(peer.rx_bytes)} ↑ {formatBytes(peer.tx_bytes)}
                             </TableCell>
                             <TableCell className="ts-row-actions">
-                              <IconButton label={`Ping ${peer.hostname}`} variant="ghost" disabled={!peer.online || ping === 'pending'} onClick={() => void pingPeer(peer)}>
+                              <IconButton label={`Ping ${peer.hostname}`} variant="ghost" disabled={busy || !peer.online || ping === 'pending'} onClick={() => void pingPeer(peer)}>
                                 <Activity size={16} className={ping === 'pending' ? uiClasses.spin : undefined} />
                               </IconButton>
                             </TableCell>
@@ -1074,9 +1171,9 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                 ) : (
                   <>
                     <Select aria-label="Exit node" value={exitChoice} options={exitOptions} onChange={setExitChoice} />
-                    {suggestion && <p className="ts-note">{suggestion}</p>}
+                    {suggestion && <p className="ts-note">{plain(suggestion)}</p>}
                     <div className="ts-actions">
-                      <Button variant="primary" disabled={busy || !online || exitChoice === (exitNodes.current ?? '')} onClick={() => void applyExitNode()}>
+                      <Button variant="primary" disabled={refused('exit-node') || busy || !online || !exitOptions.some((option) => option.value === exitChoice) || exitChoice === (exitNodes.current ?? '')} onClick={() => void applyExitNode()}>
                         Apply
                       </Button>
                       <Button variant="pill" disabled={busy || !online} onClick={() => void suggestExitNode()}>
@@ -1090,7 +1187,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
               <SectionCard
                 title="DNS"
                 actions={
-                  <IconButton label="Reload DNS status" variant="ghost" onClick={() => void loadNetwork()}>
+                  <IconButton label="Reload DNS status" variant="ghost" onClick={reloadSection}>
                     <RefreshCw size={16} />
                   </IconButton>
                 }
@@ -1101,24 +1198,30 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                       <dt>MagicDNS</dt>
                       <dd>
                         {dns.magic_dns ? 'On' : 'Off'}
-                        {dns.magic_dns_suffix ? <span className="ts-mono"> · {dns.magic_dns_suffix}</span> : null}
+                        {dns.magic_dns_suffix ? <span className="ts-mono"> · <DnsNames of={[dns.magic_dns_suffix]} what="tailnet’s domain" /></span> : null}
                       </dd>
                     </div>
                     <div>
                       <dt>Resolvers</dt>
-                      <dd className="ts-mono">{dns.resolvers.join(' · ') || 'system'}</dd>
+                      <dd className="ts-mono"><Addresses of={dns.resolvers} none="system" /></dd>
                     </div>
                     <div>
                       <dt>Search domains</dt>
-                      <dd className="ts-mono">{dns.search_domains.join(' · ') || '–'}</dd>
+                      <dd className="ts-mono"><DnsNames of={dns.search_domains} what="domain" /></dd>
                     </div>
                     <div>
                       <dt>Split DNS</dt>
-                      <dd className="ts-mono">{dns.split_dns_routes.map((r) => `${r.domain} → ${r.resolvers.join(', ')}`).join(' · ') || '–'}</dd>
+                      <dd className="ts-mono">
+                        <PrivateSentence
+                          text={dns.split_dns_routes.map((r) => `${r.domain} → ${r.resolvers.join(', ')}`).join(' · ') || '–'}
+                          values={dns.split_dns_routes.flatMap((r) => [r.domain, ...r.resolvers])}
+                          what="DNS route"
+                        />
+                      </dd>
                     </div>
                     <div>
                       <dt>Certificate domains</dt>
-                      <dd className="ts-mono">{dns.cert_domains.join(' · ') || '–'}</dd>
+                      <dd className="ts-mono"><DnsNames of={dns.cert_domains} /></dd>
                     </div>
                   </dl>
                 ) : (
@@ -1131,7 +1234,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
               title="Network check"
               actions={
                 <Button variant="pill" size="sm" disabled={busy} onClick={() => void runNetcheck()}>
-                  {busy ? 'Running…' : netcheck ? 'Run again' : 'Run'}
+                  {working ? 'Running…' : netcheck ? 'Run again' : 'Run'}
                 </Button>
               }
             >
@@ -1159,7 +1262,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                   </div>
                   <div>
                     <dt>Public IP</dt>
-                    <dd className="ts-mono">{netcheck.global_v4 ?? netcheck.global_v6 ?? '–'}</dd>
+                    <dd className="ts-mono"><Addresses of={[netcheck.global_v4 ?? netcheck.global_v6]} /></dd>
                   </div>
                   <div>
                     <dt>Preferred relay</dt>
@@ -1192,7 +1295,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
           <SectionCard
             title="Preferences"
             actions={
-              <IconButton label="Reload preferences" variant="ghost" onClick={() => void loadPrefs()}>
+              <IconButton label="Reload preferences" variant="ghost" onClick={reloadSection}>
                 <RefreshCw size={16} />
               </IconButton>
             }
@@ -1207,6 +1310,12 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                 {prefRow('LAN access while using an exit node', prefs.exit_node_allow_lan_access, 'exit_node_allow_lan_access')}
                 {prefRow('Automatic updates', prefs.auto_update_apply, 'auto_update')}
                 {prefRow('Web client on port 5252', prefs.webclient, 'webclient')}
+              </>
+            ) : (
+              <LoadingRows rows={6} />
+            )}
+            {prefs || hostname !== undefined || routes !== undefined ? (
+              <>
                 <div className="ts-fields">
                   <Field label="Hostname override" hint="Empty uses the OS name.">
                     <Input value={hostnameDraft} onChange={setHostnameDraft} aria-label="Hostname" />
@@ -1218,27 +1327,14 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                 <div className="ts-actions">
                   <Button
                     variant="primary"
-                    disabled={busy}
-                    onClick={() =>
-                      void setPref(
-                        {
-                          hostname: hostnameDraft.trim(),
-                          advertise_routes: routesDraft
-                            .split(',')
-                            .map((r) => r.trim())
-                            .filter(Boolean),
-                        },
-                        'Hostname and routes saved.',
-                      )
-                    }
+                    disabled={refused(...prefsActions(namePatch)) || busy}
+                    onClick={() => void setPref(namePatch, 'Hostname and routes saved.')}
                   >
                     Save
                   </Button>
                 </div>
               </>
-            ) : (
-              <LoadingRows rows={6} />
-            )}
+            ) : null}
           </SectionCard>
         )
       case 'files':
@@ -1253,7 +1349,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                   </>
                 }
                 actions={
-                  <IconButton label="Reload targets" variant="ghost" onClick={() => void loadFiles()}>
+                  <IconButton label="Reload targets" variant="ghost" onClick={reloadSection}>
                     <RefreshCw size={16} />
                   </IconButton>
                 }
@@ -1271,7 +1367,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                   />
                 </Field>
                 <div className="ts-actions">
-                  <Button variant="primary" disabled={busy || !sendPath.trim().startsWith('/') || !sendTarget} onClick={() => void sendFile()}>
+                  <Button risky="Sends the file to the chosen device" variant="primary" disabled={refused('file-send') || busy || !sendOptions.some((option) => option.value === sendTarget) || !sendPath.trim().startsWith('/') || !sendTarget} onClick={() => void sendFile()}>
                     Send
                   </Button>
                 </div>
@@ -1286,7 +1382,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                   <Select aria-label="Conflict" value={conflict} options={conflictOptions} onChange={setConflict} />
                 </Field>
                 <div className="ts-actions">
-                  <Button variant="primary" disabled={busy || !receiveDir.trim().startsWith('/')} onClick={() => void receiveFiles()}>
+                  <Button variant="primary" disabled={refused('file-receive') || busy || !receiveDir.trim().startsWith('/')} onClick={() => void receiveFiles()}>
                     Receive
                   </Button>
                 </div>
@@ -1304,7 +1400,7 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                 </Field>
               </div>
               <div className="ts-actions">
-                <Button variant="primary" disabled={busy || !certDomain || !certDir.trim().startsWith('/')} onClick={() => void fetchCert()}>
+                <Button variant="primary" disabled={refused('cert') || busy || !certOptions.some((option) => option.value === certDomain) || !certDomain || !certDir.trim().startsWith('/')} onClick={() => void fetchCert()}>
                   Fetch certificate
                 </Button>
               </div>
@@ -1322,21 +1418,26 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                 </IconButton>
               }
             >
-              {accounts === null ? (
+              {unread.accounts ? (
+                <StatusPanel variant="alert" headline="The accounts could not be read" detail={unread.accounts} />
+              ) : accounts === null ? (
                 <LoadingRows rows={2} />
               ) : accounts.length === 0 ? (
-                <EmptyState icon={User} title="No account signed in" description="Sign in to add this device to a tailnet." action={{ label: 'Sign in', onClick: () => void login() }} />
+                <EmptyState icon={User} title="No account signed in" description="Sign in to add this device to a tailnet." action={refused('login') ? undefined : { label: 'Sign in', onClick: () => void login() }} />
               ) : (
                 accounts.map((account) => (
                   <div key={account.id} className="ts-pref">
                     <span className="ts-pref-label">
-                      {account.account}
-                      <span className="ts-mono ts-sub"> {account.tailnet}</span>
+                      {account.account ? <PrivateText value={account.account} what="sign-in" /> : null}
+                      <span className="ts-mono ts-sub">
+                        {' '}
+                        <TailnetName name={account.tailnet} />
+                      </span>
                     </span>
                     {account.selected ? (
                       <Chip tone="success">Active</Chip>
                     ) : (
-                      <Button variant="pill" size="sm" disabled={busy} onClick={() => void switchAccount(account.id)}>
+                      <Button variant="pill" size="sm" disabled={refused('account-switch') || busy || !accountsFresh} onClick={() => void switchAccount(account.id)}>
                         Switch
                       </Button>
                     )}
@@ -1344,17 +1445,17 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                 ))
               )}
               <div className="ts-actions">
-                <Button variant="pill" disabled={busy} onClick={() => void login()}>
+                <Button variant="pill" disabled={refused('login') || busy} onClick={() => void login()}>
                   Sign in to another account
                 </Button>
-                <Button variant="pill" disabled={busy || !online} onClick={() => void logout()}>
+                <Button risky="Signs this device out of the tailnet; the next connect needs a new sign-in" variant="pill" disabled={refused('logout') || busy || !accountsFresh || !online} onClick={() => void logout()}>
                   Log out
                 </Button>
               </div>
             </SectionCard>
 
             <SectionCard title="Client">
-              {version || lock ? (
+              {version || lock || unread.version || unread.lock ? (
                 <dl className="ts-facts">
                   <div>
                     <dt>Version</dt>
@@ -1362,11 +1463,11 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                   </div>
                   <div>
                     <dt>Latest release</dt>
-                    <dd className="ts-mono">{version?.upstream ?? (version ? 'up to date' : '–')}</dd>
+                    <dd className="ts-mono">{unread.version ? `Could not be read: ${unread.version}` : (version?.upstream ?? (version ? 'up to date' : '–'))}</dd>
                   </div>
                   <div>
                     <dt>Tailnet lock</dt>
-                    <dd>{lock ? (lock.enabled ? `Enabled${lock.node_signed === false ? ' · this node is not signed' : ''}` : 'Not enabled') : '–'}</dd>
+                    <dd>{unread.lock ? `Could not be read: ${unread.lock}` : lock ? (lock.enabled ? `Enabled${lock.node_signed === false ? ' · this node is not signed' : ''}` : 'Not enabled') : '–'}</dd>
                   </div>
                   {lock?.node_key && (
                     <div>
@@ -1382,10 +1483,10 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
                 <Button variant="pill" disabled={busy} onClick={() => void updateClient(true)}>
                   Check for updates
                 </Button>
-                <Button variant="pill" disabled={busy} onClick={() => void updateClient(false)}>
+                <Button variant="pill" disabled={refused('update') || busy} onClick={() => void updateClient(false)}>
                   Update now
                 </Button>
-                <Button variant="pill" disabled={busy} onClick={() => void bugreport()}>
+                <Button variant="pill" disabled={refused('bugreport') || busy} onClick={() => void bugreport()}>
                   Bug report
                 </Button>
               </div>
@@ -1402,10 +1503,12 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
       <PageHeader
         icon={<Globe size={16} />}
         title="Tailscale"
-        description={status?.dns_name ? <span className="ts-mono">{status.dns_name}</span> : 'Your tailnet from the ADE'}
+        description={status?.dns_name ? <span className="ts-mono"><DnsNames of={[status.dns_name]} /></span> : 'Your tailnet from the ADE'}
         actions={
           <>
-            {updatedLabel && <span className="ts-updated">{refreshing ? 'refreshing…' : updatedLabel}</span>}
+            <span className="ts-updated">
+              {updating ? (error ? 'Update failed' : 'Updating…') : refreshing ? 'refreshing…' : updatedLabel}
+            </span>
             <IconButton label="Refresh status" variant="ghost" disabled={refreshing} onClick={() => void refresh()}>
               <RefreshCw size={16} className={refreshing ? uiClasses.spin : undefined} />
             </IconButton>
@@ -1445,20 +1548,21 @@ export function TailscalePage({ host, onRequestClose, panelSide, commands }: Pro
           </List>
         </PageSidebar>
         <PageMain className="ts-main">
-          {error && <StatusPanel variant="alert" headline="Tailscale request failed" detail={error} />}
-          {notice && !error && <StatusPanel variant="success" headline="Done" detail={notice} />}
-          {status?.error && !error && <StatusPanel variant="warn" headline="Tailscale is not available" detail={status.error} />}
+          {error && <StatusPanel variant="alert" headline="Tailscale request failed" detail={<PrivateEmails text={plain(error)} />} />}
+          {notice && !error && <StatusPanel variant="success" headline="Done" detail={plain(notice)} />}
+          {status?.error && !error && <StatusPanel variant="warn" headline="Tailscale is not available" detail={<PrivateEmails text={plain(status.error)} />} />}
           {status && status.installed && !status.error && !online && section !== 'overview' && (
             <StatusPanel variant="warn" headline="Tailscale is not connected" detail="Connect from the Overview section; most actions need the node online." />
           )}
-          <div key={section} className="ts-section">
+          <div key={section} className="ts-section" data-unmount-when-left={working || loginUrl || authorizationRequired ? '' : undefined}>
+            {switchedOff && !(section === 'share' && funnelRefused) && <StatusPanel variant={guard?.problem ? 'warn' : 'info'} headline="Some changes are switched off here" detail={guardDetail} />}
             {content}
           </div>
         </PageMain>
       </PageBody>
 
       <ConfirmDialog
-        open={confirming}
+        open={confirming && canCreate}
         onOpenChange={setConfirming}
         title="Publish to the internet?"
         description="Anyone with the link can open this until the route is stopped. Funnel carries no Tailscale identity headers, so the service cannot tell who is connecting."

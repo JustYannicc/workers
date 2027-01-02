@@ -1,4 +1,4 @@
-import { Boxes, Layers, Search, X } from '@iii-workers/icons'
+import { Boxes, Layers } from '@iii-workers/icons'
 import * as React from 'react'
 import {
   type ReactNode,
@@ -10,8 +10,6 @@ import {
   useState,
 } from 'react'
 import { Button } from '@/components/shadcn/button'
-import { Input } from '@/components/shadcn/input'
-import { IconButton } from '@/components/ui/IconButton'
 import { navRowVariants } from '@/components/ui/nav-row'
 import { Pressable } from '@/components/ui/Pressable'
 import { Skeleton } from '@/components/ui/Skeleton'
@@ -23,6 +21,7 @@ import {
 } from '../lib/search-workers'
 import type { ListGroup, ListItem } from '../model'
 import { toneFor } from '../model'
+import { SearchBox } from './kit'
 
 const SKELETON_ROWS = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']
 
@@ -128,72 +127,49 @@ export function WorkerSidebar({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="relative shrink-0 px-3 pt-1 pb-2">
-        <Search
-          className="pointer-events-none absolute left-[22px] top-1/2 size-4 shrink-0 -translate-y-1/2 text-ink-ghost"
-          aria-hidden
-        />
-        <Input
-          ref={filterRef}
-          type="search"
-          name="workers-search"
-          aria-label="Filter workers"
-          aria-controls={listId}
-          aria-autocomplete="list"
-          aria-activedescendant={
-            searching && activeHit
-              ? optionId(hits.indexOf(activeHit))
-              : undefined
-          }
-          aria-keyshortcuts="/"
-          placeholder="Search workers"
-          autoComplete="off"
-          spellCheck={false}
-          value={query}
-          onChange={(event) => onQueryChange(event.currentTarget.value)}
-          className="wk-search h-8 rounded-md border-border bg-card pl-8 pr-8 text-body shadow-none placeholder:text-ink-ghost pointer-coarse:h-11 [&::-webkit-search-cancel-button]:hidden"
-          onKeyDown={(event) => {
-            if (event.key === 'Escape' && query) {
-              event.preventDefault()
-              event.stopPropagation()
-              onQueryChange('')
-              return
+      <div className="shrink-0 px-3 pt-1 pb-2">
+        <div className="relative">
+          <SearchBox
+            ref={filterRef}
+            className="wk-search"
+            name="workers-search"
+            aria-label="Filter workers"
+            aria-controls={listId}
+            aria-autocomplete="list"
+            aria-activedescendant={
+              searching && activeHit
+                ? optionId(hits.indexOf(activeHit))
+                : undefined
             }
-            if (!searching || hits.length === 0) return
-            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-              event.preventDefault()
-              const step = event.key === 'ArrowDown' ? 1 : -1
-              setActive(
-                (current) => (current + step + hits.length) % hits.length,
-              )
-            } else if (event.key === 'Enter' && activeHit) {
-              event.preventDefault()
-              onSelect(activeHit.item.name)
-            }
-          }}
-        />
-        {query ? (
-          <IconButton
-            label="Clear"
-            tooltip={false}
-            size="xs"
-            onClick={clear}
-            className="absolute right-4 top-1/2 -translate-y-1/2"
-          >
-            <span
-              className="pointer-events-none absolute left-1/2 top-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
-              aria-hidden="true"
-            />
-            <X className="size-4" aria-hidden />
-          </IconButton>
-        ) : (
-          <kbd
-            className="pointer-events-none absolute right-5 top-1/2 flex h-5 min-w-5 -translate-y-1/2 items-center justify-center rounded border border-border bg-muted px-1 font-inter text-meta text-ink-ghost pointer-coarse:hidden"
-            aria-hidden
-          >
-            /
-          </kbd>
-        )}
+            aria-keyshortcuts="/"
+            placeholder="Search workers"
+            autoComplete="off"
+            spellCheck={false}
+            value={query}
+            onChange={onQueryChange}
+            onKeyDown={(event) => {
+              if (!searching || hits.length === 0) return
+              if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                event.preventDefault()
+                const step = event.key === 'ArrowDown' ? 1 : -1
+                setActive(
+                  (current) => (current + step + hits.length) % hits.length,
+                )
+              } else if (event.key === 'Enter' && activeHit) {
+                event.preventDefault()
+                onSelect(activeHit.item.name)
+              }
+            }}
+          />
+          {query ? null : (
+            <kbd
+              className="pointer-events-none absolute right-2 top-1/2 flex h-5 min-w-5 -translate-y-1/2 items-center justify-center rounded border border-border bg-muted px-1 font-inter text-meta text-ink-ghost pointer-coarse:hidden"
+              aria-hidden
+            >
+              /
+            </kbd>
+          )}
+        </div>
       </div>
 
       {!loaded ? (
@@ -204,7 +180,7 @@ export function WorkerSidebar({
           aria-label="Loading workers"
         >
           {SKELETON_ROWS.map((id) => (
-            <Skeleton key={id} className="h-10 rounded-lg" />
+            <Skeleton key={id} className="h-10" />
           ))}
         </div>
       ) : (
@@ -269,13 +245,15 @@ export function WorkerSidebar({
                   <Pressable
                     aria-current={selection === PROJECT ? 'page' : undefined}
                     onClick={() => onSelect(PROJECT)}
-                    className={cn(ROW, selection === PROJECT && ROW_SELECTED)}
+                    data-iii-part="nav.item"
+                    data-active={selection === PROJECT || undefined}
+                    className={ROW}
                   >
-                    <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-surface-selected/70 text-muted-foreground">
+                    <span className="flex size-6 shrink-0 items-center justify-center rounded-md bg-surface-selected/70 text-muted-foreground group-data-active/row:bg-surface-active">
                       <Layers className="size-4" aria-hidden />
                     </span>
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-body font-medium leading-5">
+                      <span className="block truncate text-body leading-5 weight-nav-title">
                         Project
                       </span>
                       <span className="block truncate text-xs leading-4 text-muted-foreground">
@@ -326,14 +304,12 @@ export function WorkerSidebar({
 }
 
 /* The shared navigation row (nav-row.ts): two lines tall, touch-sized on
-   a coarse pointer. The keyboard-active result and the current page both
-   wear the sidebar wash; the current one in the medium weight. */
+   a coarse pointer. `data-active` marks the current one, as in every other
+   navigation; the row under the arrow keys gets a lighter wash. */
 const ROW = cn(
   navRowVariants({ size: 'auto' }),
   'gap-2.5 px-2.5 font-inter pointer-coarse:min-h-12',
 )
-const ROW_SELECTED =
-  'bg-sidebar-accent font-medium text-sidebar-accent-foreground'
 const ROW_ACTIVE = 'bg-sidebar-accent/60 text-sidebar-accent-foreground'
 
 function Group({
@@ -404,7 +380,9 @@ const Row = React.forwardRef<
       data-list-item
       onClick={onClick}
       onPointerMove={onHover}
-      className={cn(ROW, active && ROW_ACTIVE, selected && ROW_SELECTED)}
+      data-iii-part="nav.item"
+      data-active={selected || undefined}
+      className={cn(ROW, active && ROW_ACTIVE)}
     >
       <span className="flex size-6 shrink-0 items-center justify-center">
         <span
@@ -412,12 +390,12 @@ const Row = React.forwardRef<
           className={cn(
             'size-2 rounded-full',
             DOT[tone.dot],
-            item.state === 'starting' && 'pulse-dot',
+            item.state === 'starting' && 'pulse-dot pulse-dot-warn',
           )}
         />
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-body font-medium leading-5">
+        <span className="block truncate text-body leading-5 weight-nav-title">
           <Highlight text={item.name} ranges={nameRanges} />
         </span>
         <span
@@ -496,7 +474,7 @@ function Highlight({
           <mark
             // biome-ignore lint/suspicious/noArrayIndexKey: static split of one string
             key={index}
-            className="rounded-xs bg-transparent text-foreground underline decoration-ink-ghost decoration-1 underline-offset-2"
+            className="rounded-xs bg-transparent text-foreground underline decoration-ink-ghost decoration-1 underline-offset-2 group-data-active/row:ink-selected-foreground"
           >
             {piece.text}
           </mark>

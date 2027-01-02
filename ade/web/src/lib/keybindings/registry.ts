@@ -9,7 +9,8 @@
  *
  * `scope` says who dispatches, not who may press: a `palette` binding is live
  * only while the palette owns the keyboard, so it is documented here and
- * handled there. Only `global` reaches the window listener.
+ * handled there, and a `chat` one belongs to the chat that has the focus. Only
+ * `global` reaches the window listener.
  */
 
 import {
@@ -30,14 +31,19 @@ import {
 
 export type { Platform }
 
-export type KeybindingScope = 'global' | 'palette'
+export type KeybindingScope = 'global' | 'palette' | 'chat'
 
 export type KeybindingActionId =
   | 'palette.toggle'
   | 'app.settings'
   | 'app.shortcuts'
+  | 'app.broadcast'
   | 'chat.new'
+  | 'queue.sendFirst'
+  | 'queue.editLatest'
   | 'chat.undo'
+  | 'chat.newLocal'
+  | 'chat.newWithoutProject'
   | 'project.add'
   | 'page.chat'
   | 'page.workers'
@@ -253,6 +259,17 @@ export const KEYBINDINGS: readonly KeybindingDefinition[] = [
     firesWhileTyping: true,
     keywords: ['keys', 'help', 'shortcut', 'reference', 'keyboard'],
   },
+  // The page tier with H for hide. It fires while typing: it is for the
+  // moment before a screen is shared.
+  {
+    id: 'app.broadcast',
+    title: 'Turn broadcast mode on or off',
+    group: 'ADE',
+    scope: 'global',
+    bindings: { mac: ['Ctrl+Cmd+H'], other: ['Alt+Shift+H'] },
+    firesWhileTyping: true,
+    keywords: ['stream', 'share screen', 'hide', 'privacy', 'private'],
+  },
   // The chat pair is on the Mod tier: ⌘O opens a folder as a project, and
   // ⇧⌘O opens a new chat. Mod+N would be the obvious chord for a new chat,
   // but every browser opens a new window on it before the page sees the
@@ -261,12 +278,20 @@ export const KEYBINDINGS: readonly KeybindingDefinition[] = [
   // character, the way ⌘K is.
   {
     id: 'project.add',
-    title: 'Add folder',
+    title: 'Add project',
     group: 'Chat',
     scope: 'global',
     bindings: ['Mod+O'],
     firesWhileTyping: true,
-    keywords: ['folder', 'directory', 'open', 'working directory'],
+    keywords: [
+      'folder',
+      'directory',
+      'open',
+      'working directory',
+      'clone',
+      'repository',
+      'git',
+    ],
   },
   {
     id: 'chat.new',
@@ -277,6 +302,47 @@ export const KEYBINDINGS: readonly KeybindingDefinition[] = [
     bindings: ['Mod+Shift+O'],
     firesWhileTyping: true,
     keywords: ['conversation', 'session', 'create', 'start'],
+  },
+  // T3 Code's two. Either chord can also mean what is written, which wins then: the first is
+  // "Steer" or "Queue it" for who sends with Mod+Enter, the second sends off a Mac (see ChatView).
+  {
+    id: 'queue.sendFirst',
+    title: 'Send the first queued message now',
+    group: 'Chat',
+    scope: 'chat',
+    bindings: ['Mod+Shift+Enter', 'Ctrl+Enter'],
+    firesWhileTyping: true,
+    keywords: ['queue', 'steer', 'waiting'],
+  },
+  {
+    id: 'queue.editLatest',
+    title: 'Edit the latest queued message',
+    group: 'Chat',
+    scope: 'chat',
+    bindings: ['Alt+ArrowUp'],
+    firesWhileTyping: true,
+    keywords: ['queue', 'change', 'waiting'],
+  },
+  // The two that don't ask take ⌃⌘ and Alt+Shift, like the pages: ⇧⌘N is the
+  // browser's, and Ctrl+Alt is AltGr, which types letters on some keyboards.
+  // Safari keeps ⌃⌘N for a tab group, so that one is ⌃⇧N.
+  {
+    id: 'chat.newLocal',
+    title: 'New chat in this project',
+    group: 'Chat',
+    scope: 'global',
+    bindings: { mac: ['Ctrl+Cmd+G'], other: ['Alt+Shift+G'] },
+    firesWhileTyping: true,
+    keywords: ['conversation', 'session', 'current', 'here', 'folder'],
+  },
+  {
+    id: 'chat.newWithoutProject',
+    title: 'New chat without a project',
+    group: 'Chat',
+    scope: 'global',
+    bindings: { mac: ['Ctrl+Shift+N'], other: ['Alt+Shift+N'] },
+    firesWhileTyping: true,
+    keywords: ['conversation', 'session', 'no project', 'none', 'scratch'],
   },
   {
     id: 'chat.undo',
@@ -394,6 +460,7 @@ export function shortcutClaimReason(
   const identity = conflictIdentity(binding, platform)
   const head = conflictIdentity(splitSequence(binding)[0] ?? binding, platform)
   for (const definition of KEYBINDINGS) {
+    // The palette's and the chat's own keys work only in there.
     if (definition.scope !== 'global') continue
     for (const own of resolveBindings(definition.bindings, platform)) {
       const variants = definition.digitIndex

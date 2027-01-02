@@ -78,6 +78,7 @@ fn a_worker_cannot_open_a_card_that_looks_like_a_form() {
 #[test]
 fn the_step_has_one_question_or_form_and_a_person_to_answer_it() {
     let mut record = crate::types::turn::tests::record();
+    record.begun_by_person = true;
     assert_eq!(gate(&mut record, false), Ok(()));
     assert_eq!(gate(&mut record, false), Err(ONE_PER_STEP));
     record.step += 1;
@@ -85,6 +86,126 @@ fn the_step_has_one_question_or_form_and_a_person_to_answer_it() {
     record.step += 1;
     record.depth = 1;
     assert_eq!(gate(&mut record, false), Err(NO_PERSON));
+}
+
+/// A mark that is not there, or that nobody can read, says nothing of a person.
+/// The turn itself can still be read.
+#[test]
+fn a_mark_that_cannot_be_read_is_no_persons() {
+    let mut record = crate::types::turn::tests::record();
+    record.begun_by_person = true;
+    let stored = json!(record);
+    assert_eq!(stored["begun_by_person"], true);
+    for mark in [None, Some(json!(null)), Some(json!("true")), Some(json!(1))] {
+        let mut stored = stored.clone();
+        let fields = stored.as_object_mut().unwrap();
+        fields.remove("begun_by_person");
+        if let Some(mark) = &mark {
+            fields.insert("begun_by_person".into(), mark.clone());
+        }
+        let mut read: TurnRecord = serde_json::from_value(stored).unwrap();
+        assert_eq!(gate(&mut read, false), Err(NOT_BEGUN), "{mark:?}");
+    }
+    let mut read: TurnRecord = serde_json::from_value(stored).unwrap();
+    assert_eq!(gate(&mut read, false), Ok(()));
+}
+
+/// What starts a turn says whether it can ask for a form.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_turn_that_a_person_began_asks_for_a_form() {
+    use crate::functions::send;
+    use crate::side_chat::tests::{Fake, MAIN};
+    let request = |to: Option<&str>, key: Option<&str>| -> send::SendRequest {
+        serde_json::from_value(json!({ "session_id": to, "message": "Connect Quay.",
+            "idempotency_key": key, "model": "m", "provider": "p" }))
+        .unwrap()
+    };
+    let asks = async |fake: &Fake, session_id: &str| {
+        let mut turn = fake.turn(session_id).await.unwrap();
+        assert_ne!(turn.turn_id, "t_main", "a turn of its own");
+        gate(&mut turn, false)
+    };
+    let observed = || iii_sdk::InvocationCtx {
+        activation: Some(iii_sdk::protocol::Activation {
+            observer_id: "nightly".into(),
+            activation_id: Some("fire-1".into()),
+        }),
+        ..made_by("iii-desktop-1")
+    };
+    let of_an_agent = || iii_sdk::InvocationCtx {
+        metadata: Some(crate::clients::engine::session_stamp("s_other")),
+        ..made_by("iii-desktop-1")
+    };
+    // Who sends, to which conversation, with which key.
+    for (from, to, key, expected) in [
+        (made_by("iii-desktop-1"), Some(MAIN), Some("k"), Ok(())),
+        (made_by("ide-android-7"), Some(MAIN), Some("k"), Ok(())),
+        (made_by("voice"), Some(MAIN), Some("k"), Ok(())),
+        // The first message of a conversation.
+        (made_by("browser:42"), None, Some("k"), Ok(())),
+        (made_by("iii-desktop-1"), Some(MAIN), None, Err(NOT_BEGUN)),
+        (made_by("cron"), Some(MAIN), None, Err(NOT_BEGUN)),
+        (made_by("workflow"), Some(MAIN), Some("k"), Err(NOT_BEGUN)),
+        (made_by("payments"), None, Some("k"), Err(NOT_BEGUN)),
+        (observed(), Some(MAIN), Some("k"), Err(NOT_BEGUN)),
+        (of_an_agent(), Some(MAIN), Some("k"), Err(NOT_BEGUN)),
+    ] {
+        let fake = Fake::with_conversation().await;
+        ready(&fake, MAIN).await;
+        let said = format!("{from:?}");
+        let sending = Box::pin(send::handle(&fake.deps, request(to, key)));
+        let sent = iii_sdk::scope(from, sending).await.unwrap();
+        assert_eq!(asks(&fake, &sent.session_id).await, expected, "{said}");
+        // Tried again, it is the same turn that goes on.
+        let mut again = fake.tried_again(&sent.session_id).await;
+        assert_eq!(gate(&mut again, false), expected, "{said}");
+    }
+    // Inside this harness: another chat's agent, news of what the agent observes or
+    // of its sub-agent, a question's answer, and what became of a form.
+    for (way, expected) in [
+        ("another chat", Err(NOT_BEGUN)),
+        ("news", Err(NOT_BEGUN)),
+        ("nobody answered", Err(NOT_BEGUN)),
+        ("answered", Ok(())),
+        ("form filled", Ok(())),
+        ("form refused", Ok(())),
+        ("form not_now", Ok(())),
+        ("form lapsed", Err(NOT_BEGUN)),
+        ("form gone", Err(NOT_BEGUN)),
+    ] {
+        let fake = Fake::with_conversation().await;
+        ready(&fake, MAIN).await;
+        let deps = &fake.deps;
+        match way {
+            "another chat" => {
+                let to = request(Some(MAIN), None);
+                Box::pin(send::handle_from_invoke(deps, to, "s_other", true, None))
+                    .await
+                    .unwrap();
+            }
+            "news" => {
+                let news = AgentMessage::user_text("[notification] fired");
+                let sent = send::inject(deps, MAIN, news, Some("e_news"), None, Default::default());
+                Box::pin(sent).await.unwrap();
+            }
+            way if way.starts_with("form ") => {
+                let outcome = form(&way["form ".len()..]).outcome();
+                assert!(tell(deps, MAIN, "e_form_f1", &outcome).await.unwrap());
+            }
+            answer => {
+                let card = request(Some(MAIN), Some("ask:s/q"));
+                Box::pin(send::handle_ask(
+                    deps,
+                    card,
+                    Default::default(),
+                    answer == "answered",
+                ))
+                .await
+                .unwrap();
+            }
+        }
+        assert_eq!(asks(&fake, MAIN).await, expected, "{way}");
+    }
 }
 
 #[test]
@@ -772,7 +893,8 @@ async fn what_changes_while_it_is_written_is_written_too() {
     {
         // The state answers once this is let go.
         let _busy = fake.data.lock().unwrap();
-        assert!(scrub::learn(&fake.deps, &json!({ "any": false })));
+        let now = scrub::asked(&fake.deps);
+        assert!(scrub::learn(&fake.deps, &json!({ "any": false }), now));
         std::thread::sleep(std::time::Duration::from_millis(100));
         scrub::filled(&fake.deps, MAIN);
     }
@@ -794,7 +916,8 @@ async fn what_the_state_has_counts_as_soon_as_it_is_written() {
         let _busy = fake.data.lock().unwrap();
         scrub::filled(&fake.deps, MAIN);
         std::thread::sleep(std::time::Duration::from_millis(100));
-        assert!(scrub::learn(&fake.deps, &json!({ "any": false })));
+        let now = scrub::asked(&fake.deps);
+        assert!(scrub::learn(&fake.deps, &json!({ "any": false }), now));
         scrub::changed(&fake.deps, false);
     }
     until(|| writes(&fake) > 0).await;
@@ -1823,4 +1946,207 @@ async fn after_an_outage_who_filters_hears_that_events_may_be_missing() {
         heard.push(said[0].split("\"timestamp\"").next().unwrap().to_owned());
     }
     assert_eq!(heard[0], heard[1]);
+}
+
+/// A conversation whose `secrets` has just said that nothing is stored.
+async fn nothing_is_stored() -> crate::side_chat::tests::Fake {
+    let fake = crate::side_chat::tests::Fake::with_conversation().await;
+    scrub::probe(&fake.deps).await;
+    assert!(fake.deps.private_forms.with(|inner| inner.known.none()));
+    fake
+}
+
+/// What becomes of an answer that has to be cut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Became {
+    Cut,
+    Held,
+    AsItWas,
+}
+
+async fn checked(fake: &crate::side_chat::tests::Fake) -> Became {
+    let reader = Reader::agent(crate::side_chat::tests::MAIN);
+    let said = json!(format!("Paid with {KEY}."));
+    match clean_value(&fake.deps, reader, said).await {
+        Ok(read) if read == "Paid with [private]." => Became::Cut,
+        Ok(_) => Became::AsItWas,
+        Err(_) => Became::Held,
+    }
+}
+
+/// An older "nothing stored" replaces no newer answer, whichever way the newer
+/// one came.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_older_nothing_stored_replaces_no_newer_answer() {
+    use crate::side_chat::tests::{Fake, LETS_GO, MAIN};
+    for heard_by_the_event in [true, false] {
+        let fake = Fake::with_conversation().await;
+        fake.data.lock().unwrap().holds_scrub = true;
+        let asks = scrub::probe(&fake.deps);
+        let filled = async {
+            until(|| !fake.calls_to(SCRUB_ID).is_empty()).await;
+            {
+                let mut data = fake.data.lock().unwrap();
+                (data.holds_scrub, data.private) = (false, Some(KEY));
+            }
+            match heard_by_the_event {
+                true => scrub::changed(&fake.deps, true),
+                false => scrub::filled(&fake.deps, MAIN),
+            }
+            let lets_go = iii_sdk::protocol::CallRequest {
+                function_id: LETS_GO.into(),
+                payload: json!({}),
+                action: None,
+                timeout_ms: Some(5_000),
+            };
+            _ = fake.deps.iii.call(lets_go).await;
+        };
+        tokio::join!(asks, filled);
+        assert_eq!(checked(&fake).await, Became::Cut);
+    }
+}
+
+/// A `secrets` that started again is asked again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_secrets_that_started_again_is_asked_again() {
+    let fake = nothing_is_stored().await;
+    at_start(&Arc::new(fake.deps.clone())).await;
+    scrub::probe(&fake.deps).await;
+    let gone = json!({ "state": "pending", "reason":
+        { "code": crate::observers::OWNER_UNAVAILABLE, "message": "" } });
+    {
+        let mut data = fake.data.lock().unwrap();
+        data.says = vec![gone, json!({ "state": "pending" })];
+        data.private = Some(KEY);
+    }
+    reads(&fake).await;
+    until(|| !fake.deps.private_forms.with(|inner| inner.known.none())).await;
+    assert_eq!(checked(&fake).await, Became::Cut);
+}
+
+/// After a new connection to the engine `secrets` is asked again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_a_new_connection_secrets_is_asked_again() {
+    let fake = nothing_is_stored().await;
+    at_start(&Arc::new(fake.deps.clone())).await;
+    scrub::probe(&fake.deps).await;
+    let restarts = iii_sdk::protocol::CallRequest {
+        function_id: crate::side_chat::tests::RESTARTS.into(),
+        payload: json!({}),
+        action: None,
+        timeout_ms: Some(100),
+    };
+    _ = fake.deps.iii.call(restarts).await;
+    fake.data.lock().unwrap().private = Some(KEY);
+    until(|| !fake.deps.private_forms.with(|inner| inner.known.none())).await;
+    assert!(!fake.deps.private_forms.with(|inner| inner.known.none()));
+    // Until `secrets` answers on the new connection it is held back.
+    let mut became = Became::Held;
+    for _ in 0..10 {
+        became = checked(&fake).await;
+        if became != Became::Held {
+            break;
+        }
+        // `secrets` is left alone for a while after it did not answer.
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    }
+    assert_eq!(became, Became::Cut);
+}
+
+/// What was announced since `secrets` last answered is not taken for answered
+/// while it does not answer, and it is asked again as soon as it does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_was_announced_waits_for_an_answer_of_secrets() {
+    let fake = nothing_is_stored().await;
+    let silent = |is: bool| {
+        let mut data = fake.data.lock().unwrap();
+        match is {
+            true => _ = data.silent.insert(SCRUB_ID.into()),
+            false => _ = data.silent.remove(SCRUB_ID),
+        }
+    };
+    fake.data.lock().unwrap().private = Some(KEY);
+    silent(true);
+    for _ in 0..2 {
+        scrub::changed(&fake.deps, false);
+        assert_eq!(checked(&fake).await, Became::Held);
+    }
+    silent(false);
+    scrub::changed(&fake.deps, false);
+    assert_eq!(checked(&fake).await, Became::Cut);
+}
+
+/// The same after a restart of this harness, whoever noticed it before: an answer
+/// that was checked, or the clock.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_was_announced_waits_for_an_answer_after_a_restart_too() {
+    for by_the_clock in [false, true] {
+        let fake = nothing_is_stored().await;
+        {
+            let mut data = fake.data.lock().unwrap();
+            data.private = Some(KEY);
+            data.silent.insert(SCRUB_ID.into());
+        }
+        scrub::changed(&fake.deps, false);
+        match by_the_clock {
+            true => away::round(&fake.deps, 1_000).await,
+            false => assert_eq!(checked(&fake).await, Became::Held),
+        }
+        let everybody = || {
+            let kept = fake.data.lock().unwrap().get(AWAY_SCOPE, "secrets");
+            kept["outages"][0]["everybody"] == true
+        };
+        until(everybody).await;
+        assert!(everybody(), "by the clock: {by_the_clock}");
+        restarts(&fake.deps).await;
+        assert_eq!(checked(&fake).await, Became::Held);
+    }
+}
+
+/// Where a form waits, an answer that `secrets` does not check is held back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn where_a_form_waits_an_unchecked_answer_is_held_back() {
+    for absent in [false, true] {
+        let fake = nothing_is_stored().await;
+        {
+            let mut data = fake.data.lock().unwrap();
+            data.scrub_fails = Some(if absent {
+                "function_not_found"
+            } else {
+                "VAULT_ERROR"
+            });
+        }
+        let waits = |inner: &mut Inner| {
+            inner
+                .waiting
+                .insert("form_1".into(), crate::side_chat::tests::MAIN.into())
+        };
+        fake.deps.private_forms.with(waits);
+        assert_eq!(checked(&fake).await, Became::Held);
+    }
+}
+
+/// While a form waits `secrets` is asked about each answer, and without one what
+/// it said counts for a while.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn while_a_form_waits_secrets_is_asked_each_time() {
+    let fake = nothing_is_stored().await;
+    let waits = |inner: &mut Inner| {
+        inner
+            .waiting
+            .insert("form_1".into(), crate::side_chat::tests::MAIN.into())
+    };
+    fake.deps.private_forms.with(waits);
+    let asked = fake.calls_to(SCRUB_ID).len();
+    _ = checked(&fake).await;
+    assert_eq!(fake.calls_to(SCRUB_ID).len(), asked + 1);
+    fake.data.lock().unwrap().private = Some(KEY);
+    assert_eq!(checked(&fake).await, Became::Cut);
+
+    let fake = nothing_is_stored().await;
+    let asked = fake.calls_to(SCRUB_ID).len();
+    for _ in 0..5 {
+        _ = checked(&fake).await;
+    }
+    assert_eq!(fake.calls_to(SCRUB_ID).len(), asked);
 }

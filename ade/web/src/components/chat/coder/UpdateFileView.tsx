@@ -31,13 +31,12 @@ import {
 import {
   Table,
   TableBody,
-  TableCell,
-  TableFrame,
   TableHead,
   TableHeader,
   TableRow,
   TableViewport,
 } from '@/components/ui/Table'
+import { ToolCodeCell, ToolTableFrame } from '@/components/ui/ToolTableParts'
 import { cn } from '@/lib/utils'
 import { OpenInEditorButton } from './OpenInEditorButton'
 import {
@@ -366,12 +365,12 @@ function EchoLines({
         return (
           <div
             key={row.lineNo}
-            className={cn('px-3 flex', row.added && 'bg-ok/5')}
+            className={cn('px-3 flex', row.added && 'bg-diff-addition')}
           >
             <span
               className={cn(
                 'w-4 shrink-0 select-none',
-                row.added ? 'text-ok' : 'text-ink-ghost',
+                row.added ? 'text-diff-addition' : 'text-ink-ghost',
               )}
             >
               {row.added ? '+' : ''}
@@ -382,7 +381,7 @@ function EchoLines({
             <span
               className={cn(
                 'whitespace-pre-wrap break-all',
-                row.added ? 'text-ok' : 'text-ink',
+                row.added ? 'text-diff-addition' : 'text-ink',
               )}
             >
               {row.text}
@@ -563,7 +562,7 @@ function FileEchoSection({
 function OpSummaryTable({ req }: { req: UpdateFileRequest }) {
   return (
     <TableViewport>
-      <TableFrame className="px-3">
+      <ToolTableFrame>
         <Table density="compact" className="min-w-[28rem]">
           <TableHeader>
             <TableRow>
@@ -585,18 +584,18 @@ function OpSummaryTable({ req }: { req: UpdateFileRequest }) {
 
               return (
                 <TableRow key={file.path}>
-                  <TableCell className="whitespace-nowrap font-code text-ink">
+                  <ToolCodeCell className="whitespace-nowrap">
                     {file.path}
-                  </TableCell>
-                  <TableCell className="break-all font-code text-ink-faint">
+                  </ToolCodeCell>
+                  <ToolCodeCell faint className="break-all">
                     {opSummary}
-                  </TableCell>
+                  </ToolCodeCell>
                 </TableRow>
               )
             })}
           </TableBody>
         </Table>
-      </TableFrame>
+      </ToolTableFrame>
     </TableViewport>
   )
 }

@@ -115,6 +115,9 @@ export function ReviewPanel({
       },
       () => {},
     )
+    return () => {
+      seq.current += 1
+    }
   }, [api, server.name, text])
   return (
     <StatusPanel
@@ -216,7 +219,7 @@ export function ConnectionView({
         label={label}
         value={value}
         onChange={onChange}
-        disabled={draft.name === ''}
+        disabled={blocked !== null || draft.name === ''}
       />
     )
     if (!SecretKeyField) return field(path, label, control)
@@ -234,6 +237,7 @@ export function ConnectionView({
     field(path, label, () => (
       <KeyValueRows
         kind={kind}
+        blocked={blocked !== null}
         rows={draft[path]}
         onChange={(rows) => set(path === 'headers' ? { headers: rows } : { env: rows })}
         server={draft.name}
@@ -260,6 +264,7 @@ export function ConnectionView({
               onChange={(next) => set({ args: draft.args.map((a, j) => (j === i ? next : a)) })}
             />
             <IconButton
+              risky={false}
               variant="ghost"
               label={`Remove argument ${i + 1}`}
               onClick={() => set({ args: draft.args.filter((_, j) => j !== i) })}
@@ -521,7 +526,7 @@ export function ConnectionView({
             </h3>
             {removeLine ? <p className="mcp-ui-quiet-line">{removeLine}</p> : null}
           </div>
-          <Button variant="secondary" size="sm" className="mcp-ui-danger" onClick={onRemove}>
+          <Button risky={false} variant="secondary" size="sm" className="mcp-ui-danger" onClick={onRemove}>
             Remove {server.name}
           </Button>
         </section>

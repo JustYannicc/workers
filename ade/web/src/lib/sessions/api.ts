@@ -21,6 +21,7 @@ import type {
 import { errText } from '@/lib/errors'
 import { getIiiClient } from '@/lib/iii-client'
 import { whenConnected } from '@/lib/when-connected'
+import { unwrapFunctionCall } from './entry-mapper'
 import { parentSessionIdOf } from './parent'
 import type {
   SessionKind,
@@ -612,6 +613,11 @@ export async function fetchTranscriptTail(
     limit: number
     beforeEntryId?: string
     untilEntryId?: string
+    /**
+     * Functions whose long results may come as a brief (`briefFunctions`).
+     * Given, also empty, every result says its revision.
+     */
+    briefResults?: readonly string[]
     timeoutMs?: number
   },
 ): Promise<TranscriptTailPage> {
@@ -629,6 +635,7 @@ export async function fetchTranscriptTail(
       include_image_data: false,
       ...(opts.beforeEntryId ? { before_entry_id: opts.beforeEntryId } : {}),
       ...(opts.untilEntryId ? { until_entry_id: opts.untilEntryId } : {}),
+      ...(opts.briefResults ? { brief_results: opts.briefResults } : {}),
     },
     opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : undefined,
   )
@@ -649,8 +656,9 @@ export type TranscriptRangeSelector =
   | { entryIds: string[] }
 
 /**
- * Whole entries (never elided) for a span of the active path or a list of
- * ids, in path order, looping `next_cursor` like `fetchTranscript`. This is
+ * Whole entries (elided only where `briefResults` asks for the briefs of long
+ * results) for a span of the active path or a list of ids, in path order,
+ * looping `next_cursor` like `fetchTranscript`. This is
  * how the placeholders a tail page left behind get their arguments and
  * results back: "show all" on a group names the entries it holds. Rejects
  * with `session/entry_not_found` for an id nobody wrote,
@@ -660,7 +668,7 @@ export type TranscriptRangeSelector =
 export async function fetchTranscriptRange(
   sessionId: string,
   selector: TranscriptRangeSelector,
-  opts?: { timeoutMs?: number },
+  opts?: { briefResults?: readonly string[]; timeoutMs?: number },
 ): Promise<TranscriptItem[]> {
   const client = await getIiiClient()
   const items: TranscriptItem[] = []
@@ -679,6 +687,7 @@ export async function fetchTranscriptRange(
         session_id: sessionId,
         ...selection,
         include_image_data: false,
+        ...(opts?.briefResults ? { brief_results: opts.briefResults } : {}),
         ...(cursor ? { cursor } : {}),
       },
       opts?.timeoutMs ? { timeoutMs: opts.timeoutMs } : undefined,
@@ -691,6 +700,26 @@ export async function fetchTranscriptRange(
     if (!next || page.length === 0) return items
     cursor = next
   }
+}
+
+/** The arguments of the calls in these entries, by call id and as the page
+    shows them, for a reader that needs them without the calls. */
+export async function fetchCallArguments(
+  sessionId: string,
+  entryIds: string[],
+): Promise<Map<string, unknown>> {
+  const items = await fetchTranscriptRange(sessionId, { entryIds })
+  return new Map(
+    items.flatMap(({ message }) =>
+      message?.role === 'assistant'
+        ? message.content.flatMap((block) =>
+            block.type === 'function_call'
+              ? [[block.id, unwrapFunctionCall(block).input] as const]
+              : [],
+          )
+        : [],
+    ),
+  )
 }
 
 /**

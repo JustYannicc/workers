@@ -25,6 +25,8 @@ import {
   HarnessFunctionView,
   HarnessSpawnFunctionView,
 } from '@/components/chat/harness'
+import { privateFormRenderer } from '@/components/chat/private-form'
+import { ASK } from '@/components/chat/private-form/model'
 import {
   RouterFunctionIdLabel,
   RouterFunctionView,
@@ -50,6 +52,7 @@ import type {
  * function ids, so an entry returning `null` falls through to the next.
  */
 export const FIRST_PARTY_RENDERERS: readonly FunctionCallRenderer[] = [
+  privateFormRenderer,
   // sandbox::* rendering is no longer first-party: the sandbox-code-runner
   // worker ships it as injected UI (sandbox-code-runner/ui/src/sandbox-family).
   {
@@ -66,6 +69,7 @@ export const FIRST_PARTY_RENDERERS: readonly FunctionCallRenderer[] = [
     tryRender: EngineFunctionView.tryRender,
     tryRenderRunning: EngineFunctionView.tryRenderRunning,
     tryRenderPreview: EngineFunctionView.tryRenderPreview,
+    redactRaw: EngineFunctionView.redactRaw,
     FunctionIdLabel: EngineFunctionIdLabel,
   },
   // directory::* rendering is no longer first-party: the iii-directory
@@ -98,7 +102,7 @@ export const FIRST_PARTY_RENDERERS: readonly FunctionCallRenderer[] = [
     tryRenderPreview: RouterFunctionView.tryRenderPreview,
     FunctionIdLabel: RouterFunctionIdLabel,
   },
-  // `harness::spawn` is the one first-party call with a prominent display:
+  // `harness::spawn` has a prominent display:
   // the child it created is a live thing the reader will want to open, so
   // the card stays visible while a phase group collapses (see
   // collapsedTimelineActivities). Registered ahead of the harness family so
@@ -156,6 +160,7 @@ export const RAW_REDACTION_FAILED = '[redaction failed — value withheld]'
 function fenceInjected(entry: RegisteredRenderer): FunctionCallRenderer {
   const { renderer, scope, path } = entry
   const matches = (functionId: string): boolean => {
+    if (functionId === ASK) return false
     try {
       return renderer.isMatch(functionId)
     } catch {
@@ -207,6 +212,7 @@ function fenceInjected(entry: RegisteredRenderer): FunctionCallRenderer {
     FunctionIdLabel: renderer.FunctionIdLabel,
     primaryTabLabel: renderer.primaryTabLabel,
     metadata: renderer.metadata,
+    rowFromBrief: renderer.rowFromBrief,
     redactRaw: renderer.redactRaw
       ? (value: unknown) => {
           try {
@@ -251,8 +257,8 @@ export function useFunctionCallRenderers(): readonly FunctionCallRenderer[] {
 /**
  * The redactor for one message's raw request/response: the first renderer
  * that both declares `redactRaw` and claims `functionId`, or `undefined` when
- * none does (the overwhelmingly common case — first-party families never
- * declare it, so the check short-circuits before any `isMatch` call).
+ * none does (the overwhelmingly common case: of the first-party families only
+ * the engine's declares it, for its workers' IP addresses).
  *
  * The console deliberately knows nothing about what a worker's secrets look
  * like; it only knows that the worker claiming these ids gets to filter what

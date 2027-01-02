@@ -1,7 +1,13 @@
 import { unwrapEnvelope } from '@iii-dev/console-ui/format'
-import { createContext, type RefObject, useEffect } from 'react'
+import {
+  createContext,
+  type RefObject,
+  useEffect,
+  useSyncExternalStore,
+} from 'react'
 import { CHECKOUT_FLAGS, parseCheckout } from '@/lib/git-worktree'
 import type { IiiClient } from '@/lib/iii-client'
+import { selectedText } from '@/lib/math/selection'
 import { findMentions } from '@/lib/mentions/token'
 import {
   type CheckBucket,
@@ -183,6 +189,18 @@ export function sideChatOf(
   return typeof value === 'string' && value !== '' ? value : null
 }
 
+/**
+ * Whether iii runs this side chat for a chat of another harness
+ * (`side_chat_consults`). The harness asks that chat's rules about each call and
+ * shows a card where they would ask, with or without an approval worker.
+ */
+export function sideChatConsults(
+  conversation: Pick<Conversation, 'sessionMetadata'>,
+): boolean {
+  const value = conversation.sessionMetadata?.side_chat_consults
+  return typeof value === 'object' && value !== null
+}
+
 export function isSideChat(
   conversation: Pick<Conversation, 'sessionMetadata'>,
 ): boolean {
@@ -283,6 +301,7 @@ export function endSideChat(
 
 /** How many of this tab's chat panels show each conversation. */
 const displayedHere = new Map<string, number>()
+const displayedListeners = new Set<() => void>()
 /** Release of the shared lock that tells other tabs this one shows an id. */
 const shownLocks = new Map<string, () => void>()
 const SHOWN_LOCK = 'iii-ade-shown:'
@@ -295,6 +314,7 @@ const SHOWN_LOCK = 'iii-ade-shown:'
  */
 export function markDisplayed(id: string): () => void {
   displayedHere.set(id, (displayedHere.get(id) ?? 0) + 1)
+  for (const listener of [...displayedListeners]) listener()
   const locks = typeof navigator === 'undefined' ? undefined : navigator.locks
   if (locks && !shownLocks.has(id)) {
     let release: () => void = () => {}
@@ -319,6 +339,7 @@ export function markDisplayed(id: string): () => void {
     displayedHere.delete(id)
     shownLocks.get(id)?.()
     shownLocks.delete(id)
+    for (const listener of [...displayedListeners]) listener()
   }
 }
 
@@ -339,6 +360,17 @@ export async function shownInAnyTab(): Promise<Set<string>> {
 /** Whether a panel of this tab still shows `id`. */
 export function isDisplayedHere(id: string): boolean {
   return displayedHere.has(id)
+}
+
+/** `isDisplayedHere`, kept current while panels open and close. */
+export function useDisplayedHere(id: string | null): boolean {
+  const read = () => id !== null && isDisplayedHere(id)
+  return useSyncExternalStore(subscribeDisplayed, read, read)
+}
+
+function subscribeDisplayed(listener: () => void): () => void {
+  displayedListeners.add(listener)
+  return () => displayedListeners.delete(listener)
 }
 
 /**
@@ -434,8 +466,6 @@ export function selectionQuote(
   if (!root || !selection || selection.isCollapsed || !selection.rangeCount) {
     return null
   }
-  const text = selection.toString()
-  if (!text.trim()) return null
   const range = selection.getRangeAt(0)
   const rowOf = (node: Node) =>
     (node instanceof Element ? node : node.parentElement)?.closest(
@@ -445,6 +475,9 @@ export function selectionQuote(
   if (!row || row !== rowOf(range.endContainer) || !root.contains(row)) {
     return null
   }
+  // Only now: with a formula in it, reading a selection takes a layout.
+  const text = selectedText(selection)
+  if (!text.trim()) return null
   // A row that took in a notification names both: `"<message> <notice>"`.
   const ids = (row.getAttribute('data-message-row') ?? '').split(/\s+/)
   const source = messages.find((message) => ids.includes(message.id))
@@ -528,7 +561,7 @@ export function findSideChat(
   mainId: string,
 ): Conversation[] {
   // A decision side chat (`side_chat_question`) belongs to its decision,
-  // not to the conversation's Sidechats.
+  // not to the conversation.
   return conversations
     .filter(
       (conversation) =>
@@ -638,7 +671,7 @@ export function appendToDraft(
   return kept.trim() ? `${kept}\n\n${block}` : block
 }
 
-/** One row of the pane's Sidechats section. */
+/** One side chat of the conversation, as a row of the pane. */
 export interface SideChatRow {
   id: string
   title: string
@@ -663,7 +696,7 @@ export interface SideChatItem {
 }
 
 /**
- * The Sidechats section's rows: the engine's list, kept live by the session
+ * The conversation's side chats: the engine's list, kept live by the session
  * list this tab holds (title, a running turn, the last activity), plus the
  * ones the list has that the engine has not listed yet (just opened). A
  * side chat kept as a conversation, or being deleted (`hidden`), is left
@@ -713,17 +746,6 @@ export function sideChatRows(
     })
   }
   return [...rows.values()].sort((a, b) => b.updatedAt - a.updatedAt)
-}
-
-/** "6 messages · 10m": what was said in the side chat, and when last. */
-export function sideChatRowMeta(
-  row: Pick<SideChatRow, 'messageCount' | 'updatedAt'>,
-  age: (at: number) => string,
-): string {
-  const when = age(row.updatedAt)
-  if (row.messageCount === null) return when
-  const count = `${row.messageCount} ${row.messageCount === 1 ? 'message' : 'messages'}`
-  return `${count} · ${when}`
 }
 
 /**
@@ -839,7 +861,7 @@ function messageText(message: Message): string {
     message.functionId === 'github::pr::create'
   ) {
     try {
-      return JSON.stringify(message.output ?? '')
+      return JSON.stringify(message.output ?? message.brief ?? '')
     } catch {
       return ''
     }
@@ -1548,7 +1570,8 @@ export interface ChatImageSource {
   image: Attachment
   /** The transcript row that holds it, for "Show in conversation". */
   messageId: string
-  /** Sent with a user message, or received from a function or the agent. */
+  /** Sent with the person's message, or received from a function, the agent
+   *  or another chat. */
   direction: 'sent' | 'received'
 }
 
@@ -1567,7 +1590,8 @@ export function collectChatImageSources(
       out.push({
         image,
         messageId: message.id,
-        direction: message.role === 'user' ? 'sent' : 'received',
+        direction:
+          message.role === 'user' && !message.sender ? 'sent' : 'received',
       })
     }
   }

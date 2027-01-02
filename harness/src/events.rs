@@ -3,7 +3,7 @@
 //! boot, `harness::on-turn-started` / `harness::on-turn-completed` at turn
 //! boundaries, `harness::on-message-queued` when a message parks in the
 //! mid-turn queue, `harness::on-observers-changed` when a session's observer
-//! set or fire count changes, and `harness::on-compaction` when a
+//! set, a fire count or a progress changes, and `harness::on-compaction` when a
 //! compaction starts and finishes (`/compact`, autocompact at the end of a
 //! turn, and a compaction inside a turn, which emits only its completion)
 //! (harness.md § Events emitted). Consumers
@@ -186,7 +186,8 @@ pub struct MessageQueuedEvent {
 }
 
 /// `harness::on-message-returned`: words said aloud left the queue unread:
-/// something began to wait for the person's tap before the agent got to them.
+/// something began to wait for the person's tap before the agent got to them, or
+/// another harness's turn was stopped.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct MessageReturnedEvent {
     pub session_id: String,
@@ -315,9 +316,18 @@ pub(crate) async fn refuse_spawn_target(obs: Observer) -> Result<(), ObserveReje
 pub struct TurnEvents {
     iii: Arc<IIIClient>,
     ready: Arc<AtomicBool>,
+    /// The sessions whose observers changed, for this process
+    /// ([`Self::observers_changed`]).
+    changed: tokio::sync::broadcast::Sender<String>,
 }
 
 impl TurnEvents {
+    /// Every session [`Self::emit_observers_changed`] names from now on,
+    /// whether or not anybody observes the event.
+    pub(crate) fn observers_changed(&self) -> tokio::sync::broadcast::Receiver<String> {
+        self.changed.subscribe()
+    }
+
     /// Set the event functions' hooks, then register them, and return the
     /// emitter.
     pub fn register(iii: &Arc<IIIClient>) -> Self {
@@ -432,7 +442,7 @@ impl TurnEvents {
         register_event(
             iii,
             ON_OBSERVERS_CHANGED_FN,
-            "A session's observer set or fire count changed: refetch harness::observers::list. \
+            "A session's observer set, a fire count or a progress changed: refetch harness::observers::list. \
              For UIs and infrastructure only (filter on input.session_id): agents cannot observe it.",
             schema_value::<ObserversChangedEvent>(),
         );
@@ -478,6 +488,18 @@ impl TurnEvents {
             crate::functions::harnesses::ON_MODELS_CHANGED_DESC,
             schema_value::<crate::functions::harnesses::ModelsChangedEvent>(),
         );
+        register_event(
+            iii,
+            crate::linked_items::standing::ON_CHANGED_ID,
+            crate::linked_items::standing::ON_CHANGED_DESC,
+            schema_value::<crate::linked_items::standing::LinksChangedEvent>(),
+        );
+        register_event(
+            iii,
+            crate::functions::harnesses::ON_CHANGED_FN,
+            crate::functions::harnesses::ON_CHANGED_DESC,
+            schema_value::<crate::functions::harnesses::HarnessesChangedEvent>(),
+        );
         // Listed as internal: the apps look for it there, and an agent
         // neither calls nor observes it.
         iii.register_function(
@@ -491,12 +513,13 @@ impl TurnEvents {
         tracing::info!(
             "registered harness::on-ready / on-turn-started / on-turn-completed / \
              on-ask / on-ask-settled / on-ask-relay / on-needs-you / on-message-queued / on-message-returned / on-observers-changed / on-session-tree-deletion / on-compaction / \
-             projects::on-changed / chat-settings::on-changed / usage-limits::on-changed / harnesses::on-models-changed"
+             projects::on-changed / chat-settings::on-changed / usage-limits::on-changed / harnesses::on-models-changed / harnesses::on-changed / links::on-changed"
         );
 
         Self {
             iii: iii.clone(),
             ready,
+            changed: tokio::sync::broadcast::channel(256).0,
         }
     }
 
@@ -541,6 +564,8 @@ impl TurnEvents {
     /// consumers refetch `harness::observers::list`. No per-event logging:
     /// a single fire rings twice (claim + retirement).
     pub async fn emit_observers_changed(&self, session_id: &str) {
+        // An error means that nobody listens.
+        let _ = self.changed.send(session_id.to_string());
         if !self.iii.is_observed(ON_OBSERVERS_CHANGED_FN) {
             return;
         }
@@ -782,7 +807,7 @@ fn ready_payload() -> Value {
 /// The match hook of a function that sends one observer a call of its own:
 /// a call whose metadata names an observer (`for_observer`) goes to that
 /// observer alone, every other call to every observer.
-fn for_observer_or_every(obs: &Observer, call: &Call) -> bool {
+pub(crate) fn for_observer_or_every(obs: &Observer, call: &Call) -> bool {
     call.metadata
         .as_ref()
         .and_then(|metadata| metadata.get("for_observer"))
@@ -960,6 +985,7 @@ mod tests {
             ON_MESSAGE_RETURNED_FN,
             ON_OBSERVERS_CHANGED_FN,
             ON_COMPACTION_FN,
+            crate::finished::ON_SESSION_FINISHED_FN,
         ] {
             assert!(id.starts_with("harness::on-"), "{id}");
         }

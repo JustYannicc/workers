@@ -2,9 +2,6 @@
 import './boot-engine'
 import * as Icons from '@iii-workers/icons'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-// Compatibility only: worker pages built outside this repo (the starter
-// templates) still import `lucide-react`; nothing in this repo does.
-import * as Lucide from 'lucide-react'
 import * as React from 'react'
 import { StrictMode } from 'react'
 import * as JsxRuntime from 'react/jsx-runtime'
@@ -12,6 +9,7 @@ import * as ReactDOM from 'react-dom'
 import * as ReactDOMClient from 'react-dom/client'
 import { createRoot } from 'react-dom/client'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { ToastProvider } from '@/components/ui/Toast'
 import { ConsoleDateTime } from '@/hooks/use-console-date-time'
 import {
   normalizeLegacyControlPlaneHash,
@@ -19,15 +17,23 @@ import {
   routeFromHash,
   standaloneRouteFromHash,
 } from '@/hooks/use-hash-route'
+import { installBroadcastMode } from '@/lib/broadcast/install'
+import { startAppearance } from '@/lib/appearance-prefs'
+import { ModelPickerLookSync } from '@/hooks/use-model-picker-look'
 import { sideChatsLeftByClosedTabs } from '@/lib/chat-aside'
 import { buildConsoleApi } from '@/lib/console-api'
 import { installRandomUUIDPolyfill } from '@/lib/crypto-polyfill'
+import { followDiffColors } from '@/lib/diff-colors'
+import { onceSaved, onEngineReturned } from '@/lib/engine-return'
+import { HiddenModelsSync } from '@/lib/hidden-models'
 import { getIiiClient } from '@/lib/iii-client'
 import { installRefreshTurn } from '@/lib/refresh-turn'
 import { registerServiceWorker } from '@/lib/register-service-worker'
 import { reloadOnStaleChunk } from '@/lib/reload-on-stale-chunk'
+import { settingsCode } from '@/lib/screen-code'
 import { initTelemetry } from '@/lib/telemetry'
 import { setUiAssetsStatus } from '@/lib/ui-slots'
+import { windowIdentity } from '@/lib/window-id'
 import { App } from './App'
 import './index.css'
 import { Standalone } from './Standalone'
@@ -40,20 +46,30 @@ import { Standalone } from './Standalone'
 // getIiiClient() is exactly the SDK path that needs it.
 installRandomUUIDPolyfill()
 
+// This device's chat width, contrast and panel speed, before anything renders.
+startAppearance()
+
 // Refresh buttons everywhere (console and worker pages) turn when pressed.
 installRefreshTurn()
+
+// Every diff and its counters, worker pages' too, in the person's colours.
+followDiffColors()
 
 // Counts this tab as an open ADE from the start, whatever page it shows:
 // side chats end once every tab is closed (see the function).
 void sideChatsLeftByClosedTabs()
 
+// The same for the window's id: a tab made from this one while nothing had
+// asked for it would find the entry of a page that is gone.
+windowIdentity()
+
 /**
  * Injectable-UI boot contract: the global goes up before anything else can
  * run, so the `/vendor/*` shims (resolved through the static import map in
  * index.html) can re-export the console's own React instance to injected
- * scripts. `api` fills in once the shared engine client resolves; injected
- * modules are only ever imported by the loader, which starts after that —
- * so they never observe `api: null`.
+ * scripts. `api` fills in once the shared engine client resolves, `Lucide`
+ * once its file is here; injected modules are only ever imported by the
+ * loader, which starts after both — so they never observe either missing.
  */
 const bootGlobal: NonNullable<Window['__III_CONSOLE__']> = {
   React,
@@ -63,8 +79,7 @@ const bootGlobal: NonNullable<Window['__III_CONSOLE__']> = {
   // The icon set (packages/icons, Iconly Bold), so `@iii-workers/icons`
   // stays external in worker builds (/vendor/icons.js).
   Icons,
-  // /vendor/lucide-react.js, for worker pages built outside this repo only.
-  Lucide,
+  Lucide: null,
   api: null,
 }
 window.__III_CONSOLE__ = bootGlobal
@@ -73,8 +88,17 @@ window.__III_CONSOLE__ = bootGlobal
 // injected-UI slots as loading synchronously so configuration editors do not
 // mistake a not-yet-registered override for a genuinely absent one.
 setUiAssetsStatus('loading')
-const injectableUiRuntime = getIiiClient().then((client) => {
+// /vendor/lucide-react.js, for worker pages built outside this repo (the
+// starter templates) or released before it had icons of its own. The app
+// itself has no use for it and does not wait. Should it fail to load, those
+// pages do too, and no others.
+const lucide = import('lucide-react').catch((err) => {
+  console.error('[iii-ui] lucide-react could not be loaded', err)
+  return null
+})
+const injectableUiRuntime = getIiiClient().then(async (client) => {
   const api = buildConsoleApi(client)
+  bootGlobal.Lucide = await lucide
   bootGlobal.api = api
   Object.freeze(bootGlobal)
   return { client, api }
@@ -94,6 +118,9 @@ if (!favicon.isConnected) document.head.appendChild(favicon)
 registerServiceWorker()
 reloadOnStaleChunk()
 void initTelemetry()
+
+// Before the first render: a reload in broadcast mode never shows a detail.
+installBroadcastMode()
 
 const root = document.getElementById('root')
 if (!root) throw new Error('missing #root container')
@@ -143,18 +170,35 @@ const queryClient = new QueryClient({
   },
 })
 
-createRoot(root).render(
-  <StrictMode>
-    <QueryClientProvider client={queryClient}>
-      <ConsoleDateTime />
-      <TooltipProvider>
-        <Root injectableUiRuntime={injectableUiRuntime} />
-        {DevAgentation ? (
-          <React.Suspense fallback={null}>
-            <DevAgentation />
-          </React.Suspense>
-        ) : null}
-      </TooltipProvider>
-    </QueryClientProvider>
-  </StrictMode>,
+// What the queries hold may be old after a break in the connection.
+const readQueriesAgain = () => void queryClient.invalidateQueries()
+onEngineReturned(() => onceSaved(readQueriesAgain))
+
+// Settings cover the window: a page loaded on them waits for their code, or it
+// would show the workspace first. Not a top-level await: their code imports
+// from the main script, so each would wait for the other.
+const opening =
+  routeFromHash(window.location.hash) === 'configuration'
+    ? settingsCode.preload()
+    : Promise.resolve()
+void opening.then(() =>
+  createRoot(root).render(
+    <StrictMode>
+      <QueryClientProvider client={queryClient}>
+        <ConsoleDateTime />
+        <ModelPickerLookSync />
+        <HiddenModelsSync />
+        <TooltipProvider>
+          <ToastProvider>
+            <Root injectableUiRuntime={injectableUiRuntime} />
+          </ToastProvider>
+          {DevAgentation ? (
+            <React.Suspense fallback={null}>
+              <DevAgentation />
+            </React.Suspense>
+          ) : null}
+        </TooltipProvider>
+      </QueryClientProvider>
+    </StrictMode>,
+  ),
 )

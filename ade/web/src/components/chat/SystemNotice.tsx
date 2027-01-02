@@ -23,15 +23,25 @@ import {
 } from '@iii-workers/icons'
 import { Fragment, useContext, useId, useState } from 'react'
 import { Chip, type ChipTone } from '@/components/ui/Chip'
+import { CollapsibleCardContent } from '@/components/ui/CollapsibleCard'
+import { Fact } from '@/components/ui/FactCard'
+import { NoticeFacts } from '@/components/ui/NoticeParts'
 import {
-  CollapsibleCard,
-  CollapsibleCardContent,
-  CollapsibleCardTrigger,
-} from '@/components/ui/CollapsibleCard'
-import { Fact, FactList } from '@/components/ui/FactCard'
+  ObserverActivitySurface,
+  ObserverActivityTrigger,
+} from '@/components/ui/ObserverParts'
+import { StatusPanel, type StatusVariant } from '@/components/ui/StatusPanel'
 import { Card, CardHighlight } from '@/components/ui/Surface'
-import { LockedAccountContext } from '@/lib/limit-card'
-import { rememberedProvider } from '@/lib/models-catalog'
+import {
+  CAN_GO_ON,
+  LastFailureContext,
+  type LimitStands,
+  LockedAccountContext,
+  TRIED_SINCE,
+  TRIES_AGAIN,
+} from '@/lib/limit-card'
+import { CARRIES_ON_LATER } from '@/lib/limit-wait-words'
+import { useRememberedProvider } from '@/lib/models-catalog'
 import { skillUpdateSummary } from '@/lib/skill-update'
 import {
   classifyTurnFailure,
@@ -75,9 +85,7 @@ import {
  * - `model-note` — text the harness or a hook showed the model: the
  *  quietest activity row, what it said behind the disclosure (see
  *   `ModelNoteMarker`).
- * - everything else — a one-line operational status on the StatusPanel
- *  recipe (tinted fill, small icon, headline + detail). No stripe, no
- *  outline, no caps transform.
+ * - everything else — a one-line operational status on a `StatusPanel`.
  */
 export function SystemNotice({ message }: { message: SystemMessage }) {
   if (message.kind === 'working-dir' && message.scope) {
@@ -101,54 +109,41 @@ type NoticeTone = NonNullable<SystemMessage['tone']>
 
 const INLINE_TONE: Record<
   NoticeTone,
-  { fill: string; Icon: LucideIcon; icon: string }
+  { variant: StatusVariant; Icon: LucideIcon }
 > = {
-  info: { fill: 'bg-surface', Icon: Info, icon: 'text-ink-faint' },
-  warn: { fill: 'bg-warn-muted', Icon: TriangleAlert, icon: 'text-warn' },
-  error: { fill: 'bg-alert-muted', Icon: CircleAlert, icon: 'text-alert' },
+  info: { variant: 'info', Icon: Info },
+  warn: { variant: 'warn', Icon: TriangleAlert },
+  error: { variant: 'alert', Icon: CircleAlert },
 }
 
 function InlineNotice({ message }: { message: SystemMessage }) {
   const tone: NoticeTone = message.tone ?? 'info'
-  const { fill, Icon, icon } = INLINE_TONE[tone]
+  const { variant, Icon } = INLINE_TONE[tone]
   const { headline, detail } = splitNotice(message.content)
   const rows = technicalRows(message.technicalDetails)
   const actions = message.nextActions?.filter((a) => a.trim().length > 0) ?? []
   return (
-    <article
-      data-message-role="system-notice"
-      data-message-tone={tone}
-      className={cn(
-        'flex w-fit max-w-full min-w-0 items-start gap-3 rounded-lg px-4 py-3 sm:px-3 sm:py-2.5',
-        fill,
-      )}
-    >
-      <Icon
-        aria-hidden
-        className={cn('mt-0.5 size-5 shrink-0 sm:size-4', icon)}
-      />
-      <div className="flex min-w-0 flex-1 flex-col gap-1 font-sans text-base sm:text-sm">
-        <div
-          data-message-summary
-          className="text-pretty wrap-break-word font-medium text-ink"
-        >
-          {headline}
-        </div>
-        {detail ? (
-          <div
-            data-message-detail
-            className="text-pretty wrap-break-word text-ink-faint"
-          >
-            {detail}
-          </div>
-        ) : null}
-        {actions.length > 0 ? (
-          <NextActions actions={actions} className="mt-1" />
-        ) : null}
-        {rows.length > 0 ? (
-          <TechnicalDetails rows={rows} className="mt-1" />
-        ) : null}
-      </div>
+    <article data-message-role="system-notice" data-message-tone={tone}>
+      <StatusPanel
+        variant={variant}
+        icon={<Icon size={18} />}
+        headline={
+          <span data-message-summary className="text-base sm:text-sm">
+            {headline}
+          </span>
+        }
+        detail={
+          detail ? (
+            <span data-message-detail className="text-base sm:text-sm">
+              {detail}
+            </span>
+          ) : null
+        }
+        className="w-fit max-w-full"
+      >
+        {actions.length > 0 ? <NextActions actions={actions} /> : null}
+        {rows.length > 0 ? <TechnicalDetails rows={rows} /> : null}
+      </StatusPanel>
     </article>
   )
 }
@@ -177,12 +172,19 @@ const OWNER_CHIP: Record<TurnFailureOwner, ChipTone> = {
   iii: 'danger',
 }
 
+/** A failure nobody has to act on: what its card says instead of the steps. */
+const CALM_LIMIT: Record<LimitStands, string | null> = {
+  holds: null,
+  waits: CARRIES_ON_LATER,
+  back: CAN_GO_ON,
+  past: TRIED_SINCE,
+  tries: TRIES_AGAIN,
+}
+
 function TurnFailureCard({ message }: { message: SystemMessage }) {
   const titleId = useId()
   const details = message.technicalDetails
-  const known = details?.provider
-    ? rememberedProvider(details.provider)
-    : undefined
+  const known = useRememberedProvider(details?.provider)
   const lockedAccount = useContext(LockedAccountContext)
   const presentation = classifyTurnFailure(message, {
     lockedAccount,
@@ -193,6 +195,12 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
         undefined)
       : undefined,
   })
+  const last = useContext(LastFailureContext)
+  const stands = last?.id === message.id ? last.stands : 'past'
+  const calm =
+    last && (presentation.category === 'usage-limit' || stands === 'tries')
+      ? CALM_LIMIT[stands]
+      : null
   const failure = message.failure
   const Icon = CATEGORY_ICON[presentation.category]
   // A transient failure is amber (it will pass); anything someone has to fix
@@ -227,7 +235,7 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
         }
       : null,
     // "Temporary" already says it for network and provider hiccups.
-    failure?.retryable && presentation.owner !== 'environment'
+    failure?.retryable && presentation.owner !== 'environment' && !calm
       ? {
           key: 'retryable',
           Icon: RotateCcw,
@@ -245,7 +253,7 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
       data-failure-owner={presentation.owner}
       aria-labelledby={titleId}
     >
-      <Card className="@container gap-0 py-0">
+      <Card className="@container">
         <div className="flex flex-col gap-3 p-4 sm:p-3.5">
           <header className="flex min-w-0 items-start gap-2.5">
             {/* The status colour is on the glyph alone: a tinted tile, the
@@ -255,7 +263,11 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
               aria-hidden
               className={cn(
                 'mt-0.5 size-4 shrink-0',
-                severity === 'warn' ? 'text-warn' : 'text-alert',
+                calm
+                  ? 'text-ink-faint'
+                  : severity === 'warn'
+                    ? 'text-warn'
+                    : 'text-alert',
               )}
             />
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
@@ -279,16 +291,18 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
                 </div>
               ) : null}
             </div>
-            <Chip tone={OWNER_CHIP[presentation.owner]} className="shrink-0">
-              {presentation.ownerLabel}
-            </Chip>
+            {calm ? null : (
+              <Chip tone={OWNER_CHIP[presentation.owner]} className="shrink-0">
+                {presentation.ownerLabel}
+              </Chip>
+            )}
           </header>
 
           <p
             data-failure-ownership
             className="text-pretty wrap-break-word pl-6.5 font-inter text-base text-ink-faint sm:text-sm"
           >
-            {presentation.ownership}
+            {calm ?? presentation.ownership}
           </p>
 
           {facts.length > 0 ? (
@@ -309,10 +323,12 @@ function TurnFailureCard({ message }: { message: SystemMessage }) {
             </ul>
           ) : null}
 
-          <FailureSteps
-            actions={presentation.actions}
-            note={presentation.providerNote}
-          />
+          {calm ? null : (
+            <FailureSteps
+              actions={presentation.actions}
+              note={presentation.providerNote}
+            />
+          )}
         </div>
 
         {rows.length > 0 ? <FailureDetails rows={rows} /> : null}
@@ -410,16 +426,9 @@ function WorkingDirMarker({
       data-working-dir-cause={scope.cause}
       data-expanded={open}
     >
-      <CollapsibleCard
-        open={open}
-        onOpenChange={setOpen}
-        className={cn(
-          '@container observer-activity-collapsible',
-          !open && 'observer-activity-collapsible--compact',
-        )}
-      >
-        <CollapsibleCardTrigger
-          className="group observer-activity-collapsible__trigger select-none"
+      <ObserverActivitySurface fired open={open} onOpenChange={setOpen}>
+        <ObserverActivityTrigger
+          fired
           aria-label={`${open ? 'Hide' : 'Show'} working directory details`}
         >
           <div className="flex w-full min-w-0 items-center gap-2">
@@ -457,7 +466,7 @@ function WorkingDirMarker({
             </div>
             <TimelineActivityDisclosure />
           </div>
-        </CollapsibleCardTrigger>
+        </ObserverActivityTrigger>
 
         <CollapsibleCardContent>
           <div className="flex flex-col gap-4 border-t border-edge p-4 sm:p-3">
@@ -475,18 +484,14 @@ function WorkingDirMarker({
                 </p>
               </div>
             </div>
-            <CardHighlight className="p-3">
-              <FactList className="gap-y-2">
+            <CardHighlight padded>
+              <NoticeFacts>
                 {scope.cause !== 'selected' || previous !== null ? (
                   <Fact label="Before" mono muted>
                     {previous ?? 'unscoped'}
                   </Fact>
                 ) : null}
-                <Fact
-                  label="Now"
-                  mono
-                  className="flex min-w-0 items-baseline gap-2"
-                >
+                <Fact label="Now" mono className="flex min-w-0 items-baseline">
                   <span className="min-w-0 wrap-break-word">
                     {scope.path ?? 'unscoped'}
                   </span>
@@ -494,15 +499,15 @@ function WorkingDirMarker({
                     <CopyMessageButton
                       text={scope.path}
                       label="copy path"
-                      className="shrink-0 self-center"
+                      className="ml-2 shrink-0 self-center"
                     />
                   ) : null}
                 </Fact>
-              </FactList>
+              </NoticeFacts>
             </CardHighlight>
           </div>
         </CollapsibleCardContent>
-      </CollapsibleCard>
+      </ObserverActivitySurface>
     </article>
   )
 }
@@ -552,7 +557,7 @@ function workingDirCopy(scope: WorkingDirScope): {
         verb: 'moved to',
         path: scope.path,
         title: 'Working directory moved',
-        description: `The saved folder ${previous ?? ''} is no longer available, so from the next message on this session runs in the harness default folder. Pick another folder from the composer if that is not what you want.`,
+        description: `The saved folder ${previous ?? ''} is no longer available, so from the next message on this session runs in the harness default folder. To work in another folder, pick one in the chat before you go on.`,
       }
     case 'unavailable':
       return {
@@ -560,7 +565,7 @@ function workingDirCopy(scope: WorkingDirScope): {
         path: previous,
         pathMuted: true,
         title: 'Working directory unavailable',
-        description: `The saved folder ${previous ?? ''} is no longer available and there is no default to fall back to. From the next message on this session runs unscoped; pick a folder from the composer to scope it again.`,
+        description: `The saved folder ${previous ?? ''} is no longer available and there is no default to fall back to. From the next message on this session runs unscoped; pick a folder in the chat to scope it again.`,
       }
     case 'moved':
       return {
@@ -609,16 +614,9 @@ function SkillsMarker({
       data-skills-count={update.entries.length}
       data-expanded={open}
     >
-      <CollapsibleCard
-        open={open}
-        onOpenChange={setOpen}
-        className={cn(
-          '@container observer-activity-collapsible',
-          !open && 'observer-activity-collapsible--compact',
-        )}
-      >
-        <CollapsibleCardTrigger
-          className="group observer-activity-collapsible__trigger select-none"
+      <ObserverActivitySurface fired open={open} onOpenChange={setOpen}>
+        <ObserverActivityTrigger
+          fired
           aria-label={`${open ? 'Hide' : 'Show'} the skill index`}
         >
           <div className="flex w-full min-w-0 items-center gap-2">
@@ -648,7 +646,7 @@ function SkillsMarker({
             </div>
             <TimelineActivityDisclosure />
           </div>
-        </CollapsibleCardTrigger>
+        </ObserverActivityTrigger>
 
         <CollapsibleCardContent>
           <div className="flex flex-col gap-4 border-t border-edge p-4 sm:p-3">
@@ -675,7 +673,7 @@ function SkillsMarker({
               </div>
             </div>
             {update.entries.length > 0 ? (
-              <CardHighlight className="p-3">
+              <CardHighlight padded>
                 <ul data-skills-list className="flex flex-col gap-2.5 sm:gap-2">
                   {update.entries.map((entry) => (
                     <li
@@ -704,7 +702,7 @@ function SkillsMarker({
             ) : null}
           </div>
         </CollapsibleCardContent>
-      </CollapsibleCard>
+      </ObserverActivitySurface>
     </article>
   )
 }
@@ -740,20 +738,11 @@ function skillsCopy(update: SkillCatalogUpdate): {
 
 /* ───────────────────────────── shared bits ─────────────────────────── */
 
-function NextActions({
-  actions,
-  className,
-}: {
-  actions: string[]
-  className?: string
-}) {
+function NextActions({ actions }: { actions: string[] }) {
   return (
     <div
       data-message-next-actions
-      className={cn(
-        'flex min-w-0 flex-1 flex-col gap-1.5 font-sans text-base sm:text-sm',
-        className,
-      )}
+      className="flex min-w-0 flex-1 flex-col gap-1.5 font-sans text-base sm:text-sm"
     >
       <div className="font-medium text-ink">What you can do</div>
       <ol className="flex list-decimal flex-col gap-1 pl-4 text-pretty text-ink-faint marker:text-ink-ghost">
@@ -787,16 +776,10 @@ function technicalRows(
   })
 }
 
-function TechnicalDetails({
-  rows,
-  className,
-}: {
-  rows: TechnicalRow[]
-  className?: string
-}) {
+function TechnicalDetails({ rows }: { rows: TechnicalRow[] }) {
   const copyText = () => rows.map(([k, v]) => `${k}: ${v}`).join('\n')
   return (
-    <details data-message-technical-details className={cn('group', className)}>
+    <details data-message-technical-details className="group">
       <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 font-sans text-base font-medium text-ink-faint select-none hover:text-ink focus-visible:ring-3 focus-visible:outline-none focus-visible:outline-offset-2 focus-visible:ring-ring/50 sm:text-sm [&::-webkit-details-marker]:hidden">
         <ChevronRight
           aria-hidden
@@ -805,7 +788,7 @@ function TechnicalDetails({
         <span>Technical details</span>
       </summary>
       <div className="mt-2 flex flex-col gap-2">
-        <FactList className="gap-y-1.5">
+        <NoticeFacts tight>
           {rows.map(([label, value]) => (
             <Fact
               key={label}
@@ -817,7 +800,7 @@ function TechnicalDetails({
               {value}
             </Fact>
           ))}
-        </FactList>
+        </NoticeFacts>
         <div className="flex items-center gap-1.5 font-sans text-sm text-ink-faint sm:text-body">
           <CopyMessageButton text={copyText} label="copy technical details" />
           <span>Copy for a bug report</span>

@@ -2,6 +2,11 @@ import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { ExtOverlays } from '@/components/ExtOverlays'
 import { EngineHost } from '@/components/engine/EngineHost'
 import { Sheet } from '@/components/ui/Sheet'
+import { BroadcastBadge } from '@/components/workspace/BroadcastBadge'
+import {
+  SettingsScreen,
+  TracesScreen,
+} from '@/components/workspace/late-screens'
 import {
   hashForSettingsLanding,
   hashForStandalone,
@@ -15,7 +20,9 @@ import {
 } from '@/hooks/use-hash-route'
 import { useKeybindings } from '@/hooks/use-keybindings'
 import { useMediaQuery } from '@/hooks/use-media-query'
+import { useRunningVersions, useStageIcon } from '@/hooks/use-running-versions'
 import { useThemePreference } from '@/hooks/use-theme'
+import { isBroadcasting, setBroadcasting } from '@/lib/broadcast/store'
 import {
   ConversationsProvider,
   type InjectableUiRuntime,
@@ -25,8 +32,7 @@ import { requestPanelOpen } from '@/lib/panel-context'
 import { useExtPages } from '@/lib/ui-slots'
 import { useUnsavedGuard } from '@/pages/Configuration/tabs/WorkersTab/useUnsavedGuard'
 import { ExtPage } from '@/pages/Ext'
-import { TracesV2 } from '@/pages/TracesV2'
-import { ConfigurationOverlay, usePaneCommandsApi } from './App'
+import { usePaneCommandsApi } from './App'
 
 /** The one pane root: a page's keyed commands dispatch to the focused pane. */
 const PANE_ID = 'standalone'
@@ -49,6 +55,7 @@ export function Standalone({
   injectableUiRuntime?: Promise<InjectableUiRuntime>
 }) {
   const [theme, setTheme] = useThemePreference()
+  useStageIcon(useRunningVersions())
   const hash = useHash()
   const live = useMemo(() => standaloneRouteFromHash(hash), [hash])
   // Settings swap the hash for `#/configuration…`: the surface underneath
@@ -65,6 +72,7 @@ export function Standalone({
   }, [route])
   const narrowSettings = useMediaQuery('(max-width: 639px)')
   useKeybindings({
+    'app.broadcast': () => setBroadcasting(!isBroadcasting()),
     'app.settings': () => {
       if (settingsOpen) tryNavigate(closeSettings)
       else window.location.hash = hashForSettingsLanding(narrowSettings)
@@ -88,9 +96,10 @@ export function Standalone({
           ) : null}
         </div>
         <ExtOverlays />
+        {settingsOpen ? null : <BroadcastBadge floating />}
         <EngineHost />
         {settingsOpen ? (
-          <ConfigurationOverlay
+          <SettingsScreen
             theme={theme}
             onThemeChange={setTheme}
             onDirtyChange={setDirty}
@@ -105,7 +114,7 @@ export function Standalone({
 
 function StandaloneTraces() {
   const commands = usePaneCommandsApi('traces', 'Traces', PANE_ID)
-  return <TracesV2 commands={commands} />
+  return <TracesScreen commands={commands} />
 }
 
 function WorkerPage({ route }: { route: WorkerRoute }) {

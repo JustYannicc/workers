@@ -96,6 +96,61 @@ fn reads_the_pr_a_github_pr_create_call_returned() {
     assert!(links.is_empty(), "function results give PRs, never links");
 }
 
+/// One rule with the links of a chat (`linked_items::created`).
+#[test]
+fn a_pr_a_shell_command_opened_is_created_and_one_it_viewed_is_not() {
+    let ran = |id: &str, call: &str, function: &str, arguments: Value| {
+        json!({ "entry_id": id, "message": { "role": "assistant", "timestamp": 1,
+            "content": [{ "type": "function_call", "id": call, "function_id": function,
+                          "arguments": arguments }] }})
+    };
+    let url = |n: u64| format!("https://github.com/o/r/pull/{n}");
+    let items = [
+        ran(
+            "a1",
+            "c1",
+            "shell::exec",
+            json!({ "command": "gh pr create --fill" }),
+        ),
+        result(
+            "e1",
+            "c1",
+            "shell::exec",
+            json!([]),
+            json!({ "stdout": format!("{}\n", url(1)) }),
+        ),
+        ran(
+            "a2",
+            "c2",
+            "shell::exec",
+            json!({ "command": "gh pr view 2 --json url" }),
+        ),
+        result(
+            "e2",
+            "c2",
+            "shell::exec",
+            json!([]),
+            json!({ "stdout": url(2) }),
+        ),
+        ran(
+            "a3",
+            "c3",
+            "agent::execute",
+            json!({ "input": { "command": "gh pr create --fill" } }),
+        ),
+        result(
+            "e3",
+            "c3",
+            "agent::execute",
+            json!([{ "type": "text", "text": url(3) }]),
+            Value::Null,
+        ),
+    ];
+    let (prs, ..) = lists(&items, json!({}));
+    let sources: Vec<_> = prs.iter().map(|p| (p.number, p.source.as_str())).collect();
+    assert_eq!(sources, [(3, "created"), (2, "mentioned"), (1, "created")]);
+}
+
 /// chat-aside review fixes: a malformed escape keeps its link, and PR URLs
 /// are case-insensitive.
 #[test]
@@ -320,22 +375,102 @@ fn caps_mark_the_lists_truncated() {
 /// `statusCheckRollup`.
 #[test]
 fn summarizes_checks_by_their_worst_state() {
-    assert_eq!(summarize_checks(&[]), None);
+    let word = |rollup: &[serde_json::Value]| count_checks(rollup).map(checks_word);
+    assert_eq!(word(&[]), None);
     let pass = json!({ "__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS" });
     let skip = json!({ "__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SKIPPED" });
     let running = json!({ "__typename": "CheckRun", "status": "IN_PROGRESS", "conclusion": "" });
     let failed =
         json!({ "__typename": "CheckRun", "status": "COMPLETED", "conclusion": "FAILURE" });
+    let status_pass = json!({ "__typename": "StatusContext", "state": "SUCCESS" });
     let status_pending = json!({ "__typename": "StatusContext", "state": "PENDING" });
     let status_error = json!({ "__typename": "StatusContext", "state": "ERROR" });
-    assert_eq!(summarize_checks(&[pass.clone(), skip]), Some("passing"));
-    assert_eq!(summarize_checks(&[pass.clone(), running]), Some("pending"));
+    assert_eq!(word(&[pass.clone(), skip.clone()]), Some("passing"));
+    assert_eq!(word(std::slice::from_ref(&skip)), Some("passing"));
+    assert_eq!(word(&[pass.clone(), running.clone()]), Some("pending"));
     assert_eq!(
-        summarize_checks(&[pass.clone(), status_pending]),
+        word(&[pass.clone(), status_pending.clone()]),
         Some("pending")
     );
-    assert_eq!(summarize_checks(&[pass.clone(), failed]), Some("failing"));
-    assert_eq!(summarize_checks(&[pass, status_error]), Some("failing"));
+    assert_eq!(word(&[pass.clone(), failed.clone()]), Some("failing"));
+    assert_eq!(
+        word(&[running.clone(), status_error.clone()]),
+        Some("failing")
+    );
+    // A skipped check never ran: it is in no count, the total included.
+    assert_eq!(
+        count_checks(&[
+            pass,
+            status_pass,
+            skip,
+            running,
+            status_pending,
+            failed,
+            status_error,
+        ]),
+        Some(CheckCounts {
+            total: 6,
+            passed: 2,
+            failed: 2,
+            running: 2
+        })
+    );
+
+    // A later run of the same check stands in for one that passed or was
+    // cancelled, never for one that failed.
+    let run = |conclusion: &str, started: &str| {
+        json!({
+            "__typename": "CheckRun", "name": "test", "workflowName": "CI",
+            "status": if conclusion.is_empty() { "QUEUED" } else { "COMPLETED" },
+            "conclusion": conclusion, "startedAt": started,
+        })
+    };
+    let (early, late) = ("2026-01-01T10:00:00Z", "2026-01-01T11:00:00Z");
+    let never = "0001-01-01T00:00:00Z";
+    let one = |passed: u32, failed: u32, running: u32| {
+        Some(CheckCounts {
+            total: passed + failed + running,
+            passed,
+            failed,
+            running,
+        })
+    };
+    for (rollup, expected) in [
+        (
+            [run("CANCELLED", early), run("SUCCESS", late)],
+            one(1, 0, 0),
+        ),
+        ([run("SUCCESS", late), run("SUCCESS", early)], one(1, 0, 0)),
+        ([run("SUCCESS", early), run("", never)], one(0, 0, 1)),
+        // A skipped run says nothing, so it replaces nothing.
+        ([run("SUCCESS", early), run("SKIPPED", late)], one(1, 0, 0)),
+        (
+            [run("CANCELLED", early), run("SKIPPED", late)],
+            one(0, 1, 0),
+        ),
+        // Cancelled while it waited, and the next one waits too.
+        ([run("CANCELLED", never), run("", never)], one(0, 0, 1)),
+        ([run("", never), run("CANCELLED", never)], one(0, 0, 1)),
+        (
+            [run("CANCELLED", never), run("CANCELLED", never)],
+            one(0, 2, 0),
+        ),
+        (
+            [run("CANCELLED", never), run("SUCCESS", early)],
+            one(1, 0, 0),
+        ),
+        ([run("FAILURE", early), run("SUCCESS", late)], one(1, 1, 0)),
+        (
+            [run("SUCCESS", early), run("CANCELLED", late)],
+            one(0, 1, 0),
+        ),
+        ([run("SUCCESS", early), run("SUCCESS", early)], one(2, 0, 0)),
+    ] {
+        assert_eq!(count_checks(&rollup), expected, "{rollup:?}");
+    }
+    let mut other = run("SUCCESS", late);
+    other["workflowName"] = json!("Release");
+    assert_eq!(count_checks(&[run("SUCCESS", early), other]), one(2, 0, 0));
 
     let view = r#"{"number":482,"title":"Login form","state":"OPEN","isDraft":true,"statusCheckRollup":[]}"#;
     assert_eq!(
@@ -343,7 +478,8 @@ fn summarizes_checks_by_their_worst_state() {
         Some(PrReading {
             title: Some("Login form".into()),
             state: Some("draft".into()),
-            checks: None
+            checks: None,
+            check_counts: None
         })
     );
     assert_eq!(
@@ -353,6 +489,12 @@ fn summarizes_checks_by_their_worst_state() {
             .as_deref(),
         Some("merged")
     );
+    let running = parse_pr_view(
+        r#"{"state":"OPEN","statusCheckRollup":[{"status":"QUEUED"},{"status":"COMPLETED","conclusion":"SUCCESS"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(running.checks.as_deref(), Some("pending"));
+    assert_eq!(running.check_counts, one(1, 0, 1));
     assert_eq!(parse_pr_view("not json"), None);
 }
 
@@ -408,6 +550,73 @@ fn subagents_read_their_status_and_label() {
     assert_eq!(subagent_status(Some("error")), "failed");
     assert_eq!(subagent_status(Some("idle")), "done");
     assert_eq!(subagent_status(Some("done")), "done");
+}
+
+#[test]
+fn a_question_is_present_only_until_the_helper_resumes() {
+    let mut child: SessionSummary = serde_json::from_value(json!({
+        "session_id": "child", "status": "done", "status_reason": "awaiting answer"
+    }))
+    .unwrap();
+    assert!(subagent_item(&child, 0).awaiting_answer);
+    child.status = Some("working".into());
+    child.status_reason = Some(crate::session_status::PARKED_PHASE.into());
+    let item = subagent_item(&child, 0);
+    assert_eq!(item.phase.as_deref(), Some("waiting"));
+    assert!(json!(item).get("awaiting_answer").is_none());
+    child.status = Some("done".into());
+    child.status_reason = Some("stopped".into());
+    assert_eq!(subagent_item(&child, 0).phase.as_deref(), Some("stopped"));
+    child.status_reason = None;
+    let done = subagent_item(&child, 0);
+    assert!(!done.awaiting_answer);
+    assert_eq!(done.phase, None);
+}
+
+fn helper(id: &str, parent: &str, updated: i64, asks: bool) -> Descendant {
+    let mut child = descendant(id, 1, updated, "done");
+    child.summary.metadata = json!({ "parent_session_id": parent }).as_object().cloned();
+    child.summary.status_reason =
+        asks.then(|| crate::session_status::AWAITING_ANSWER_REASON.into());
+    child
+}
+
+#[test]
+fn nested_questions_keep_their_parents_even_when_they_are_old() {
+    let mut tree = vec![
+        helper("direct", "main", 0, false),
+        helper("middle", "direct", 1, false),
+    ];
+    for i in 1..=turns::AGENTS {
+        tree.push(helper(
+            &format!("recent{i}"),
+            "direct",
+            10 + i as i64,
+            false,
+        ));
+    }
+    tree.push(helper("question", "middle", 2, true));
+    let rows = nested_subagents("main", &tree);
+    assert_eq!(rows.len(), turns::AGENTS);
+    assert_eq!(rows[0].session_id, "recent200");
+    assert!(!rows.iter().any(|row| row.session_id == "direct"));
+    let question = &rows[rows.len() - 2];
+    assert_eq!(question.parent_session_id.as_deref(), Some("middle"));
+    assert!(question.awaiting_answer);
+    let middle = rows.last().unwrap();
+    assert_eq!(middle.session_id, "middle");
+    assert_eq!(middle.parent_session_id.as_deref(), Some("direct"));
+    assert_eq!(middle.descendants, 1);
+}
+
+#[test]
+fn questions_alone_can_exceed_the_limit() {
+    let tree: Vec<_> = (0..=turns::AGENTS)
+        .map(|i| helper(&format!("child{i}"), "direct", i as i64, true))
+        .collect();
+    let rows = nested_subagents("main", &tree);
+    assert_eq!(rows.len(), tree.len());
+    assert!(rows.iter().all(|row| row.awaiting_answer));
 }
 
 /// The index scans only what was added since, plus the last entry again (it
@@ -972,6 +1181,33 @@ async fn session_manager(
     });
     let iii = iii_sdk::register_worker(&url, iii_sdk::InitOptions::default());
     (SessionClient::new(Arc::new(iii), 5_000), asked)
+}
+
+#[tokio::test]
+async fn a_cached_result_follows_the_functions_declaration() {
+    let id = "github::pr::revert";
+    let opened = result(
+        "e1",
+        "call",
+        id,
+        json!([]),
+        json!({ "output": "https://github.com/acme/shop/pull/7" }),
+    );
+    let entries = vec![opened, say("e2", "assistant", "Done.")];
+    let (session, _) = session_manager(Arc::new(Mutex::new(entries))).await;
+    let summary: SessionSummary = serde_json::from_value(json!({ "session_id": "s" })).unwrap();
+    let cache = ContextIndex::default();
+    let declared = Arc::new(BTreeSet::from([id.to_string()]));
+    let none = Arc::default();
+    for (creators, expected) in [
+        (&none, "mentioned"),
+        (&declared, "created"),
+        (&none, "mentioned"),
+    ] {
+        let index = refresh(&session, &summary, &cache, creators).await.unwrap();
+        let (prs, ..) = aggregate(&index, None);
+        assert_eq!(prs[0].source, expected);
+    }
 }
 
 /// acp-client completes a call where it is while it runs, and entries after

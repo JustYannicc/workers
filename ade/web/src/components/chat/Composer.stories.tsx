@@ -65,6 +65,7 @@ import { Composer } from './Composer'
 import { $createFileMentionNode } from './lexical/FileMentionNode'
 import { $createFunctionMentionNode } from './lexical/FunctionMentionNode'
 import { $createSlashCommandNode } from './lexical/SlashCommandNode'
+import { LimitLine } from './waiting/limit-line'
 
 /** Stand-in for the shell worker's quick-open search: a fixed tree,
     subsequence-filtered, so the `@` and `#` menus have files to show. */
@@ -193,6 +194,8 @@ function ComposerHarness({
   initialContent,
   initialAttachments,
   isStreaming,
+  onResume,
+  resuming,
   openFileMention,
 }: {
   initialModel?: ModelId
@@ -202,6 +205,8 @@ function ComposerHarness({
   initialContent?: () => void
   initialAttachments?: Attachment[]
   isStreaming?: boolean
+  onResume?: () => void
+  resuming?: boolean
   /** Make file pills clickable (logged to the Actions panel). */
   openFileMention?: boolean
 }) {
@@ -232,6 +237,8 @@ function ComposerHarness({
       initialContent={initialContent}
       initialAttachments={initialAttachments}
       isStreaming={isStreaming}
+      onResume={onResume}
+      resuming={resuming}
     />
   )
 }
@@ -250,6 +257,28 @@ type Story = StoryObj
 export const Default: Story = {
   name: 'default (empty)',
   render: () => <ComposerHarness />,
+}
+
+export const UsageLimit: Story = {
+  render: () => (
+    <div className="@container mx-auto max-w-190">
+      <LimitLine
+        limit={{
+          line: 'Usage limit reached. Carries on at 21:30',
+          actions: [
+            { action: 'dont-wait', label: "Don't wait" },
+            { action: 'try-now', label: 'Try now' },
+          ],
+          waits: true,
+          untilMs: Date.now() + 3600000,
+          busy: false,
+          error: null,
+          press: fn(),
+        }}
+      />
+      <ComposerHarness />
+    </div>
+  ),
 }
 
 /** Auto mode carries a gear to the allowlist that decides what it runs. */
@@ -365,6 +394,19 @@ function WithFixtureMentions({ children }: { children: React.ReactNode }) {
 
 // Worker mentions against a static runtime (kanban, session, trace): type
 // `@kan` and press Tab, or `@login` to see one group per provider.
+/** The chat stopped before it was done: with nothing written, the send button
+    goes on where it stopped. */
+export const Resume: Story = {
+  name: 'resume (stopped, nothing written)',
+  render: () => <ComposerHarness onResume={fn()} />,
+}
+
+/** Resume was pressed and is not answered yet. */
+export const Resuming: Story = {
+  name: 'resume (asked for)',
+  render: () => <ComposerHarness onResume={fn()} resuming />,
+}
+
 export const WorkerMentions: Story = {
   name: 'worker mentions (@kanban, @session, @trace)',
   render: () => (

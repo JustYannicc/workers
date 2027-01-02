@@ -1,6 +1,7 @@
 import { ArrowLeft, Check, ChevronRight } from '@iii-workers/icons'
 import type { ReactNode } from 'react'
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
+import { part } from '@/lib/parts'
 import { cn } from '@/lib/utils'
 import { BottomSheetDescription, BottomSheetTitle } from './BottomSheet'
 
@@ -13,17 +14,17 @@ export function useSheetNavigation<Page extends string>(rootPage: Page) {
   const [stack, setStack] = useState<readonly Page[]>([rootPage])
   const page = stack.at(-1) ?? rootPage
 
-  const push = useCallback((next: Page) => {
+  const push = (next: Page) => {
     setStack((current) =>
       current.at(-1) === next ? current : [...current, next],
     )
-  }, [])
+  }
 
-  const back = useCallback(() => {
+  const back = () => {
     setStack((current) => (current.length > 1 ? current.slice(0, -1) : current))
-  }, [])
+  }
 
-  const reset = useCallback(() => setStack([rootPage]), [rootPage])
+  const reset = () => setStack([rootPage])
 
   return {
     page,
@@ -142,8 +143,9 @@ interface SheetMenuGroupProps {
 export function SheetMenuGroup({ children, className }: SheetMenuGroupProps) {
   return (
     <div
+      {...part('sheet.list')}
       className={cn(
-        'divide-y divide-edge overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-edge',
+        'divide-y divide-row-line overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-edge',
         className,
       )}
     >
@@ -174,6 +176,7 @@ export function SheetMenuRow({
   return (
     <button
       type="button"
+      {...part('sheet.item')}
       onClick={onClick}
       disabled={disabled}
       className={cn(
@@ -204,7 +207,8 @@ export interface SheetOption<Value extends string> {
 }
 
 interface SheetOptionListProps<Value extends string> {
-  value: Value
+  /** `null`: none is chosen. */
+  value: Value | null
   options: readonly SheetOption<Value>[]
   onChange: (value: Value) => void
   /** A tap on the option already selected, which `onChange` never hears. */
@@ -225,8 +229,9 @@ export function SheetOptionList<Value extends string>({
   const name = useId()
   return (
     <div
+      {...part('sheet.list')}
       className={cn(
-        'divide-y divide-edge overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-edge',
+        'divide-y divide-row-line overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-edge',
         className,
       )}
     >
@@ -235,8 +240,10 @@ export function SheetOptionList<Value extends string>({
         return (
           <label
             key={option.value}
+            {...part('sheet.radio-item')}
+            data-selected={selected || undefined}
             className={cn(
-              'relative flex min-h-14 w-full min-w-0 cursor-pointer items-center gap-3 px-3 py-2 text-left font-sans text-base text-ink hover:bg-surface-hover has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-inset has-[:focus-visible]:ring-ring/50',
+              'relative flex min-h-14 w-full min-w-0 cursor-pointer items-center gap-3 px-3 py-2 text-left font-sans text-base ink-row-ink hover:bg-surface-hover has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-inset has-[:focus-visible]:ring-ring/50 data-selected:[--row-ink:var(--selected-ink)] data-selected:[--row-weight:var(--selected-weight)]',
               (disabled || option.disabled) &&
                 'pointer-events-none cursor-default opacity-40',
             )}
@@ -257,7 +264,9 @@ export function SheetOptionList<Value extends string>({
               <span className="shrink-0 text-ink-faint">{option.icon}</span>
             ) : null}
             <span className="flex min-w-0 flex-1 flex-col">
-              <span className="font-medium">{option.label}</span>
+              <span className="[font-weight:var(--row-weight,var(--font-weight-medium))]">
+                {option.label}
+              </span>
               {option.description ? (
                 <span className="text-base leading-relaxed text-ink-faint">
                   {option.description}
@@ -265,7 +274,11 @@ export function SheetOptionList<Value extends string>({
               ) : null}
             </span>
             {selected ? (
-              <Check className="size-5 shrink-0 text-ink" aria-hidden />
+              <Check
+                {...part('sheet.tick')}
+                className="size-5 shrink-0 text-ink [visibility:var(--selected-tick,inherit)]"
+                aria-hidden
+              />
             ) : null}
           </label>
         )

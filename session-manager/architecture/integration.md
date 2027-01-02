@@ -113,6 +113,9 @@ type SessionMeta = {
   metadata?: Record<string, unknown>;     // app-defined; THE tenancy hook
   forked_from?: string;                   // set on sessions created by fork
   draft?: string;                         // unsent composer input (set-draft only)
+  draft_revision?: number;                // counts the draft's changes, its attachments' too;
+                                          // absent = kept by an older session-manager
+  draft_unchecked_revision?: number;      // the last one saved without expected_revision
   created_at: number; updated_at: number;
   message_count: number;                  // kind:"message" entries only
 };
@@ -183,7 +186,7 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 // session::archive / session::unarchive — set or remove a ROOT conversation's
 // metadata.archived_at (epoch ms; archive's `at`, at most now, dates an import; default now)
 // under the session's write lock, keeping updated_at. The only writers of archived_at:
-// patch-meta (set/unset), create, ensure (creating) and set-harness (unset) refuse the key
+// patch-meta (set/unset), create, ensure (creating) and set-harness (set/unset) refuse the key
 // with session/invalid_request.
 // A sub-agent or side chat (spawned_by, parent_session_id or side_chat_of) is
 // session/invalid_request; unknown is session/not_found. Archive keeps the first date.
@@ -191,22 +194,41 @@ name=session-manager` / `get function info`); the shapes below are the contract.
 // session's write lock (equal times in one millisecond: a client re-reads to order them).
 { session_id, at? } -> { meta, changed: boolean }     // unarchive: { session_id }
 
+// session::changes — what a client missed: sessions changed since `cursor`, as they are now, and
+// deleted ids. reset: it can't tell (no or an old cursor, a restart, more than `limit`): keep the
+// cursor, then session::list. No cursor at all: a bridge whose main is older.
+{ since?: string, limit?: number } -> { cursor?: string, reset: boolean, sessions: SessionMeta[], deleted: string[] }
+
 // session::sizes — each conversation's tree size (at most 500 ids; unknown ids left out).
 // SessionSize = { bytes, transcript_bytes, attachment_bytes, sessions }: the logs as
 // stored plus the attachment files, what harness::delete-session-tree frees. Never a replay.
 { session_ids: string[] } -> { sizes: { [session_id]: SessionSize } }
 
 // session::set-harness — internal (harness::switch). Validates harness like create, removes the
-// `unset` metadata keys, bumps updated_at, calls session::on-meta-updated; a no-op writes nothing.
+// `unset` metadata keys, writes the `set` ones, bumps updated_at, calls session::on-meta-updated; a no-op writes nothing.
 // Records the harness it replaces in earlier_harnesses when messages were added since the last
 // recorded move.
-{ session_id, harness, unset? } -> { meta }
+{ session_id, harness, unset?, set? } -> { meta }
 
 // session::set-draft — text and attachment ids; park (or clear) the session's unsent composer input,
 // read back as SessionMeta.draft on get/list. Written at keystroke cadence,
 // so deliberately event-SILENT and updated_at-NEUTRAL (a save never re-orders
-// session::list). Empty / whitespace-only text clears.
-{ session_id, draft? } -> { draft: string | null }
+// session::list). Empty / whitespace-only text clears. Each change counts
+// SessionMeta.draft_revision up. With expected_revision set, a mismatch writes
+// nothing and returns { updated: false } with the draft as it is: the caller
+// joins its own with that and saves again, from the returned revision, draft
+// and attachments together. A draft that is there already is no mismatch.
+// Without expected_revision the save goes over whatever is there, and
+// draft_unchecked_revision names it: whoever saved before may have been saved
+// over by a client that never saw it.
+// The check holds while one session-manager writes the session: not across two
+// of them, nor for a save under way while its storage configuration changes. A
+// bridge whose main is older can't check: session::get and session::list give
+// no revision there (create, ensure and fork may still say 0), and a checked
+// change is refused. A session deleted and created again under
+// the same id counts from 0 again, so drop what waits on session::on-deleted.
+{ session_id, draft?, attachment_ids?, expected_revision? }
+  -> { updated: boolean, revision?, unchecked_revision?, draft: string | null, attachments: AttachmentMeta[] }
 
 // session::set-status — calls session::on-status-changed; same status AND reason
 // is a no-op, while a reason-only change re-emits. reason is retained with
@@ -301,7 +323,7 @@ result, or half of what the UI collapses as one group.
 ```typescript
 // One item of either reader: session::messages' item shape plus `elided`.
 type TailItem = { entry_id, message?: AgentMessage, custom?: { custom_type, data },
-                  origin?, sender?, elided?: true };
+                  origin?, sender?, elided?: true, brief?: { bytes, content, details }, revision?: number };
 
 // session::messages-tail — the newest page, then backwards. `limit` counts
 // BLOCKS (default 50, clamped). before_entry_id = the oldest entry the caller
@@ -315,16 +337,28 @@ type TailItem = { entry_id, message?: AgentMessage, custom?: { custom_type, data
 // id + function_id with arguments: {} (the harness's agent_call wrapper keeps
 // its string function + description label, payload dropped), function_result keeps
 // function_call_id + is_error with content: [] and details: null.
-{ session_id, limit?, before_entry_id?, until_entry_id?, include_custom?, include_image_data? }
+//
+// brief_results names functions whose long results the caller can do without.
+// Such a result, when it is over 2 kB, did not fail and is at most half as
+// long that way, is `elided` too where it would have come whole, with a
+// `brief`: its content and details with texts cut to their first and last
+// line, lists at their length with the first 20 items and failed ones, images
+// without data. It is what a one-line row reads an exit code or a count from;
+// `bytes` is the size of the whole result. With brief_results, also an empty
+// one, every function result says its `revision`: a reader that holds an
+// output sees whether it is still the current one.
+{ session_id, limit?, before_entry_id?, until_entry_id?, include_custom?, include_image_data?,
+  brief_results?: string[] }
   -> { messages: TailItem[] /* oldest first */, has_more, oldest_entry_id? }
 
-// session::messages-range — whole entries (never elided) for a span of the
-// active path or a list of ids, in path order, paged by `limit` entries.
+// session::messages-range — whole entries (elided only where brief_results
+// asks for it) for a span of the active path or a list of ids, in path order,
+// paged by `limit` entries.
 // Exactly one selector. An id nobody wrote => session/entry_not_found; one
 // on another branch => session/invalid_cursor; a reversed span or no/both
 // selectors => session/invalid_request.
-{ session_id, from_entry_id, to_entry_id, limit?, cursor?, include_image_data? }
-| { session_id, entry_ids: string[], limit?, cursor?, include_image_data? }
+{ session_id, from_entry_id, to_entry_id, limit?, cursor?, include_image_data?, brief_results? }
+| { session_id, entry_ids: string[], limit?, cursor?, include_image_data?, brief_results? }
   -> { messages: TailItem[], next_cursor? }
 ```
 
@@ -334,7 +368,9 @@ scroll, `messages-tail { limit: 25, before_entry_id: oldest_entry_id }` while
 group's first..last entry ids and replace the placeholders in place (same
 entry ids, same call ids); for a call a renderer must draw even while
 collapsed, `messages-range { entry_ids }`. Live `session::on-message-added`
-events keep appending at the tail.
+events keep appending at the tail. A reader that asks with
+`brief_results` takes the same functions' live results from
+`session::on-result-brief` (README § Long results in brief).
 
 ### Branching
 
@@ -438,9 +474,11 @@ type AttachmentMeta = { attachment_id, session_id, name, mime, size, sha256, cre
 
 // session::delete-attachment — remove one attachment no transcript entry
 // references (a chip removed from the composer); a referenced one is
-// session/attachment_in_use. Also dropped from the parked draft. No event;
-// deleted: false when already absent.
-{ session_id, attachment_id } -> { deleted: boolean }
+// session/attachment_in_use. Also dropped from the parked draft; with
+// unless_in_draft, one the draft names stays, in the draft and in the store.
+// No event; deleted: false when already absent or when it stayed. A message
+// that waits in a harness's queue is no entry yet: whoever deletes looks there.
+{ session_id, attachment_id, unless_in_draft? } -> { deleted: boolean }
 
 // session::read-attachment — the agent's read, by attachment id alone
 // (session_id optional). kind from the mime and the extension: pdf, then an
@@ -486,7 +524,8 @@ The composer's unsent chips ride on the draft: `session::set-draft` takes
 unknown id = `session/invalid_request`) and the resolved metadata reads back
 as `SessionMeta.draft_attachments`, so a reload rebuilds the chips and
 fetches the bytes with `session::get-attachment`. Forks never inherit the
-draft or its attachments.
+draft or its attachments. A call made for an agent is told of neither: see "A
+draft stays a draft" in the README.
 
 Images are the one kind of attachment that also travels inline: the model
 needs an `image` block, so the writer sends one AND stores the original with
@@ -620,7 +659,9 @@ sequenceDiagram
 ```
 
 The consumer renders the growing assistant message from
-`session::on-message-updated` snapshots (highest revision wins) and drives
+`session::on-message-updated` snapshots (highest revision wins), or from the
+new text alone (`session::on-message-streamed`, README § A reply while it
+streams), and drives
 its spinner purely from `session::on-status-changed`.
 
 ### Surviving redelivery (durable writers)

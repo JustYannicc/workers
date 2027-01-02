@@ -155,7 +155,8 @@ on navigation; re-snapshot before acting after any page change.
   and styles in `<style>`.
   `measure` runs your script beside the page and returns what it found, and
   `errors` lists what the page's scripts threw and the addresses it was
-  refused. Read it before you trust the picture.
+  refused. Read it before you trust the picture. `app` draws an MCP App's view
+  with the call it shows.
 - `browser::evaluate` — run a JavaScript expression in the page and get the
   completion value.
 - `browser::execute` — run a multi-step async script in the page: top-level
@@ -177,7 +178,8 @@ on navigation; re-snapshot before acting after any page change.
 - `browser::console::read` — captured console entries; filter with
   pattern/level and page with since_seq.
 - `browser::network::read` — captured requests; failed_only=true is the fast
-  path for what broke.
+  path for what broke. Passwords and tokens in an address read REDACTED;
+  whole=true gives the address as it was asked for.
 - `browser::history` — back, forward, or reload; the tab's history survives
   it sleeping and the worker restarting.
 - `browser::clear-data` — clear the cookies, storage and cache of the site the

@@ -152,8 +152,11 @@ describe('CloudPanel', () => {
     }
     render(<CloudPanel onDone={onDone} />)
     await settle()
-    expect(host.textContent).toContain('Signed in as Ada')
-    expect(host.textContent).toContain('Stopped · ada-dev.iii.cloud')
+    expect(host.textContent).toContain('Signed in as')
+    expect(host.querySelector('[aria-label="Show account name"]')).toBeTruthy()
+    expect(host.textContent).not.toContain('as Ada')
+    expect(host.textContent).toContain('Stopped · ')
+    expect(host.textContent).not.toContain('ada-dev.iii.cloud')
     click(button('Start and open'))
     const [saved] = loadSavedEngines()
     expect(saved).toMatchObject({
@@ -330,5 +333,23 @@ describe('CloudPanel', () => {
       [...host.querySelectorAll('[role="tab"]')].map((t) => t.textContent),
     ).toEqual(['Small2 GiB', 'Medium4 GiB', 'Large6 GiB'])
     expect(host.querySelector('[role="alert"]')).toBeNull()
+  })
+
+  it('says so when iii Cloud gives no web page to sign in at', async () => {
+    routes = {
+      'GET /cloud/session': () => ({
+        signed_in: false,
+        pending: {
+          user_code: 'QWRT-7KX2',
+          verification_uri: 'cloud.iii.dev/device',
+          expires_in: 600,
+        },
+      }),
+    }
+    render(<CloudPanel onDone={() => undefined} />)
+    await settle()
+    expect(host.textContent).toContain('which isn’t a web address')
+    expect(() => button('Open iii Cloud')).toThrow()
+    expect(button('Cancel')).toBeTruthy()
   })
 })

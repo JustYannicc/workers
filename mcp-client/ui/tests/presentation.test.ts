@@ -49,7 +49,7 @@ import {
   statusBarText,
   uniqueBy,
 } from '../src/presentation'
-import type { EngineFunction, Item, LoginStart, Server, Skipped } from '../src/types'
+import type { EngineFunction, Item, LoginStart, OpenForm, Server, Skipped } from '../src/types'
 import type { ServersData, Snapshot } from '../src/use-servers'
 import { fa, L, rule } from './fixtures/gate'
 import { docs, list, NOW, server, server as srv, stdio } from './fixtures/servers'
@@ -112,7 +112,10 @@ describe('presentServer', () => {
       { id: 'fix', label: 'Fix' },
     ],
     [
-      server({ state: 'config_error', error: err('invalid_config', '/mcpServers/linear: set `url` or `command`, not both') }),
+      server({
+        state: 'config_error',
+        error: err('invalid_config', '/mcpServers/linear: set `url` or `command`, not both'),
+      }),
       'alert',
       false,
       'Config error · set `url` or `command`, not both',
@@ -260,10 +263,14 @@ describe('pageState', () => {
     list: list([server()]),
     config: { linear: {} },
     functions: {},
+    forms: [],
+    formsDown: false,
     workerDown: false,
     configDown: false,
     configError: null,
     stale: false,
+    overview: null,
+    fresh: true,
     loading: false,
     error: null,
     refresh: () => {},
@@ -284,10 +291,13 @@ describe('pageState', () => {
 
 describe('holdSnapshot', () => {
   const fn = { function_id: 'mcp::linear::whoami' } as EngineFunction
+  const waits = { id: 'f1', server: 'linear' } as OpenForm
   const good: Snapshot = {
     list: list([server()]),
     config: { linear: {} },
     functions: { linear: [fn] },
+    forms: [waits],
+    formsDown: false,
     workerDown: false,
     configDown: false,
     functionsDown: false,
@@ -298,6 +308,8 @@ describe('holdSnapshot', () => {
     list: null,
     config: null,
     functions: {},
+    forms: [],
+    formsDown: true,
     workerDown: true,
     configDown: true,
     functionsDown: true,
@@ -311,8 +323,16 @@ describe('holdSnapshot', () => {
     expect(held).toMatchObject({ list: good.list, config: good.config, functions: good.functions, stale: true })
     expect([held.workerDown, held.configDown, held.functionsDown]).toEqual([false, false, false])
     expect(pageState({ ...held, ...rest })).toBe('ready')
+    expect([held.forms, held.formsDown]).toEqual([[waits], false])
     // A second failure keeps holding the same read.
     expect(holdSnapshot(held, failed)).toEqual(held)
+  })
+
+  it('says so when only the forms could not be read', () => {
+    const lost = { ...good, forms: [], formsDown: true }
+    expect(holdSnapshot(good, lost)).toEqual({ ...good, stale: true })
+    expect(holdSnapshot(null, lost)).toEqual(lost)
+    expect(holdSnapshot(lost, lost)).toEqual(lost)
   })
 
   it('passes a failure through when nothing is held, and a good read as it is', () => {
@@ -337,6 +357,12 @@ describe('column 2', () => {
     { function_id: 'mcp::linear::list_issues', description: 'List issues in the workspace' },
   ]
   const tool = (name: string): Skipped => ({ kind: 'tool', name, reason: 'name has a character outside [A-Za-z0-9_-]' })
+
+  it('labels workers-only servers and ignores old descriptions after a settings change', () => {
+    const s = server({ workers_only: true })
+    expect(presentServer(s, NOW).description).toBe('Workers only · mcp.linear.app · API key')
+    expect(functionRows(s, fns).map((row) => row.description)).toEqual(['', ''])
+  })
 
   it('builds rows in three groups, tools first', () => {
     expect(functionRows(server(), fns)).toEqual([
@@ -402,7 +428,9 @@ describe('column 2', () => {
     })
     expect(connectionRowText(server())).toBe('HTTP · API key · protocol 2025-11-25')
     expect(connectionRowText(stdio({ protocol_version: null }))).toBe('stdio')
-    expect(connectionRowText(server({ auth: 'oauth', state: 'needs_login', protocol_version: null }))).toBe('HTTP · Sign-in')
+    expect(connectionRowText(server({ auth: 'oauth', state: 'needs_login', protocol_version: null }))).toBe(
+      'HTTP · Sign-in',
+    )
     const proc = stdio().process
     expect(processRowText(proc, NOW)).toBe('running · pid 48213 · up 2h 14m')
     expect(processRowText(proc && { ...proc, pid: null, started_at: null }, NOW)).toBe('not running')

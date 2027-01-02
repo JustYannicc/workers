@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   deleteAttachment,
+  fetchCallArguments,
   fetchTranscript,
   fetchTranscriptRange,
   fetchTranscriptTail,
@@ -455,6 +456,17 @@ describe('fetchTranscriptTail', () => {
     expect(call.mock.calls[1][1]).not.toHaveProperty('until_entry_id')
   })
 
+  it('names the functions whose long results may come in brief', async () => {
+    const briefResults = ['coder::read-file']
+    await fetchTranscriptTail('s-1', { limit: 15, briefResults })
+    await fetchTranscriptRange('s-1', { entryIds: ['a'] }, { briefResults })
+    // Without a name it still asks for the revisions.
+    await fetchTranscriptRange('s-1', { entryIds: ['a'] }, { briefResults: [] })
+    expect(call.mock.calls[0][1]).toMatchObject({ brief_results: briefResults })
+    expect(call.mock.calls[1][1]).toMatchObject({ brief_results: briefResults })
+    expect(call.mock.calls[2][1]).toMatchObject({ brief_results: [] })
+  })
+
   it('answers with the page, its edge, and whether more exists', async () => {
     call.mockResolvedValue({
       messages: [{ entry_id: 'e1' }, { entry_id: 'e2' }, { bogus: true }],
@@ -474,6 +486,31 @@ describe('fetchTranscriptTail', () => {
       hasMore: false,
     })
   })
+})
+
+it('fetchCallArguments gives the arguments of the calls in the entries', async () => {
+  const content = [
+    { type: 'text', text: 'Looking' },
+    { type: 'function_call', id: 'c1', function_id: 'f', arguments: { a: 1 } },
+    // As the harness wrapped them once: the payload is JSON text.
+    {
+      type: 'function_call',
+      id: 'c2',
+      function_id: 'shell::exec',
+      arguments: { description: 'Looks', payload: '{"cwd":"/other"}' },
+    },
+  ]
+  const call = vi.fn().mockResolvedValue({
+    messages: [
+      { entry_id: 'e1', message: { role: 'assistant', content } },
+      { entry_id: 'e2', message: { role: 'user', content: [] } },
+    ],
+  })
+  vi.mocked(getIiiClient).mockResolvedValue({ call } as never)
+  expect([...(await fetchCallArguments('s-1', ['e1', 'e2']))]).toEqual([
+    ['c1', { a: 1 }],
+    ['c2', { cwd: '/other' }],
+  ])
 })
 
 describe('fetchTranscriptRange', () => {

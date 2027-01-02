@@ -216,6 +216,29 @@ it('follows a file that was only moved in the words, and saves nothing for it', 
   off()
 })
 
+// Prevents: the composer is filled again, and the caret jumps to the end.
+it('files that stand in another order than they were attached are no news', async () => {
+  await boot()
+  const off = onDraftReplaced('s_1', refilled)
+  await open()
+  const words = 'see  and '
+  const places = new Map([
+    ['plan', words.length],
+    ['notes', 4],
+  ])
+  await act(async () => {
+    api.setDraftAttachments('s_1', [chip('plan'), chip('notes')])
+    api.setDraftText('s_1', words, places)
+  })
+  await wait(600)
+  const [, draft, files] = vi.mocked(setSessionDraft).mock.lastCall ?? []
+  expect(files).toEqual(['plan', 'notes'])
+  elsewhere(draft ?? '', 'plan', 'notes')
+  await comeBack()
+  expect(refilled).not.toHaveBeenCalled()
+  off()
+})
+
 it('a file moved here is no news, and one moved there is', async () => {
   const places = () => api.getDraftAttachments('s_1')?.map((a) => a.offset)
   await boot('make @attachment(id="plan") it  red', 'plan')
@@ -412,10 +435,9 @@ it('does not take what a Stop is about to bring back for another browser’s', a
   const back = 'one\n\nqueued'
   await boot('one')
   await open()
-  await act(async () => connect('reconnecting'))
   const answer = answersLater()
   vi.mocked(getSession).mockClear()
-  await act(async () => connect('connected'))
+  await comeBack()
   expect(getSession).toHaveBeenCalled()
   await act(async () => {
     await api.saveDraftNow('s_1', { text: back, attachments: [] })
@@ -430,6 +452,36 @@ it('does not take what a Stop is about to bring back for another browser’s', a
   await wait(600)
   expect(text()).toBe(back)
   expect(setSessionDraft).toHaveBeenCalledExactlyOnceWith('s_1', back, [])
+})
+
+it('says when it is clear what the draft is after an outage, and then saves what a Stop brings back', async () => {
+  const back = 'one, two\n\nqueued'
+  await boot('one')
+  await open()
+  await act(async () => connect('reconnecting'))
+  const answer = answersLater()
+  await act(async () => connect('connected'))
+  let isSettled = false
+  await act(async () => {
+    void api.draftSettled('s_1').then(() => {
+      isSettled = true
+    })
+  })
+  expect(isSettled).toBe(false)
+  // Written in another browser during the outage.
+  await answer(session('one, two'))
+  expect(isSettled).toBe(true)
+  expect(text()).toBe('one, two')
+  await act(async () => {
+    expect(await api.saveDraftNow('s_1', { text: back, attachments: [] })).toBe(
+      true,
+    )
+  })
+  expect(setSessionDraft).toHaveBeenCalledExactlyOnceWith('s_1', back, [])
+  // The composer doesn't have it yet, and it is no other browser's.
+  elsewhere(back)
+  await comeBack()
+  expect(text()).toBe('one, two')
 })
 
 it('looks at the first key after a pause, in a window that kept the focus', async () => {

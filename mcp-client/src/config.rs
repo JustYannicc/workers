@@ -9,13 +9,23 @@ use url::{Host, Url};
 
 pub const ROOT_KEY: &str = "mcpServers";
 
-pub const KNOWN_FIELDS: [&str; 9] = [
-    "type", "url", "headers", "command", "args", "env", "cwd", "auth", "disabled",
+pub const KNOWN_FIELDS: [&str; 10] = [
+    "type",
+    "url",
+    "headers",
+    "command",
+    "args",
+    "env",
+    "cwd",
+    "auth",
+    "disabled",
+    "workers_only",
 ];
 
-/// The `mcpServers` map as stored; a wrong entry stays as its raw value.
+/// The `mcpServers` map as stored; a wrong entry stays as its raw value. Then
+/// `answer_first` as stored, null when it is not set.
 #[derive(Debug, Clone, PartialEq)]
-pub struct RawConfig(pub BTreeMap<String, Value>);
+pub struct RawConfig(pub BTreeMap<String, Value>, pub Value);
 
 impl RawConfig {
     pub fn from_value(value: &Value) -> RawConfig {
@@ -24,7 +34,8 @@ impl RawConfig {
             .and_then(Value::as_object)
             .map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
             .unwrap_or_default();
-        RawConfig(map)
+        let first = value.get(crate::answer_first::KEY).cloned();
+        RawConfig(map, first.unwrap_or_default())
     }
 }
 
@@ -260,13 +271,15 @@ pub struct Effects {
 pub struct Checked {
     /// `Some` exactly when `errors` is empty.
     pub entry: Option<Entry>,
+    /// Applies to retained functions even when another field is invalid.
+    pub workers_only: bool,
     pub errors: Vec<Issue>,
     pub warnings: Vec<Issue>,
     pub fingerprint: String,
     pub effects: Effects,
 }
 
-fn esc(s: &str) -> String {
+pub(crate) fn esc(s: &str) -> String {
     s.replace('~', "~0").replace('/', "~1")
 }
 
@@ -433,7 +446,7 @@ fn check_auth(sink: &mut Sink, auth: &Value) {
     }
 }
 
-fn reserved_header(lower: &str) -> bool {
+pub(crate) fn reserved_header(lower: &str) -> bool {
     TRANSPORT_HEADERS.contains(&lower) || lower.starts_with("mcp-")
 }
 
@@ -711,6 +724,9 @@ pub fn check_entry(name: &str, raw: &Value, stdio_enabled: bool) -> Checked {
         if let Some(http) = http {
             check_transport(&mut sink, o, http);
         }
+        if o.get("workers_only").is_some_and(|v| !v.is_boolean()) {
+            sink.err("/workers_only", "must be true or false");
+        }
         walk_expansions(&mut sink, raw, "");
         if http == Some(false) && !stdio_enabled {
             sink.err("", STDIO_OFF);
@@ -725,6 +741,7 @@ pub fn check_entry(name: &str, raw: &Value, stdio_enabled: bool) -> Checked {
     let effects = entry.as_ref().map(effects).unwrap_or_default();
     Checked {
         entry,
+        workers_only: raw["workers_only"] == true,
         errors: sink.errors,
         warnings: sink.warnings,
         fingerprint: fingerprint(raw),
@@ -1360,6 +1377,26 @@ mod tests {
     }
 
     #[test]
+    fn workers_only_is_an_optional_boolean_on_both_transports() {
+        for mut raw in [json!({"url": URL}), json!({"command": "server"})] {
+            assert!(!check("s", raw.clone()).workers_only);
+            for enabled in [true, false] {
+                raw["workers_only"] = json!(enabled);
+                let c = check("s", raw.clone());
+                assert!(c.entry.is_some() && c.warnings.is_empty());
+                assert_eq!(c.workers_only, enabled);
+            }
+            for bad in [json!(null), json!("true"), json!(1), json!([]), json!({})] {
+                raw["workers_only"] = bad;
+                assert_eq!(
+                    one_error(raw.clone()),
+                    ("/workers_only".into(), "must be true or false".into())
+                );
+            }
+        }
+    }
+
+    #[test]
     fn fingerprint_covers_seven_keys_whatever_their_order() {
         const LINEAR_FP: &str = "4ba127a86d69977e896f4e4291cf18c8dac1f1bc7c7cf055bdd20216efa50ba6";
         let base = json!({"type": "http", "url": "https://mcp.linear.app/mcp",
@@ -1370,6 +1407,7 @@ mod tests {
         assert_eq!(fingerprint(&reordered), LINEAR_FP);
         let mut outside = base.clone();
         outside["disabled"] = json!(true);
+        outside["workers_only"] = json!(true);
         outside["type"] = json!("streamable-http");
         outside["note"] = json!("x");
         assert_eq!(fingerprint(&outside), LINEAR_FP);

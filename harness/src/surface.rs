@@ -15,7 +15,7 @@ use crate::functions::{
 };
 use crate::functions::{
     agent_named, budget, chat_settings, ext_turn, folders, harnesses, hooks_list, outside,
-    projects, switch,
+    projects, repositories, switch,
 };
 use crate::functions::{
     compact::CompactRequest,
@@ -40,7 +40,7 @@ use crate::functions::{
     system_prompt::{SystemPromptPreview, SystemPromptRequest},
 };
 use crate::linked_items;
-use crate::titles::regenerate;
+use crate::titles::{next_prompt, regenerate};
 use crate::turn_loop::{TurnStepPayload, TurnStepResult};
 
 pub struct FunctionSpec {
@@ -109,11 +109,21 @@ pub fn catalog() -> Vec<FunctionSpec> {
             crate::background::STOP_ID,
         ),
         spec::<LinkCardRequest, LinkCardResponse>(crate::functions::link_card::ID),
+        spec::<
+            crate::functions::move_to_worktree::MoveRequest,
+            crate::functions::move_to_worktree::MoveResponse,
+        >(crate::functions::move_to_worktree::ID),
         spec::<linked_items::LinkRequest, linked_items::LinkResponse>(linked_items::LINK_ID),
         spec::<linked_items::UnlinkRequest, linked_items::LinksResponse>(linked_items::UNLINK_ID),
         spec::<linked_items::LinksRequest, linked_items::LinksResponse>(linked_items::LINKS_ID),
         spec::<linked_items::LinkedChatsRequest, linked_items::LinkedChatsResponse>(
             linked_items::LINKED_CHATS_ID,
+        ),
+        spec::<linked_items::standing::StandingRequest, linked_items::standing::StandingResponse>(
+            linked_items::standing::STANDING_ID,
+        ),
+        spec::<linked_items::by_branch::ByBranchRequest, linked_items::by_branch::ByBranchResponse>(
+            linked_items::by_branch::BY_BRANCH_ID,
         ),
         spec::<crate::tell::TellRequest, crate::tell::TellResponse>(crate::tell::TELL_ID),
         spec::<crate::tell::peers::PeersRequest, crate::tell::peers::PeersResponse>(
@@ -179,6 +189,9 @@ pub fn catalog() -> Vec<FunctionSpec> {
         ),
         spec::<chat_settings::ChatSettingsSetRequest, chat_settings::ChatSettingsSetResponse>(
             chat_settings::SET_ID,
+        ),
+        spec::<repositories::RepositorySettingsRequest, repositories::RepositorySettings>(
+            repositories::ID,
         ),
         // chat-projects phase 2
         spec::<crate::side_chat::SideChatOpenRequest, crate::side_chat::SideChatOpenResponse>(
@@ -290,6 +303,7 @@ pub fn catalog() -> Vec<FunctionSpec> {
         spec::<regenerate::RegenerateTitleRequest, regenerate::RegenerateTitleResponse>(
             regenerate::ID,
         ),
+        spec::<next_prompt::NextPromptRequest, next_prompt::NextPromptResponse>(next_prompt::ID),
         spec::<crate::handoff::HandoffRequest, Option<crate::handoff::Handoff>>(
             crate::handoff::RENDER_ID,
         ),

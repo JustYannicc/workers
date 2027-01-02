@@ -27,7 +27,11 @@ pub struct Deps {
     pub events: TurnEvents,
     pub hooks: HookRegistry,
     pub locks: SessionLocks,
+    /// Held by what may pick a chat's next harness or move the chat; taken
+    /// before [`Self::locks`]. See [`crate::functions::pending_handover`].
+    pub picks: SessionLocks,
     pub cancels: TurnCancels,
+    pub expected_held: crate::functions::stop_and_hold::ExpectedHeld,
     pub topology: Arc<tokio::sync::Mutex<()>>,
     /// Taken before `topology` by a takeover of a held observer id
     /// ([`crate::bindings::gc`]), so only one at a time queues for that lock.
@@ -44,8 +48,19 @@ pub struct Deps {
     /// Bindings, by id, whose delivery runs in this process from its claim to
     /// its retirement; the binding pass leaves those records to the delivery.
     pub deliveries: crate::inflight::InflightSteps,
+    /// Sessions a message is being written into without the session's lock.
+    pub arriving: crate::inflight::InflightSteps,
+    /// Sessions that start afresh ([`crate::fresh`]). Set before `arriving`
+    /// is looked at, as `arriving` is before this: one of the two sees the
+    /// other, so no message lands above the line of the session it is for.
+    pub clearing: crate::inflight::InflightSteps,
     /// Conversations being named in this process ([`crate::titles`]).
     pub titling: crate::inflight::InflightSteps,
+    /// A title and a turn can finish together. Only one checks the branch at a time.
+    pub naming_branches: SessionLocks,
+    /// The folders that messages on their way in this process name.
+    pub arriving_folders: crate::worktree_tidy::Arriving,
+    pub next_prompts: crate::titles::next_prompt::NextPrompts,
     /// Harness-owned JSON saved-folder catalogue (`harness::folders`),
     /// serialized across concurrent console requests while allowing its
     /// configured file path to hot-reload.
@@ -55,9 +70,13 @@ pub struct Deps {
     /// The context pane's per-session transcript indexes
     /// (`harness::context-items`).
     pub context_items: crate::context_items::ContextIndex,
+    /// When each chat's linked items were read last.
+    pub linked_readings: crate::linked_items::refresh::Readings,
     /// What the workers know of the conversations asked about
     /// (`harness::context-widgets`).
     pub context_widgets: crate::context_widgets::Hub,
+    /// The chats by the branches of their linked pull requests.
+    pub linked_branches: crate::linked_items::by_branch::Branches,
     /// Handles of the binding observers this process created; see
     /// [`crate::bindings::ObserverHandles`].
     pub observer_handles: crate::bindings::ObserverHandles,
@@ -68,6 +87,20 @@ pub struct Deps {
     /// ([`crate::bindings::expiry`]); the binding store cancels a binding's
     /// timer whenever it deletes the record.
     pub expiry_timers: crate::timer::OneShots,
+    /// Who observes which session's end, when a session that waits is looked at
+    /// again, and one look at a time per session; see [`crate::finished`].
+    pub finished: crate::finished::Observers,
+    pub finished_timers: crate::timer::OneShots,
+    pub finished_locks: SessionLocks,
+    /// When the collected events of a standing rule go out, by binding id; see
+    /// [`crate::bindings::brake`].
+    pub collect_timers: crate::timer::OneShots,
+    /// The rules whose collected events wait for the end of a turn; see
+    /// [`crate::bindings::turn_ends`].
+    pub turn_ends: crate::bindings::turn_ends::TurnEnds,
+    /// One writer of a rule's brake at a time, by binding id: a flood would
+    /// lose its compare-and-set again and again.
+    pub brake_locks: SessionLocks,
     pub ask_timers: crate::timer::OneShots,
     /// Coalesced signals for the recovery passes the engine's worker
     /// connect/disconnect/announce feed drives; see [`crate::engine_events`].
@@ -132,17 +165,32 @@ impl Deps {
             events,
             hooks,
             locks: SessionLocks::new(),
+            picks: SessionLocks::new(),
             cancels,
+            expected_held: Default::default(),
             inflight: crate::inflight::InflightSteps::new(),
             deliveries: crate::inflight::InflightSteps::new(),
+            arriving: crate::inflight::InflightSteps::new(),
+            clearing: crate::inflight::InflightSteps::new(),
             titling: crate::inflight::InflightSteps::new(),
+            naming_branches: SessionLocks::new(),
+            arriving_folders: crate::worktree_tidy::Arriving::default(),
+            next_prompts: Default::default(),
             folders: FolderStore::default(),
             projects: ProjectsStore::default(),
             context_items: crate::context_items::ContextIndex::default(),
+            linked_readings: crate::linked_items::refresh::Readings::default(),
             context_widgets: crate::context_widgets::Hub::default(),
+            linked_branches: crate::linked_items::by_branch::Branches::default(),
             observer_handles: crate::bindings::ObserverHandles::default(),
             observing_again: crate::bindings::ObservingAgain::default(),
             expiry_timers: crate::timer::OneShots::new(),
+            finished: crate::finished::Observers::default(),
+            finished_timers: crate::timer::OneShots::new(),
+            finished_locks: SessionLocks::new(),
+            collect_timers: crate::timer::OneShots::new(),
+            turn_ends: crate::bindings::turn_ends::TurnEnds::default(),
+            brake_locks: SessionLocks::new(),
             ask_timers: crate::timer::OneShots::new(),
             kicks: crate::engine_events::RecoveryKicks::default(),
             compactions: crate::compaction::Compactions::default(),
@@ -167,13 +215,14 @@ impl Deps {
 
     /// The boundary stamped on a scoped call to `function_id`: the configured
     /// [`WorkerConfig::filesystem_boundary`] over the hook-detected one. A turn
-    /// that asked to be held to its folder is, over both.
+    /// that asked to be held to its folder is, over both, and so is one that
+    /// asks first: what it reads unasked is in its folder.
     pub async fn filesystem_boundary(
         &self,
         function_id: &str,
-        turn: Option<&crate::types::turn::TurnOptions>,
+        turn: Option<&crate::types::turn::TurnRecord>,
     ) -> crate::filesystem_scope::FilesystemBoundary {
-        if turn.is_some_and(|options| options.keeps_to_folder()) {
+        if turn.is_some_and(|turn| turn.options.keeps_to_folder() || turn.asks_first().is_some()) {
             return crate::filesystem_scope::FilesystemBoundary::Workspace;
         }
         crate::filesystem_scope::effective_boundary(

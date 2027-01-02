@@ -23,6 +23,7 @@ use super::{
     StartedUpload, StoreError, StoredSize, add_by_listing, copy_in_memory, pick_entries, piece_of,
     summaries_of,
 };
+use crate::functions::changes::ChangesResponse;
 use crate::functions::store_protocol;
 use crate::types::{AttachmentMeta, SessionEntry, SessionMeta};
 
@@ -258,6 +259,26 @@ impl SessionStore for BridgeStore {
         )
         .await
         .map(|_| ())
+    }
+
+    /// The main keeps the log; an older one has none. Any other failure is
+    /// `reset` too: `list` asks here on its way, and its rows don't need this.
+    async fn changes(
+        &self,
+        since: Option<&str>,
+        limit: usize,
+    ) -> Result<ChangesResponse, StoreError> {
+        let payload = json!({ "since": since, "limit": limit });
+        let answer = self.call_if_served(store_protocol::CHANGES, payload).await;
+        Ok(answer
+            .and_then(|answer| match answer {
+                Some(answer) => Self::parse(store_protocol::CHANGES, answer),
+                None => Ok(ChangesResponse::cannot_tell()),
+            })
+            .unwrap_or_else(|e| {
+                tracing::warn!(error = %e, "the main could not say what changed");
+                ChangesResponse::cannot_tell()
+            }))
     }
 
     async fn list_metas(&self) -> Result<Vec<SessionMeta>, StoreError> {
@@ -776,10 +797,15 @@ mod tests {
             let session_id = field("session_id").to_string();
             let reply = match id.as_str() {
                 store_protocol::GET_META => {
-                    json!(self.store.get_meta(&session_id).await.map_err(failed)?)
+                    let meta = json!(self.store.get_meta(&session_id).await.map_err(failed)?);
+                    if self.legacy { uncounted(meta) } else { meta }
                 }
                 store_protocol::PUT_META => {
-                    let meta = serde_json::from_value(request.payload["meta"].clone()).unwrap();
+                    let mut meta = request.payload["meta"].clone();
+                    if self.legacy {
+                        meta = uncounted(meta);
+                    }
+                    let meta = serde_json::from_value(meta).unwrap();
                     self.store.put_meta(&meta).await.map_err(failed)?;
                     Value::Null
                 }
@@ -829,6 +855,12 @@ mod tests {
                     )
                     .unwrap()
                 }
+                store_protocol::CHANGES if !self.legacy => {
+                    let req: store_protocol::StoredChangesRequest =
+                        serde_json::from_value(request.payload).unwrap();
+                    let answer = self.store.changes(req.since.as_deref(), req.limit).await;
+                    serde_json::to_value(answer.map_err(failed)?).unwrap()
+                }
                 _ => {
                     return Err(Error::Remote {
                         code: "function_not_found".into(),
@@ -838,6 +870,60 @@ mod tests {
                 }
             };
             Ok(reply)
+        }
+    }
+
+    /// A main that refuses this one function must not cost a client its list.
+    #[tokio::test]
+    async fn a_refused_changes_call_says_reset() {
+        struct Refuses;
+        #[async_trait]
+        impl Remote for Refuses {
+            async fn call(&self, _: CallRequest) -> Result<Value, iii_sdk::errors::Error> {
+                Err(iii_sdk::errors::Error::Remote {
+                    code: "forbidden".into(),
+                    message: "not allowed".into(),
+                    stacktrace: None,
+                })
+            }
+        }
+        let bridge = BridgeStore {
+            remote: Arc::new(Refuses),
+            timeout_ms: 1_000,
+        };
+        let answer = bridge.changes(None, 0).await.unwrap();
+        assert_eq!(answer, ChangesResponse::cannot_tell());
+        assert!(bridge.list_metas().await.is_err());
+    }
+
+    /// The main numbers the changes, whichever instance made them. An older
+    /// main can't: a client of this bridge lists everything, as before.
+    #[tokio::test]
+    async fn changes_come_from_the_main() {
+        for legacy in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let main = Arc::new(FakeMain {
+                store: crate::store::FsStore::new(dir.path()).unwrap().into(),
+                legacy,
+                calls: Default::default(),
+            });
+            let bridge = BridgeStore {
+                remote: main.clone(),
+                timeout_ms: 1_000,
+            };
+            let first = bridge.changes(None, 10).await.unwrap();
+            assert!(first.reset);
+            assert_eq!(first.cursor.is_none(), legacy);
+
+            let meta: SessionMeta = serde_json::from_value(json!({
+                "session_id": "s_1", "title": "t", "description": "", "status": "idle",
+                "created_at": 1, "updated_at": 1, "message_count": 0
+            }))
+            .unwrap();
+            main.store.put_meta(&meta).await.unwrap();
+            let next = bridge.changes(first.cursor.as_deref(), 10).await.unwrap();
+            assert_eq!(next.reset, legacy);
+            assert_eq!(next.sessions, if legacy { vec![] } else { vec![meta] });
         }
     }
 
@@ -985,6 +1071,50 @@ mod tests {
         })
         .await;
         assert_eq!(full_reads(), 3, "a new request downloads again");
+    }
+
+    /// A session's record as a main reads and writes it that doesn't know
+    /// the count of its draft.
+    fn uncounted(mut meta: Value) -> Value {
+        if let Some(meta) = meta.as_object_mut() {
+            meta.remove("draft_revision");
+            meta.remove("draft_unchecked_revision");
+        }
+        meta
+    }
+
+    /// It would forget the count with every write, and take two saves built
+    /// on the same draft for good.
+    #[tokio::test]
+    async fn a_draft_save_an_older_main_cannot_check_is_refused() {
+        for legacy in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let main = FakeMain::over(&dir, legacy);
+            let meta: SessionMeta = typed(json!({
+                "session_id": "s_1", "title": "t", "description": "", "status": "idle",
+                "created_at": 1, "updated_at": 1, "message_count": 0
+            }));
+            main.store.put_meta(&meta).await.unwrap();
+            let service = service_over(&main);
+            let save = |save: Value| service.set_draft(typed(save));
+
+            let first = json!({ "session_id": "s_1", "draft": "a", "expected_revision": 0 });
+            let (first, _) = save(first).await.unwrap();
+            assert_eq!(first.updated, !legacy);
+            assert_eq!(first.revision, (!legacy).then_some(1));
+            let second = json!({ "session_id": "s_1", "draft": "b", "expected_revision": 0 });
+            let (second, _) = save(second).await.unwrap();
+            assert!(!second.updated);
+            assert_eq!(second.draft, first.draft);
+
+            // Unchecked, it goes through as before.
+            let (third, _) = save(json!({ "session_id": "s_1", "draft": "c" }))
+                .await
+                .unwrap();
+            assert!(third.updated);
+            assert_eq!(third.draft.as_deref(), Some("c"));
+            assert_eq!(third.unchecked_revision, (!legacy).then_some(2));
+        }
     }
 
     fn service_over(main: &Arc<FakeMain>) -> crate::service::SessionService {

@@ -8,11 +8,13 @@
 //! one's process first. Also the stop of a removed agent, the shutdown, and
 //! the boot sweep that settles the turns a stopped worker left.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use iii_helpers::observability::opentelemetry::trace::SpanContext;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -27,6 +29,7 @@ use crate::cache::AgentCache;
 use crate::config::HARNESS_PREFIX;
 use crate::history::{HistoryAnswer, HistoryStatus, Loaded, write_history};
 use crate::host::{Host, state_get, state_list, state_set};
+use crate::left_running::LeftRunning;
 use crate::manager::Manager;
 use crate::options::MOVED;
 use crate::permission::{ASK_WITHDRAW_FN, AnswerRequest, AnswerResponse};
@@ -35,10 +38,14 @@ use crate::report::{self, ErrorKind, REPORT_BACKOFF, Report, TurnOutcome};
 use crate::rpc::Inbound;
 use crate::subagents::Subagents;
 use crate::task::Task;
+use crate::trace;
 use crate::transcript::{StopReason, Write};
 use crate::turn;
 use crate::uploads;
 use crate::writer::{STREAM_BATCH, TranscriptWriter, WRITE_TIMEOUT_MS};
+
+mod deleted;
+pub use deleted::SessionDeleted;
 
 pub const SESSION_SCOPE: &str = "acp_client_session";
 
@@ -53,6 +60,11 @@ pub const PROGRESS_EVERY: Duration = Duration::from_secs(5);
 pub const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 /// harness::handoff::render.
 pub const RENDER_TIMEOUT: Duration = Duration::from_secs(15);
+pub const TELL_AGAIN: [Duration; 3] = [
+    Duration::ZERO,
+    Duration::from_secs(10),
+    Duration::from_secs(60),
+];
 /// What the agent says between turns closes as one message after this long
 /// without a word: a burst of output with no message id of its own.
 pub const QUIET: Duration = Duration::from_secs(2);
@@ -100,6 +112,13 @@ pub struct SessionRow {
     /// which every resume gives again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub note_in_system: bool,
+    /// The mode the agent session started in, before any was set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_mode: Option<String>,
+    /// The chat's permission mode set the session's mode, which goes back to
+    /// `start_mode` when that no longer does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mode_by_chat: bool,
     /// The `CODEX_HOME` the agent session was opened under (harness-hub
     /// W8, D468): an agent that keeps its sessions there finds it nowhere else.
     /// Absent: the agent's own (`~/.codex`), as every row before.
@@ -125,6 +144,8 @@ impl SessionRow {
             cwd: String::new(),
             adopted: false,
             note_in_system: false,
+            start_mode: None,
+            mode_by_chat: false,
             home: None,
             ..self
         }
@@ -150,6 +171,9 @@ pub struct RunTimings {
     pub quiet: Duration,
     pub shutdown: Duration,
     pub render_timeout: Duration,
+    /// The waits before each try to go on with a chat after a command it left
+    /// running: the harness can be away for a moment, as for an update.
+    pub tell_again: Vec<Duration>,
 }
 
 impl Default for RunTimings {
@@ -167,6 +191,7 @@ impl Default for RunTimings {
             quiet: QUIET,
             shutdown: SHUTDOWN,
             render_timeout: RENDER_TIMEOUT,
+            tell_again: TELL_AGAIN.to_vec(),
         }
     }
 }
@@ -193,6 +218,12 @@ pub struct TurnRequest {
     /// as before.
     #[serde(default)]
     pub account: Option<TurnAccount>,
+    /// With the first turn after a handover: the chat's permission mode
+    /// decides here, whatever the settings' `auto_allow` allows. Kept for
+    /// the chat; `describe` says `follows_chat_mode` where the agent's own
+    /// mode is set by it too.
+    #[serde(default)]
+    pub follow_chat_mode: bool,
     /// What the conversation's client tells the agent about it
     /// (chat-harnesses Part 9, H47): the end of the iii note.
     #[serde(default)]
@@ -279,11 +310,31 @@ pub struct SteerRequest {
     /// As a turn's.
     #[serde(default)]
     pub said: Option<String>,
+    /// The harness marks the message once `harness::turn::report` names it in
+    /// `read` or `lost`.
+    #[serde(default)]
+    pub confirm_read: bool,
+    /// The transcript's row, when another chat sent the message: `message` then
+    /// tells the agent so, in a line the row does not have.
+    #[serde(default)]
+    pub row: Option<SteerRow>,
+}
+
+/// A steered message's row, as the harness would write it.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SteerRow {
+    pub message: Value,
+    /// Who sent it, as `session::append` takes it.
+    #[serde(default)]
+    pub sender: Option<Value>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct SteerResponse {
     pub accepted: bool,
+    /// The turn will say whether the agent has read the message.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub confirms_read: bool,
     /// Why it was refused, for the harness's log.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
@@ -363,8 +414,14 @@ pub(crate) fn cannot_resume(name: &str) -> String {
 #[derive(Debug, PartialEq, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum ReleaseResponse {
-    Released,
-    Busy { reason: BusyReason },
+    Released {
+        /// Something picked in the chat asked more than its permission mode,
+        /// and was not lifted.
+        asks: bool,
+    },
+    Busy {
+        reason: BusyReason,
+    },
 }
 
 #[derive(Debug, PartialEq, Serialize)]
@@ -380,8 +437,8 @@ pub struct Runs {
     /// Held by `Manager::adopt` from its check that the chat never ran to its
     /// write: two imports of one agent session at once would both pass.
     adopting: tokio::sync::Mutex<()>,
-    /// The chats an adopt is preparing; their turns are refused until it ends.
-    preparing: Mutex<HashSet<String>>,
+    /// A chat cannot start a turn during its adoption or deletion.
+    preparing: Mutex<HashMap<String, Preparation>>,
     /// The tasks `<ns>::task` sent, by session id, until their turn ends.
     pub(crate) tasks: Mutex<HashMap<String, Task>>,
 }
@@ -391,12 +448,12 @@ impl Runs {
     /// conversation it replaced.
     fn conversation(
         &self,
+        convs: &mut HashMap<String, Arc<Conversation>>,
         session_id: &str,
         key: &str,
     ) -> Result<(Arc<Conversation>, Option<Arc<Conversation>>), String> {
-        let mut convs = lock(&self.conversations);
         // Under the conversations lock, where adopt marks the chat.
-        if lock(&self.preparing).contains(session_id) {
+        if lock(&self.preparing).contains_key(session_id) {
             return Err(PREPARING.to_string());
         }
         if let Some(conv) = convs.get(session_id).filter(|c| c.key == key) {
@@ -407,6 +464,7 @@ impl Runs {
             live: Mutex::default(),
             stopping: Mutex::default(),
             turn: Mutex::default(),
+            stops: Arc::default(),
         });
         let replaced = convs.insert(session_id.to_string(), conv.clone());
         Ok((conv, replaced))
@@ -437,6 +495,9 @@ pub(crate) struct Conversation {
     /// Processes a turn found stopping for being idle, left to finish that.
     pub(crate) stopping: Mutex<Vec<Parked>>,
     pub(crate) turn: Mutex<Option<TurnHandle>>,
+    /// How often it was told to stop: what is still under way with no turn
+    /// goes no further once this grew.
+    pub(crate) stops: Arc<AtomicU64>,
 }
 
 /// An agent process with its ACP session open.
@@ -484,6 +545,11 @@ pub(crate) struct Live {
     /// What its running tool calls named, which a permission request may
     /// leave out.
     pub(crate) named: Named,
+    /// Whether this agent needs a turn after a command ends.
+    pub(crate) continues_commands: bool,
+    pub(crate) left_running: LeftRunning,
+    /// The conversation's count of stops.
+    pub(crate) stops: Arc<AtomicU64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -497,6 +563,8 @@ pub(crate) struct TurnHandle {
     pub(crate) turn_id: String,
     pub(crate) phase: Phase,
     events: TurnSender,
+    /// Closed when accept has finished writing this turn's initial row.
+    accepting: Option<oneshot::Receiver<()>>,
     task: JoinHandle<()>,
     /// The turn's process, which outlives the task when it is aborted.
     live: Arc<tokio::sync::Mutex<Option<Live>>>,
@@ -545,8 +613,14 @@ pub(crate) enum TurnEvent {
     Answer(AnswerRequest, oneshot::Sender<bool>),
     /// A message's text blocks the person sent while the turn runs, and the
     /// person's row, written before the agent gets the message; the turn says
-    /// why it cannot take it now, else sends it to the agent.
-    Steer(Vec<Value>, Write, oneshot::Sender<Result<(), &'static str>>),
+    /// why it cannot take it now, else sends it to the agent. With the row's id
+    /// the harness is told whether the agent read it.
+    Steer(
+        Vec<Value>,
+        Write,
+        Option<String>,
+        oneshot::Sender<Result<(), &'static str>>,
+    ),
 }
 
 impl TurnEvent {
@@ -612,16 +686,21 @@ impl Manager {
             ));
         }
         let (session_id, turn_id) = (req.session_id.clone(), req.turn_id.clone());
-        let (conv, replaced) = self.runs.conversation(&session_id, key)?;
+        let conv;
         let (events, events_rx) = TurnSender::channel();
         // The task waits for its row, so the slot is claimed before the
         // first await and a second call cannot slip in.
         let (go, row_rx) = oneshot::channel();
-        let old_turn = replaced
-            .as_ref()
-            .and_then(|old| lock(&old.turn).take())
-            .map(superseded);
+        let (_accepting, accepted) = oneshot::channel();
         {
+            // A deletion that finds this conversation must also find its turn.
+            let mut convs = lock(&self.runs.conversations);
+            let replaced;
+            (conv, replaced) = self.runs.conversation(&mut convs, &session_id, key)?;
+            let old_turn = replaced
+                .as_ref()
+                .and_then(|old| lock(&old.turn).take())
+                .map(superseded);
             let mut slot = lock(&conv.turn);
             // The harness starts a turn only once it ended the last one, so a
             // turn still running here outlived the harness's Stop deadline,
@@ -640,6 +719,7 @@ impl Manager {
             let (manager, conv, sender) = (self.clone(), conv.clone(), events.clone());
             let live = Arc::new(tokio::sync::Mutex::new(None));
             let held = live.clone();
+            let caller = trace::caller();
             let task = tokio::spawn(async move {
                 let row = row_rx.await;
                 // The last turn hands its process back as it ends.
@@ -651,12 +731,16 @@ impl Manager {
                     stop_idle(&[old]).await;
                 }
                 let Ok(row) = row else { return };
-                turn::run(manager, conv, entry, req, row, held, (sender, events_rx)).await;
+                let (session_id, turn_id) = (req.session_id.clone(), req.turn_id.clone());
+                let message = trace::preview(&req.message);
+                let turn = turn::run(manager, conv, entry, req, row, held, (sender, events_rx));
+                trace::turn_span(caller, &session_id, &turn_id, message, turn).await;
             });
             *slot = Some(TurnHandle {
                 turn_id: turn_id.clone(),
                 phase: Phase::Running,
                 events,
+                accepting: Some(accepted),
                 task,
                 live,
             });
@@ -685,6 +769,9 @@ impl Manager {
         };
         match saved.await {
             Ok(row) => {
+                if lock(&self.runs.preparing).get(&session_id) == Some(&Preparation::Delete) {
+                    return Err("The chat was deleted.".into());
+                }
                 let _ = go.send(row);
                 Ok(TurnResponse { accepted: true })
             }
@@ -722,6 +809,7 @@ impl Manager {
     pub async fn steer(&self, key: &str, req: SteerRequest) -> SteerResponse {
         let refuse = |reason: &str| SteerResponse {
             accepted: false,
+            confirms_read: false,
             reason: Some(reason.to_string()),
         };
         if req.session_id.is_empty() || req.turn_id.is_empty() || req.user_entry_id.is_empty() {
@@ -742,17 +830,22 @@ impl Manager {
         }
         prompt.extend(crate::turn::said_block(req.said.as_deref()));
         let (reply, taken) = oneshot::channel();
+        let written = req.row.as_ref().map_or(&req.message, |row| &row.message);
+        let written = written.get("content").and_then(Value::as_array);
         let row = Write::User {
             entry_id: req.user_entry_id.clone(),
-            content: content.cloned().unwrap_or_default(),
+            content: written.cloned().unwrap_or_default(),
+            sender: req.row.as_ref().and_then(|row| row.sender.clone()),
         };
-        let event = TurnEvent::Steer(prompt, row, reply);
+        let entry = req.confirm_read.then(|| req.user_entry_id.clone());
+        let event = TurnEvent::Steer(prompt, row, entry, reply);
         if !self.send_event(key, &req.session_id, &req.turn_id, event) {
             return refuse("no turn with that id runs in this chat");
         }
         match timeout(STEER_WAIT, taken).await {
             Ok(Ok(Ok(()))) => SteerResponse {
                 accepted: true,
+                confirms_read: req.confirm_read,
                 reason: None,
             },
             Ok(Ok(Err(reason))) => refuse(reason),
@@ -778,6 +871,7 @@ impl Manager {
         // The chat's options as they are now: a release that gets to them
         // after they changed leaves them.
         let rev = self.options_rev(&req.session_id).await?;
+        let asks = self.asks_more(&req.session_id, key).await;
         let conv = {
             let mut convs = lock(&self.runs.conversations);
             let held = convs.get(&req.session_id);
@@ -805,9 +899,10 @@ impl Manager {
         if let Some(row) = load_row(host, &req.session_id).await? {
             save_row(host, &row.released()).await?;
         }
-        // A chat that comes back to this agent starts from the settings.
+        // A chat that comes back to this agent starts from the settings, but
+        // still asks if it did.
         self.release_options(&req.session_id, key, rev).await?;
-        Ok(ReleaseResponse::Released)
+        Ok(ReleaseResponse::Released { asks })
     }
 
     /// Before a chat's first turn, names the agent session, started outside
@@ -846,12 +941,12 @@ impl Manager {
         // Until adopt ends no turn starts in the chat, so none runs on a new agent session meanwhile.
         let _preparing = {
             let convs = lock(&self.runs.conversations);
-            if convs.contains_key(session_id)
-                || !lock(&self.runs.preparing).insert(session_id.clone())
-            {
+            let mut preparing = lock(&self.runs.preparing);
+            if convs.contains_key(session_id) || preparing.contains_key(session_id) {
                 return Ok(started(name));
             }
-            Preparing(&self.runs, session_id.clone())
+            preparing.insert(session_id.clone(), Preparation::Adopt);
+            Preparing(&self.runs, session_id.clone(), Preparation::Adopt)
         };
         let loaded = if req.history {
             if let Some(refused) = self.taken_elsewhere(key, name, session_id, id).await? {
@@ -865,6 +960,10 @@ impl Manager {
             None
         };
         let _adopting = self.runs.adopting.lock().await;
+        // Deletion can overtake the history read.
+        if lock(&self.runs.preparing).get(session_id) != Some(&Preparation::Adopt) {
+            return Ok(started(name));
+        }
         if let Some(refused) = self.taken_elsewhere(key, name, session_id, id).await? {
             return Ok(refused);
         }
@@ -941,6 +1040,10 @@ impl Manager {
             {
                 continue;
             }
+            // Its last cancel or close may still be on the way.
+            if lock(&self.runs.preparing).get(&row.session_id) == Some(&Preparation::Delete) {
+                return Ok(true);
+            }
             let chat = host
                 .call(
                     "session::get",
@@ -962,6 +1065,9 @@ impl Manager {
             .filter(|c| c.key == key)
             .cloned();
         conv.is_some_and(|conv| {
+            if event.stops() {
+                conv.stops.fetch_add(1, Ordering::SeqCst);
+            }
             lock(&conv.turn).as_ref().is_some_and(|h| {
                 h.phase == Phase::Running && h.turn_id == turn_id && h.events.send(event)
             })
@@ -1047,7 +1153,12 @@ impl Manager {
                 continue;
             };
             let manager = self.clone();
-            tokio::spawn(async move { manager.settle_restarted(row, turn_id).await });
+            tokio::spawn(async move {
+                let (session_id, turn) = (row.session_id.clone(), turn_id.clone());
+                let settled = manager.settle_restarted(row, turn_id);
+                // The call that started the turn went with the last worker.
+                trace::turn_span(SpanContext::NONE, &session_id, &turn, None, settled).await
+            });
         }
     }
 
@@ -1080,6 +1191,7 @@ impl Manager {
                 )
             }
         };
+        trace::ended(report.status);
         let backoff = &self.options.run.report_backoff;
         report::send_until_delivered(host.as_ref(), &report, backoff).await;
         clear_turn(host.as_ref(), session_id, &turn_id).await;
@@ -1115,12 +1227,20 @@ impl Manager {
     }
 }
 
-/// Takes the chat out of `Runs::preparing` when its adopt ends, however it ends.
-struct Preparing<'a>(&'a Runs, String);
+#[derive(Clone, Copy, PartialEq)]
+enum Preparation {
+    Adopt,
+    Delete,
+}
+
+struct Preparing<'a>(&'a Runs, String, Preparation);
 
 impl Drop for Preparing<'_> {
     fn drop(&mut self) {
-        lock(&self.0.preparing).remove(&self.1);
+        let mut preparing = lock(&self.0.preparing);
+        if preparing.get(&self.1) == Some(&self.2) {
+            preparing.remove(&self.1);
+        }
     }
 }
 
@@ -1142,7 +1262,10 @@ fn spawn_idle_stops(convs: &[Arc<Conversation>], stops: &mut JoinSet<()>) {
     }
 }
 
-async fn load_row(host: &dyn Host, session_id: &str) -> Result<Option<SessionRow>, String> {
+pub(crate) async fn load_row(
+    host: &dyn Host,
+    session_id: &str,
+) -> Result<Option<SessionRow>, String> {
     let Some(value) = state_get(host, SESSION_SCOPE, session_id).await? else {
         return Ok(None);
     };

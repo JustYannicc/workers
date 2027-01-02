@@ -12,6 +12,7 @@
    never inside it: a listbox holds options only. */
 
 import { EmptyState, Skeleton } from '@iii-dev/console-ui'
+import { PrivateEmails } from '@iii-dev/console-ui/private-text'
 import {
   ArrowDown,
   ArrowUp,
@@ -31,10 +32,11 @@ import { useId, useRef, useState } from 'react'
 import { ActionRail, type GitAction, menuItems } from './ActionRail'
 import { glyphColor, glyphOf } from './CommitGraph'
 import { useContextMenu } from './ContextMenu'
+import type { MergeDraft } from './merge-draft'
 import { basename } from './paths'
 import { pickKeys, pickRows, speedMarks, useRowNav } from './use-row-nav'
 import type { WorktreeOps } from './use-worktree-ops'
-import { type MergeDraft, MergeForm, mergeable, NewWorktreeForm, worktreeMarks } from './WorktreeForms'
+import { MergeForm, mergeable, NewWorktreeForm, worktreeMarks } from './WorktreeForms'
 import { branchOf, type Worktree, worktreeAt } from './worktrees'
 
 const day = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
@@ -390,7 +392,9 @@ export function GitWorktreesTab({
                       </span>
                     </span>
                     {/* the columns a wide list adds; a narrow one keeps the two lines */}
-                    <span className="shui-git-wt-subject">{wt.tip?.subject}</span>
+                    <span className="shui-git-wt-subject">
+                      <PrivateEmails nested text={wt.tip?.subject ?? ''} />
+                    </span>
                     <span className="shui-git-wt-date" title={wt.tip ? full.format(wt.tip.date * 1000) : undefined}>
                       {wt.tip ? day.format(wt.tip.date * 1000) : null}
                     </span>

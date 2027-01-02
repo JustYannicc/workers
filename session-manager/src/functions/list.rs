@@ -67,6 +67,10 @@ pub struct ListRequest {
     pub include_size: Option<bool>,
     /// Add `totals` over the whole filtered set, not just the page.
     pub include_totals: Option<bool>,
+    /// Add `changes_cursor`, for a client that keeps this list: after it was
+    /// disconnected it asks `session::changes` with it instead of listing
+    /// again.
+    pub include_changes_cursor: Option<bool>,
 }
 
 /// One listed session: its metadata record, plus `size` when the request
@@ -101,9 +105,23 @@ pub struct ListResponse {
     /// Present with `include_totals`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub totals: Option<ListTotals>,
+    /// With `include_changes_cursor`: `since` for `session::changes`. Taken
+    /// before the sessions were read, so nothing falls in between. Absent
+    /// when the session store keeps no log of changes (an older main
+    /// instance).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changes_cursor: Option<String>,
 }
 
 pub async fn handle(deps: &Deps, req: ListRequest) -> Result<ListResponse, SessionError> {
-    let (resp, _) = deps.service.list(req).await?;
+    let (mut resp, _) = deps.service.list(req).await?;
+    resp.sessions = resp
+        .sessions
+        .into_iter()
+        .map(|ListedSession { meta, size }| ListedSession {
+            meta: deps.told(meta),
+            size,
+        })
+        .collect();
     Ok(resp)
 }

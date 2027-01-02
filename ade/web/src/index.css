@@ -218,10 +218,143 @@
   --inset-highlight: inset 0 1px 0 0 oklch(1 0 0 / 0.06);
 }
 
+/* ── This device's appearance ─────────────────────────────────────────────
+   Settings, Appearance (`lib/appearance-prefs.ts` sets the attributes and
+   `--panel-duration`). Nothing chosen sets nothing, so what stands here
+   first is iii's own look. */
+:root {
+  /* The chat's column: messages, composer and notices share it. */
+  --chat-column: 47.5rem;
+  /* A panel that opens or closes: panes, sidebars, drawers and sheets. */
+  --panel-duration: 220ms;
+}
+
+/* The two wider columns are T3 Code's. */
+:root[data-chat-width="wide"] {
+  --chat-column: 72rem;
+}
+
+:root[data-chat-width="full"] {
+  --chat-column: 100%;
+}
+
+/* See-through menus, solid unless somebody turns them down. The mix, the blur
+   and the saturation are T3 Code's: 18% of a menu's colour stays underneath, so
+   at 40% it is still half solid. Dialogs, approvals and the composer have no
+   `glass`. The rule is this strong because a worker's menu names its own
+   surface, in a stylesheet that comes later. */
+@media (forced-colors: none) {
+  @supports (backdrop-filter: blur(1px)) {
+    :root[data-glass] .glass.glass {
+      background-color: color-mix(
+        in srgb,
+        var(--popover) 18%,
+        color-mix(in srgb, var(--popover) var(--glass-opacity), transparent)
+      );
+      backdrop-filter: blur(12px) saturate(1.14);
+    }
+
+    :root[data-glass][data-theme="dark"] .glass.glass {
+      backdrop-filter: blur(16px) saturate(1.08);
+    }
+  }
+}
+
+/* Softer: only the main text steps back, to about 13:1. Quiet text already
+   sits at the least that reads. */
+:root[data-contrast="softer"]:not([data-theme="dark"]) {
+  --foreground: oklch(0.3 0 0);
+  --card-foreground: oklch(0.3 0 0);
+  --popover-foreground: oklch(0.3 0 0);
+  --sidebar-foreground: oklch(0.3 0 0);
+}
+
+:root[data-contrast="softer"][data-theme="dark"] {
+  --foreground: oklch(0.87 0 0);
+  --card-foreground: oklch(0.87 0 0);
+  --popover-foreground: oklch(0.87 0 0);
+  --sidebar-foreground: oklch(0.87 0 0);
+}
+
+/* More: main and quiet text reach 7:1, status colours read as text, and a
+   field, a focus ring and a button's fill stand clear of what they lie on. Red
+   and green differ in lightness too, for eyes that can't tell them apart. */
+:root[data-contrast="more"] {
+  /* The faintest text steps up to the quiet one. */
+  --color-ink-ghost: var(--muted-foreground);
+}
+
+:root[data-contrast="more"]:not([data-theme="dark"]) {
+  --foreground: oklch(0 0 0);
+  --card-foreground: oklch(0 0 0);
+  --popover-foreground: oklch(0 0 0);
+  --sidebar-foreground: oklch(0 0 0);
+  --muted: oklch(0.93 0 0);
+  --accent: oklch(0.93 0 0);
+  --sidebar-accent: oklch(0.93 0 0);
+  --muted-foreground: oklch(0.37 0 0);
+  --primary: oklch(0.42 0.2 264.376);
+  --sidebar-primary: oklch(0.42 0.2 264.376);
+  --secondary: oklch(0.88 0.002 286.375);
+  --destructive: oklch(0.34 0.14 27.518);
+  --destructive-ink: oklch(0.34 0.14 27.518);
+  --border: oklch(0.75 0 0);
+  --sidebar-border: oklch(0.75 0 0);
+  --input: oklch(0.6 0 0);
+  --ring: oklch(0.45 0 0);
+  --sidebar-ring: oklch(0.45 0 0);
+  --success: oklch(0.48 0.14 149.214);
+  --warning: oklch(0.48 0.12 58.318);
+  --skill: oklch(0.5 0.27 302.321);
+}
+
+:root[data-contrast="more"][data-theme="dark"] {
+  --foreground: oklch(1 0 0);
+  --card-foreground: oklch(1 0 0);
+  --popover-foreground: oklch(1 0 0);
+  --sidebar-foreground: oklch(1 0 0);
+  --muted-foreground: oklch(0.87 0 0);
+  /* A light fill with dark words: only so do both stand out in the dark. */
+  --primary: oklch(0.78 0.11 264.376);
+  --primary-foreground: oklch(0.145 0 0);
+  --sidebar-primary: oklch(0.78 0.11 264.376);
+  --sidebar-primary-foreground: oklch(0.145 0 0);
+  --secondary: oklch(0.37 0.006 286.033);
+  --destructive: oklch(0.72 0.18 22.216);
+  --destructive-ink: oklch(0.72 0.18 22.216);
+  --destructive-foreground: oklch(0.145 0 0);
+  --success: oklch(0.86 0.19 149.579);
+  --border: oklch(1 0 0 / 30%);
+  --sidebar-border: oklch(1 0 0 / 30%);
+  --input: oklch(1 0 0 / 40%);
+  --ring: oklch(0.75 0 0);
+  --sidebar-ring: oklch(0.75 0 0);
+}
+
 /* `static`: every token here reaches :root even when no utility uses it.
    Worker sheets read them with var() (the public inventory in
    packages/console-ui/token-names.mjs), and Tailwind would otherwise drop
    the ones it inlines, e.g. --shadow-floating in light mode. */
+:root {
+  /* More on how the chosen one is marked (`--color-selected*` in the theme
+     below). `initial` means that every part keeps its own: a chosen row in
+     a navigation column gets medium weight, one in a list stays as it was.
+     A value counts for all of them. */
+  --selected-weight: initial;
+  --selected-ink: initial;
+  /* The text of everything beside it that can be chosen: rows, entries, tabs
+     and segments. What can't be chosen now stays paler. */
+  --row-ink: initial;
+  /* How wide the content of a page may get. `initial` leaves every page its
+     own width: its sheet says `max-width: var(--page-width, 1040px)`. */
+  --page-width: initial;
+  /* How wide the bar at the start of a chosen row is (lists, trees and
+     navigation). */
+  --selected-bar: 0px;
+  /* `hidden` takes the tick beside a chosen entry away. */
+  --selected-tick: initial;
+}
+
 @theme static {
   /* The three design-system families (defined on :root above): Inter for
      humans, Geist Mono for machines, Georgia where prose asks for serif. */
@@ -325,6 +458,20 @@
   --color-dialog-surface: var(--popover);
   --color-dialog-edge: color-mix(in oklab, var(--foreground) 10%, transparent);
   --color-control-edge: var(--input);
+  /* The line between two rows of a table, a settings list or a phone sheet,
+     and between two groups of a menu: `transparent` leaves the space to separate them. */
+  --color-row-line: var(--border);
+
+  /* ── The chosen one ───────────────────────────────────────────────────
+     How a row, tab, chip or segment shows that it is the chosen one. Its
+     own tokens rather than `surface-selected`, which an open menu's button
+     and a pressed toggle use as well. The weight, the ink, the bar and the
+     tick are the `--selected-*` properties below. */
+  --color-selected: var(--color-surface-selected);
+  --color-selected-hover: var(--color-surface-active);
+  --color-selected-edge: var(--border);
+  /* The line under a chosen tab and the bar at the start of a chosen row. */
+  --color-selected-line: var(--color-ink);
 
   /* The console's accent is a FILL (live state, gauges, primary actions,
      with `accent-fg` type on it): the design-system `primary`. shadcn's own
@@ -381,6 +528,15 @@
      fill, a border, or body text. */
   --color-workdir: var(--chart-2);
   --color-workdir-muted: color-mix(in oklab, var(--chart-2) 12%, transparent);
+  /* The focus ring and the five chart colours, for a page's own charts too.
+     Not in the inline theme below: what stands there is a variable on the page
+     only while something of the console's happens to use it as one. */
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
   /* ── Glyph tones ──────────────────────────────────────────────────────
      Identity tints for a 16px glyph beside a label — the agent-profile
      color in the conversation tree, a folder or scope mark in a worker's
@@ -669,6 +825,23 @@
   --spacing-control-lg: 2.25rem;
   --spacing-control-touch: 2.75rem;
 
+  /* ── Row heights ──────────────────────────────────────────────────────
+     How tall a row in a list is, apart from the controls inside it. A row's
+     own padding follows, so a lower value really gives lower rows; a row
+     never gets lower than its text. `h-row-md`, `min-h-row-lg`; worker CSS
+     as `var(--spacing-row-lg)`.
+       sm 28    menus, trees, small navigation
+       md 32    navigation columns
+       lg 36    lists, selects
+       xl 48    settings (on phones they keep their own, taller rows) */
+  --spacing-row-sm: 1.75rem;
+  --spacing-row-md: 2rem;
+  --spacing-row-lg: 2.25rem;
+  --spacing-row-xl: 3rem;
+  /* Between two rows of a list, and between two groups of rows. */
+  --spacing-row-gap: 0.25rem;
+  --spacing-group-gap: 0.25rem;
+
   --spacing-gutter: 24px;
   --spacing-section-x: 36px;
   --spacing-section-y: 80px;
@@ -825,6 +998,56 @@
     --syntax-literal-style: italic;
     --syntax-punctuation: var(--color-ink-ghost);
     --syntax-comment: var(--color-ink-ghost);
+  }
+
+  /* The mark's background on a build that isn't a stable release
+     (components/workspace/StageArt.tsx). T3 Code's colours, the darker set in
+     both themes, so that the white word on them can be read. */
+  :root {
+    --stage-ink: oklch(1 0 0);
+    --stage-art-top: oklch(0.581473 0.149124 256.9);
+    --stage-art-mid: oklch(0.456509 0.159377 261.945);
+    --stage-art-bottom: oklch(0.291327 0.136578 267.649);
+    --stage-art-highlight: oklch(0.951597 0.037289 215.482);
+    --stage-art-secondary: oklch(0.794668 0.12136 235.46);
+    --stage-art-tertiary: oklch(0.678991 0.170261 275.365);
+    --stage-art-line: oklch(0.959666 0.029238 218.179);
+    --stage-art-celeste-highlight: oklch(0.968763 0.045822 196.42);
+    --stage-art-celeste-secondary: oklch(0.827395 0.126071 211.26);
+    --stage-art-violet-highlight: oklch(0.895381 0.053248 286.447);
+    --stage-art-grid-line: oklch(0.966822 0.01757 239.99);
+    --stage-night-top: oklch(0.283792 0.117327 297.201);
+    --stage-night-mid: oklch(0.227147 0.086086 277.99);
+    --stage-night-bottom: oklch(0.200528 0.055699 261.216);
+    --stage-night-highlight: oklch(0.707246 0.157418 252.091);
+    --stage-night-secondary: oklch(0.600473 0.182225 277.296);
+    --stage-night-tertiary: oklch(0.62583 0.210886 305.994);
+    --stage-night-line: oklch(0.938794 0.029114 273.103);
+    --stage-night-glow-highlight: oklch(0.553749 0.176543 271.958);
+    --stage-night-glow-secondary: oklch(0.345571 0.117466 273.568);
+    --stage-night-sparkle: oklch(0.880867 0.057747 269.011);
+  }
+
+  /* The corner's colours run out under the tabs. */
+  .stage-spread {
+    mask-image: linear-gradient(to right, black 40%, transparent);
+  }
+
+  [dir="rtl"] .stage-spread {
+    mask-image: linear-gradient(to left, black 40%, transparent);
+  }
+
+  .stage-sunrise {
+    --stage-night-top: oklch(0.597533 0.120694 43.455);
+    --stage-night-mid: oklch(0.437763 0.101287 34.86);
+    --stage-night-bottom: oklch(0.264269 0.055858 26.548);
+    --stage-night-highlight: oklch(0.705592 0.137369 43.176);
+    --stage-night-secondary: oklch(0.560789 0.10645 42.953);
+    --stage-night-tertiary: oklch(0.476228 0.106656 24.165);
+    --stage-night-line: oklch(0.945058 0.033906 58.824);
+    --stage-night-glow-highlight: var(--stage-night-highlight);
+    --stage-night-glow-secondary: var(--stage-night-secondary);
+    --stage-night-sparkle: var(--stage-night-highlight);
   }
 
   html,
@@ -1063,11 +1286,12 @@
 
 .configuration-surface .iii-ui-settings-row + .iii-ui-settings-row,
 .configuration-surface .iii-ui-settings-list[data-dividers="all"] > * + * {
-  border-top-color: var(--border);
+  border-top-color: var(--color-row-line);
 }
 
 .configuration-surface .iii-ui-settings-row__inner {
-  min-height: 4.5rem;
+  /* 72px: half as tall again as a settings row elsewhere. */
+  min-height: calc(var(--spacing-row-xl) * 1.5);
   gap: 1.5rem;
   padding: 1.25rem 0;
 }
@@ -1119,7 +1343,7 @@
   .iii-ui-settings-list[data-dividers="all"]
   > *
   + * {
-  border-top-color: var(--border);
+  border-top-color: var(--color-row-line);
 }
 
 [data-theme="dark"] .configuration-surface .iii-ui-segmented {
@@ -1517,17 +1741,123 @@
   }
 }
 
-@keyframes pulse-dot {
-  0% {
-    box-shadow: 0 0 0 0 var(--pulse-dot-color, var(--color-accent));
-  }
-  100% {
-    box-shadow: 0 0 0 8px transparent;
+/* The rings of the dots and the square below grow and fade as an element of
+   their own. As a shadow each frame repainted the page, for as long as one of
+   them was on it. */
+@layer base {
+  :where(.pulse-dot, .live-dot, .pulse-square) {
+    position: relative;
   }
 }
 
+@keyframes pulse-ring {
+  from {
+    opacity: var(--ring-from, 1);
+    transform: scale(var(--ring-scale));
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+/* A diff's colours where the person chose others than the console's green and
+   red (Settings, Diffs; `lib/diff-colors.ts` sets the attribute). Without a
+   choice nothing is set, and each place falls back to the tone it had. T3
+   Code's blue and orange, the light orange a step darker to read as text. */
+:root[data-diff-color-scheme="blue-orange"] {
+  --diff-addition: oklch(54.6% 0.245 262.881);
+  --diff-deletion: oklch(55.3% 0.195 38.402);
+  /* Behind a word, in place of `--color-ok-muted` and `--color-alert-muted`. */
+  --diff-addition-muted: color-mix(
+    in oklab,
+    var(--diff-addition) 12%,
+    transparent
+  );
+  --diff-deletion-muted: color-mix(
+    in oklab,
+    var(--diff-deletion) 12%,
+    transparent
+  );
+}
+
+/* Not `light-dark()`: inside a diff's own tree that took the dark ones. */
+:root[data-diff-color-scheme="blue-orange"][data-theme="dark"] {
+  --diff-addition: oklch(70.7% 0.165 254.624);
+  --diff-deletion: oklch(75% 0.183 55.934);
+}
+
+@utility text-diff-addition {
+  color: var(--diff-addition, var(--color-ok));
+}
+
+@utility text-diff-deletion {
+  color: var(--diff-deletion, var(--color-alert-strong));
+}
+
+@utility bg-diff-addition {
+  background-color: color-mix(
+    in oklab,
+    var(--diff-addition, var(--color-ok)) 5%,
+    transparent
+  );
+}
+
+/* The text of a row one can choose, and of the chosen one: a style's
+   `--row-ink` or `--selected-ink`, else the colour named after it
+   (`ink-row-muted-foreground`), else whatever the row inherits. */
+@utility ink-row {
+  color: var(--row-ink, inherit);
+}
+
+/* A menu's or a select's entry: the chosen one points `--row-ink` and this
+   at the `--selected-*` tokens, so a caller's own class wins on it too. */
+@utility weight-row {
+  font-weight: var(--row-weight, inherit);
+}
+
+/* The first of two lines in a navigation row: medium at rest, and the weight a
+   style gives the chosen one. */
+@utility weight-nav-title {
+  font-weight: var(--font-weight-medium);
+
+  [data-active] > * > &,
+  [data-active] > & {
+    font-weight: var(--selected-weight, var(--font-weight-medium));
+  }
+}
+
+@utility ink-row-* {
+  color: var(--row-ink, --value(--color-*));
+}
+
+@utility ink-selected-* {
+  color: var(--selected-ink, --value(--color-*));
+}
+
 @utility pulse-dot {
-  animation: pulse-dot 1.6s ease-out infinite;
+  --ring-scale: 0.27;
+  &::after {
+    position: absolute;
+    inset: -8px;
+    border-radius: inherit;
+    background: var(--pulse-dot-color, var(--color-accent));
+    pointer-events: none;
+    content: "";
+    animation: pulse-ring 1.6s ease-out infinite;
+  }
+}
+
+/* The ring of an amber dot. */
+@utility pulse-dot-warn {
+  --pulse-dot-color: var(--color-warn);
+}
+
+/* While the theme or the contrast changes (`lib/at-once.ts`). */
+:root[data-colors-at-once],
+:root[data-colors-at-once] *:not([data-keeps-moving]),
+:root[data-colors-at-once] *::before,
+:root[data-colors-at-once] *::after {
+  transition: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1535,6 +1865,8 @@
     --motion-duration-fast: 0ms;
     --motion-duration-control: 0ms;
     --motion-duration-panel: 0ms;
+    /* Over the device's own choice, which is set on the element. */
+    --panel-duration: 0ms !important;
   }
 
   *,
@@ -1548,8 +1880,8 @@
     transition-duration: 0.01ms !important;
   }
 
-  .pulse-dot {
-    animation: none;
+  .pulse-dot::after {
+    content: none;
   }
 }
 
@@ -1568,52 +1900,57 @@
    pulse-dot, for the traces page's "still running" marks (LiveBadge, a
    pending trace row). The ring takes `--live-dot-color` (the traces page
    sets it to the warn amber: running is amber, finished is ok). */
-@keyframes live-dot {
-  0% {
-    box-shadow: 0 0 0 0
-      color-mix(
-        in oklab,
-        var(--live-dot-color, var(--color-ok)) 45%,
-        transparent
-      );
+@keyframes live-ring {
+  from {
+    opacity: 0.45;
+    transform: scale(0.33);
   }
-  70% {
-    box-shadow: 0 0 0 6px transparent;
-  }
-  100% {
-    box-shadow: 0 0 0 6px transparent;
+  70%,
+  to {
+    opacity: 0;
+    transform: scale(1);
   }
 }
 
+/* The ring is a layer of its own that only grows and fades: the browser runs
+   that without styling or painting the page again, for as long as it is live. */
 @utility live-dot {
-  animation: live-dot 2s var(--motion-ease-exit) infinite;
+  &::after {
+    position: absolute;
+    inset: -6px;
+    border-radius: inherit;
+    background: var(--live-dot-color, var(--color-ok));
+    pointer-events: none;
+    content: "";
+    animation: live-ring 2s var(--motion-ease-exit) infinite;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .live-dot {
-    animation: none;
+  .live-dot::after {
+    content: none;
   }
 }
 
 /* Square sibling of pulse-dot — same accent, same 1.6s ease-out cadence,
    tuned 6px spread for 28×28 chrome buttons so the expanding ring keeps
    square geometry instead of co-opting the dot vocabulary. */
-@keyframes pulse-square {
-  0% {
-    box-shadow: 0 0 0 0 var(--color-accent);
-  }
-  100% {
-    box-shadow: 0 0 0 6px transparent;
-  }
-}
-
 @utility pulse-square {
-  animation: pulse-square 1.6s ease-out infinite;
+  --ring-scale: 0.7;
+  &::after {
+    position: absolute;
+    inset: -6px;
+    border-radius: inherit;
+    background: var(--color-accent);
+    pointer-events: none;
+    content: "";
+    animation: pulse-ring 1.6s ease-out infinite;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .pulse-square {
-    animation: none;
+  .pulse-square::after {
+    content: none;
   }
 }
 
@@ -1626,6 +1963,13 @@
   100% {
     opacity: 0;
   }
+}
+
+/* Every character in the order it is written, also beside right-to-left
+   letters. */
+@utility written-order {
+  direction: ltr;
+  unicode-bidi: bidi-override;
 }
 
 @utility blink {
@@ -1695,6 +2039,14 @@
 
 @utility wiggle {
   animation: wiggle 3s ease-in-out infinite;
+}
+
+/* A pane's width, set at every move while a divider is dragged. Not inherited:
+   otherwise each move restyles everything inside the panes. */
+@property --panel-grow {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
 }
 
 /* Workspace panels use presence motion rather than a permanent transition:
@@ -1776,22 +2128,24 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .workspace-panel-enter-left > .workspace-panel-surface {
-    animation: workspace-panel-surface-enter-left var(--motion-duration-panel)
+    animation: workspace-panel-surface-enter-left var(--panel-duration)
       var(--motion-ease-enter) both;
   }
 
   .workspace-panel-enter-right > .workspace-panel-surface {
-    animation: workspace-panel-surface-enter-right var(--motion-duration-panel)
+    animation: workspace-panel-surface-enter-right var(--panel-duration)
       var(--motion-ease-enter) both;
   }
 
   .workspace-panel-exit-left > .workspace-panel-surface {
-    animation: workspace-panel-surface-exit-left var(--motion-duration-control)
+    animation: workspace-panel-surface-exit-left
+      min(var(--motion-duration-control), var(--panel-duration))
       var(--motion-ease-exit) both;
   }
 
   .workspace-panel-exit-right > .workspace-panel-surface {
-    animation: workspace-panel-surface-exit-right var(--motion-duration-control)
+    animation: workspace-panel-surface-exit-right
+      min(var(--motion-duration-control), var(--panel-duration))
       var(--motion-ease-exit) both;
   }
 
@@ -1807,25 +2161,25 @@
 @media (min-width: 640px) and (prefers-reduced-motion: no-preference) {
   .workspace-panel-enter-left,
   .workspace-panel-enter-right {
-    animation: workspace-panel-expand var(--motion-duration-panel)
+    animation: workspace-panel-expand var(--panel-duration)
       var(--motion-ease-standard) both;
     will-change: flex-grow, min-width;
   }
 
   .workspace-panel-exit-left,
   .workspace-panel-exit-right {
-    animation: workspace-panel-collapse var(--motion-duration-panel)
+    animation: workspace-panel-collapse var(--panel-duration)
       var(--motion-ease-standard) both;
     will-change: flex-grow, min-width;
   }
 
   .workspace-panel-divider-enter {
-    animation: workspace-panel-divider-expand var(--motion-duration-panel)
+    animation: workspace-panel-divider-expand var(--panel-duration)
       var(--motion-ease-standard) both;
   }
 
   .workspace-panel-divider-exit {
-    animation: workspace-panel-divider-collapse var(--motion-duration-panel)
+    animation: workspace-panel-divider-collapse var(--panel-duration)
       var(--motion-ease-standard) both;
   }
 }
@@ -2302,7 +2656,8 @@
 /* viewport: phone chrome — the phone composer */
 @media (max-width: 639px) {
   .composer-editor[data-composer-height-ready] {
-    transition-property: height, min-height, padding-bottom;
+    /* Never min-height: `composer-height.ts` would measure it on its way. */
+    transition-property: height, padding-bottom;
   }
 
   /* In a conversation the field rests at one line (focused or not, so
@@ -2426,20 +2781,12 @@
   --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);
-  --color-muted-foreground: var(--muted-foreground);
   --color-accent-foreground: var(--color-accent-fg);
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
   --color-destructive-ink: var(--destructive-ink);
   --color-border: var(--border);
   --color-input: var(--input);
-  --color-ring: var(--ring);
-  --color-chart-1: var(--chart-1);
-  --color-chart-2: var(--chart-2);
-  --color-chart-3: var(--chart-3);
-  --color-chart-4: var(--chart-4);
-  --color-chart-5: var(--chart-5);
-  --color-sidebar: var(--sidebar);
   --color-sidebar-foreground: var(--sidebar-foreground);
   --color-sidebar-primary: var(--sidebar-primary);
   --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
@@ -2489,6 +2836,21 @@
   }
 }
 
+/* On a phone the chat list (`data-phone-list`) or a page's open drawer takes
+   the width the overlays float over, so they stay out of sight until it is
+   gone: they would cover its rows and take their taps. One in a tab or panel
+   that is not showing doesn't count. */
+@media (max-width: 639px) {
+  body:has(
+      :is([data-phone-list], [data-drawer="open"]):not(
+          :is([aria-hidden="true"], [data-phone-hidden]) *
+        )
+    )
+    [data-ext-overlays] {
+    visibility: hidden;
+  }
+}
+
 /* The project folder mark's gradient stops (ProjectDot): the swatch's two
    ends, set per instance as --folder-top / --folder-bottom. */
 .project-folder-stop-top {
@@ -2519,4 +2881,10 @@
 .app-safe-top {
   box-sizing: content-box;
   padding-top: env(safe-area-inset-top, 0px);
+}
+
+/* A popup of a workspace that is mounted but not on screen: its DOM is in the
+   body, outside the hidden pane (components/workspace/kept-workspaces.tsx). */
+[data-out-of-sight] {
+  display: none !important;
 }

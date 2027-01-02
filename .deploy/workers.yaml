@@ -91,6 +91,44 @@ workers:
         outputs:
         - dist
     publish: true
+  android:
+    source:
+      path: android
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: android
+      targets:
+      - aarch64-apple-darwin
+      - x86_64-apple-darwin
+      - x86_64-unknown-linux-gnu
+      - x86_64-unknown-linux-musl
+      - aarch64-unknown-linux-gnu
+      windows_exception: new worker; keeps emulators in Unix process groups and has not been tried on Windows
+      frontends:
+      - workspace_root: .
+        source_path: android/ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
+    publish: true
   approval-gate:
     source:
       path: approval-gate
@@ -122,6 +160,18 @@ workers:
         - build
         outputs:
         - dist
+    publish: true
+  atlassian:
+    source:
+      path: atlassian
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: atlassian
+      targets: *id001
     publish: true
   bridge:
     source:
@@ -733,6 +783,44 @@ workers:
       - tsconfig.json
       - iii.worker.yaml
     publish: false
+  devices:
+    source:
+      path: devices
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: devices
+      targets:
+      - aarch64-apple-darwin
+      - x86_64-apple-darwin
+      - x86_64-unknown-linux-gnu
+      - x86_64-unknown-linux-musl
+      - aarch64-unknown-linux-gnu
+      windows_exception: new worker; has not been tried on Windows
+      frontends:
+      - workspace_root: .
+        source_path: devices/ui
+        runtime:
+          name: node
+          version: 22.20.0
+        package_manager:
+          name: pnpm
+          version: 11.13.1
+        lockfile: pnpm-lock.yaml
+        install_command:
+        - pnpm
+        - install
+        - --frozen-lockfile
+        build_command:
+        - pnpm
+        - run
+        - build
+        outputs:
+        - dist
+    publish: true
   devin:
     source:
       path: devin
@@ -2269,6 +2357,18 @@ workers:
       binary: secrets
       targets: *id001
     publish: true
+  oauth:
+    source:
+      path: oauth
+      package_manifest: Cargo.toml
+    artifact:
+      kind: rust-binary
+      toolchain:
+        name: rust
+        version: 1.97.1
+      binary: oauth
+      targets: *id001
+    publish: true
   # Deprecated: the code stays, but publish: false keeps it out of per-worker CI and releases.
   security-scan:
     source:
@@ -2744,7 +2844,7 @@ workers:
         version: 1.97.1
       binary: home
       targets: *id001
-    publish: false
+    publish: true
   palette:
     source:
       path: palette
@@ -2783,6 +2883,7 @@ workers:
       - dist/bundle/index.mjs
       - dist/bundle/result.schema.json
       - dist/bundle/page.js
+      - dist/bundle/page-body.js
       - dist/bundle/styles.css
       - dist/SKILL.md
       - iii.worker.yaml

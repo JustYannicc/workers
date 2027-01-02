@@ -58,8 +58,8 @@ npx skills add iii-hq/iii --all
 
 [`kits/`](kits/) holds kits: agent profiles, skills and the workers they need,
 installed together through `iii-directory` (see [Kits](iii-directory/README.md#kits)).
-Current kits: [`base`](kits/base/), the Default agent profile and the `iii-backend`
-skill every engine with `iii-directory` starts from, [`deepwork`](kits/deepwork/),
+Current kits: [`base`](kits/base/), the Default agent profile and the `babysit` and
+`iii-backend` skills every engine with `iii-directory` starts from, [`deepwork`](kits/deepwork/),
 dynamic multi-agent workflows on the kanban board, the [`workflow` kit](kits/workflow/),
 the same ticket strategy with every wave run by the `workflow` worker, and
 [`app-skills`](kits/app-skills/),
@@ -142,10 +142,11 @@ to the iii app.
 | [`pubsub`](pubsub/) | Rust | **Deprecated**, scheduled for removal — topic-based publish/subscribe: registers the `publish` function, which subscribers observe with a filter on `input.topic`. New code observes a worker-owned event function instead, or uses `queue` when delivery must not be lost. |
 | [`cron`](cron/) | Rust | Cron schedules — keeps the ones saved with `cron::schedules::create`, each in its own timezone and with a record of its runs, and hosts `cron::on-tick`; a function that observes it with `{ expression }` as args runs on every fire of that expression, at the next matching UTC time. |
 | [`http`](http/) | Rust | Exposes functions as HTTP endpoints — hosts `http::on-request`; each observer declares a route as args and its target answers the matched requests, with path params, per-route and global middleware, CORS, and chunked streaming responses. |
-| [`web`](web/) | Rust | Outbound HTTP(S) client on the bus — `web::fetch` returns a parsed `{ ok, status, headers, body }` envelope with size/timeout caps and server-side SSRF protection; the network counterpart to `shell::exec` in `ide`. |
+| [`web`](web/) | Rust | Outbound HTTP(S) client on the bus — `web::fetch` returns a parsed `{ ok, status, headers, body }` envelope with size/timeout caps and server-side SSRF protection; the network counterpart to `shell::exec` in `ide`. `web::page::watch` tells a chat when a website changed. |
 | [`email`](email/) | Rust | SMTP send and real-time IMAP read with `IDLE` push (`email::send`, `email::list`, `email::get`, `email::search`, …); each inbound message is a call of `email::on-new-mail`, and a server without `IDLE` fails fast instead of falling back to polling. |
 | [`bridge`](bridge/) | Rust | Bridges two iii engines over a long-lived `iii-sdk` WebSocket connection — `expose` entries make local functions callable from the remote engine, and `forward` / `invoke` entries make remote functions callable from this one. |
 | [`secrets`](secrets/) | Rust | Local protected secret store — provider keys and other credentials encrypted under a master key kept outside the project (`secret://NAME`) or kept in the project's `.env` (`env://NAME`), referenced from versioned configuration and resolved only by the workers each secret allowlists; `secrets::on-changed` reports rotations and `.env` edits. |
+| [`oauth`](oauth/) | Rust | OAuth sign-ins for other workers — signs a person in to Google, Microsoft and other providers, keeps the tokens fresh, and hands a short-lived access token (`auth::get_token`) to the workers each token names, such as `email` and `tailscale`; renewal tokens stay in `secrets`. |
 | [`tailscale`](tailscale/) | Rust | Tailscale as an iii worker — the `tailscale` CLI as 38 typed `tailscale::*` functions (connectivity, peers, exit nodes, preferences, Serve and Funnel publishing, Taildrop, certificates, Taildrive, accounts, tailnet lock, updates) with a Console page: links as QR codes, devices, network diagnostics, settings. |
 | [`tmux`](tmux/) | Rust | tmux sessions and windows as `tmux::*` functions — list, create, rename, select and kill; per pane, the agent CLI running there (Claude Code, Codex, …) as working / waiting / idle, the `iii compose` stack with its engine and worker ports, and every listening port traced to its pane; plus a Console page whose terminal is a live tmux client. |
 | [`ui-runtime`](ui-runtime/) | Rust | Workers' native-UI scripts run on the engine, for the iii app on iPhone and iPad, which runs no JavaScript — one sandboxed QuickJS VM per open screen (`ui-runtime::open`, `post`, `renew`, `close`), the same C and the same limits as the app's own VM, its batches streamed back through `ui-runtime::on-vm-event`. |
@@ -157,8 +158,11 @@ to the iii app.
 | [`a2ui`](a2ui/) | Rust | **Deprecated**, no longer maintained — A2UI v0.9.1 generative interfaces for Harness sessions — `a2ui::generate` turns compact intent into validated declarative surfaces, persists them per conversation, renders them inline in chat and on an injectable Console page, and routes user actions back into the originating session. |
 | [`computer`](computer/) | Rust | Full-desktop computer use — start a session on this machine, a sandboxed desktop, or a remote one, screenshot it, click and type by coordinate, and stream the live screen into the console. |
 | [`ios-simulator`](ios-simulator/) | Rust | iOS Simulators on a Mac — create, boot and watch simulators live in the console as an iPhone you drive with multi-touch (tap, swipe, pinch), hardware buttons and the keyboard; screenshots and recordings; one Mac serves many tenants, each with its own isolated device set and media. |
+| [`android`](android/) | Rust | Android emulators — start and watch this machine's virtual devices live, and drive them with touch, buttons and typing. Real phones are never touched. |
+| [`devices`](devices/) | Rust | Simulators and emulators of other computers — open a fresh iPhone, iPad or Android device from a [Simlock](https://github.com/callstackincubator/simlock) pool, watch it live in the console, touch it, type, start apps, and give it back; the pool's token stays in `secrets`. |
 | [`worktree`](worktree/) | Rust | **Deprecated**, no longer maintained — Git worktree lifecycle for parallel agents — `worktree::*` mint, claim, and track isolated worktrees per repo, emit six lifecycle events (`worktree::on-*`), and land branches back through a per-repo FIFO queue (rebase, test gate, ff-only merge). |
 | [`github`](github/) | Rust | GitHub CLI (`gh`) as an iii worker — typed `github::pr/issue/repo/run/workflow/release/search::*` functions, what waits for you across repositories (`github::pending`), the artifacts of a pull request, a native UI for the iii app, plus `github::exec` argv passthrough and `github::api` for any GitHub REST endpoint. |
+| [`atlassian`](atlassian/) | Rust | Jira Cloud as `atlassian::jira::*` functions, as the person whose API token it has — find and read issues, comments, people, projects, boards and sprints; create, change and move issues and comment on them, each of which asks first; the token stays in `secrets`. |
 | [`tunnel`](tunnel/) | Rust | Expiring, durable leases on operator-authorized public tunnels: in-process OpenTunnel (default, stable URL, no binary) or cloudflared Quick Tunnel child processes — `tunnel::acquire` / `release` / `status`, and `tunnel::on-changed` to observe lease changes. Replaces `quick-tunnel`. |
 | [`sandbox-libkrun`](sandbox-libkrun/) | Rust | libkrun sandbox adapter — runs sandboxes and worker VMs as libkrun microVMs on the engine's host: the engine's `sandbox::*` router forwards each call as `sandbox-libkrun::<operation>`, and Compose boots `package://` and `path://` VM workers through `sandbox-libkrun::worker::*`. |
 | [`sandbox-code-runner`](sandbox-code-runner/) | Rust | Run Node.js and Python in iii-sandbox microVMs — run code, register bus functions from working source, and tear down runtimes on demand. |
@@ -323,6 +327,14 @@ over the whole repo: it fails on the retired observer wording ("arm a wake",
 Justified exceptions go in
 [`scripts/terminology-allowlist.txt`](scripts/terminology-allowlist.txt).
 
+The `file-size` job runs [`.github/scripts/file_size.py`](.github/scripts/file_size.py)
+on what a pull request changes and warns when a source file goes over 500
+lines, or is over it already and grows. Test files and inline `#[cfg(test)]`
+blocks don't count. On a branch, after committing:
+`python3 .github/scripts/file_size.py --base "$(git merge-base origin/main HEAD)"`.
+A file that is better left whole goes in
+[`file_size_exceptions.txt`](.github/scripts/file_size_exceptions.txt) with the reason.
+
 The `pr-checks` job additionally enforces, per changed worker: `README.md`
 present, the private build entry and public `iii.worker.yaml` valid,
 `tests/` non-empty, and the package version not behind the PR base. It also
@@ -356,8 +368,10 @@ registered interface, and uploads only immutable, content-addressed bytes:
 
 Release Control reads that manifest and publishes the Registry version, moves
 the `@next` or `@latest` channel by compare-and-swap, creates the versioned
-GitHub release and tags the image. No workflow here knows a version, a channel
-or a Release Control endpoint.
+GitHub release and tags the image. Before building, use
+[`prepare-release.yml`](.github/workflows/prepare-release.yml) to record the
+exact release version in the source commit. Deploy that commit at the same
+version in Release Control.
 
 Step-by-step (variants, troubleshooting, rollback):
 [`docs/sops/release.md`](docs/sops/release.md).

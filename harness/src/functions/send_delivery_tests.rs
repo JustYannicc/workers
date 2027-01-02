@@ -7,12 +7,20 @@ use std::sync::{Arc, Mutex};
 
 #[path = "send_held_tests.rs"]
 mod held;
+#[path = "held_queue_tests.rs"]
+mod held_queue;
 #[path = "send_line_tests.rs"]
 mod line;
+#[path = "send_marked_tests.rs"]
+mod marked;
 #[path = "send_sender_tests.rs"]
 mod sender;
+#[path = "stands_alone_tests.rs"]
+mod stands_alone;
 #[path = "stop_stopper_tests.rs"]
 mod stopper;
+#[path = "spawn_worktree_turn_tests.rs"]
+mod worktree;
 
 const NO_REPLY: &str = "__no_reply__";
 
@@ -45,8 +53,14 @@ struct Data {
     /// `session::list`'s children by parent, for `harness::stop`'s tree walk.
     children: BTreeMap<String, Vec<String>>,
     gone: bool,
+    /// The entry whose append fails.
+    fail_append_of: Option<&'static str>,
     /// A function that fails for as long as it is named here.
     down: Option<&'static str>,
+    /// A function that never answers for as long as it is named here.
+    unanswered: Option<&'static str>,
+    /// The state scope that cannot be listed for as long as it is named here.
+    unlisted: Option<&'static str>,
     /// The conversation each fork was copied from.
     forked_from: BTreeMap<String, String>,
     delete_on_append: bool,
@@ -56,11 +70,16 @@ struct Data {
     /// The stored `harness` `session::get` and `session::ensure` answer;
     /// unset, the field is absent.
     harness: Value,
+    /// The harness `session::create` was given, by session: such a session
+    /// answers that one instead of `harness`.
+    created_in: BTreeMap<String, Value>,
     /// Budget-ledger writes to time out next: true, the write landed and only
     /// its answer was lost.
     time_out_ledger_sets: Vec<bool>,
     /// `router::models::get`'s model; unset, the lookup fails as before.
     model: Value,
+    /// `router::provider::list`'s; unset, the router is away.
+    providers: Value,
     /// `directory::agents::get` answers by id; unset, the directory is down.
     profiles: Value,
     /// Calls that never get an answer: the function and the session it names,
@@ -75,6 +94,8 @@ struct Data {
     stored_prompt: Option<&'static str>,
     /// What happens elsewhere while the next call of this function is on its way.
     meanwhile: Option<(&'static str, Meanwhile)>,
+    /// What a function answers, before anything else here is asked.
+    answers: BTreeMap<&'static str, Value>,
 }
 type Meanwhile = Box<dyn FnOnce(&mut Data) + Send>;
 impl Data {
@@ -87,6 +108,10 @@ impl Data {
             metadata["parent_session_id"] = json!(parent);
         }
         metadata
+    }
+
+    fn harness_of(&self, session: &str) -> &Value {
+        self.created_in.get(session).unwrap_or(&self.harness)
     }
 
     fn get(&self, scope: &str, key: &str) -> Value {
@@ -113,6 +138,9 @@ impl Data {
                 return Err("queue unavailable".into());
             }
             return Ok(json!({"message_receipt_id":"inert"}));
+        }
+        if let Some(answer) = self.answers.get(function) {
+            return Ok(answer.clone());
         }
         let scope = p["scope"].as_str().unwrap_or_default();
         let key = p["key"].as_str().unwrap_or_default();
@@ -174,6 +202,9 @@ impl Data {
                 self.fail_lists -= 1;
                 Err("binding list unavailable".into())
             }
+            "state::list" | "harness::state::list" if self.unlisted == Some(scope) => {
+                Err("list unavailable".into())
+            }
             "state::list" | "harness::state::list" => Ok(json!(
                 self.state
                     .iter()
@@ -209,7 +240,7 @@ impl Data {
                         metadata[key] = value.clone();
                     }
                 }
-                let mut meta = json!({"session_id":session,"metadata":metadata,"harness":self.harness,"forked_from":self.forked_from.get(session)});
+                let mut meta = json!({"session_id":session,"metadata":metadata,"harness":self.harness_of(session),"forked_from":self.forked_from.get(session)});
                 if let Some(title) = self.titles.get(session) {
                     meta["title"] = json!(title);
                 }
@@ -221,9 +252,13 @@ impl Data {
                 Ok(json!({}))
             }
             "session::ensure" => Ok(
-                json!({"created":false,"meta":{"session_id":session,"metadata":self.of_child(session, &json!({})),"harness":self.harness}}),
+                json!({"created":false,"meta":{"session_id":session,"metadata":self.of_child(session, &json!({})),"harness":self.harness_of(session)}}),
             ),
-            "session::create" => Ok(json!({"session_id":"created-child"})),
+            "session::create" => {
+                let harness = p["harness"].clone();
+                self.created_in.insert("created-child".into(), harness);
+                Ok(json!({"session_id":"created-child"}))
+            }
             "session::list" => {
                 let parent = p["metadata"]["parent_session_id"]
                     .as_str()
@@ -258,10 +293,12 @@ impl Data {
                     return Err("session append unavailable".into());
                 }
                 let id = p["entry_id"].as_str().ok_or("entry id missing")?;
+                if self.fail_append_of == Some(id) {
+                    return Err("session append unavailable".into());
+                }
                 let entries = self.messages.entry(session.into()).or_default();
                 if !entries.iter().any(|e| e["entry_id"] == id) {
-                    let mut entry =
-                        json!({"entry_id":id,"message":p["message"],"origin":p["origin"]});
+                    let mut entry = json!({"entry_id":id,"message":p["message"],"custom":p["custom"],"origin":p["origin"]});
                     if !p["sender"].is_null() {
                         entry["sender"] = p["sender"].clone();
                     }
@@ -270,6 +307,9 @@ impl Data {
                 Ok(json!({"entry_id":id}))
             }
             "router::models::get" if !self.model.is_null() => Ok(json!({"model":self.model})),
+            "router::provider::list" if !self.providers.is_null() => {
+                Ok(json!({"providers":self.providers}))
+            }
             "directory::agents::get" if !self.profiles.is_null() => {
                 Ok(self.profiles[p["id"].as_str().unwrap_or_default()].clone())
             }
@@ -340,6 +380,13 @@ impl Stack {
                     json!({"type":"functionregistered","id":request["id"],"namespace":"default","revision":revision,"local_dispatch":true,"observers":observers})
                 } else if request["type"] == "invokefunction" {
                     let function = request["function_id"].as_str().unwrap();
+                    {
+                        let mut data = shared.lock().unwrap();
+                        if data.unanswered == Some(function) {
+                            data.calls.push((function.into(), request["data"].clone()));
+                            continue;
+                        }
+                    }
                     let result =
                         shared
                             .lock()
@@ -468,6 +515,8 @@ async fn ask_idempotency_keys_are_reserved_for_in_process_delivery() {
             Some("ask:ask-target/q"),
             None,
         ),
+        crate::types::turn::Held::default(),
+        true,
     )
     .await
     .unwrap();
@@ -972,7 +1021,8 @@ async fn a_refired_notice_with_new_text_delivers_after_its_first_append_failed()
             session,
             notice("condition timed out"),
             Some(id),
-            Some(&origin)
+            Some(&origin),
+            crate::types::turn::Held::default()
         )
         .await
         .is_err()
@@ -985,6 +1035,7 @@ async fn a_refired_notice_with_new_text_delivers_after_its_first_append_failed()
         notice("condition function not found"),
         Some(id),
         Some(&origin),
+        crate::types::turn::Held::default(),
     )
     .await
     .unwrap();
@@ -1017,9 +1068,17 @@ async fn nobody_sits_in_front_of_a_turn_that_news_starts() {
         stack.reset(session, status).await;
         let news = AgentMessage::user_text("[notification] the build is done");
         let origin = json!({ "notification": true, "binding": "sub_1" });
-        inject(&stack.deps, session, news, Some("e_news"), Some(&origin))
-            .await
-            .unwrap();
+        let held = Held::default();
+        inject(
+            &stack.deps,
+            session,
+            news,
+            Some("e_news"),
+            Some(&origin),
+            held,
+        )
+        .await
+        .unwrap();
         assert_eq!(carries_on(session).await, expected, "{session}");
     }
 }
@@ -1258,10 +1317,16 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
             caller_holds_session_lock: false,
             skills_explicit: false,
             written_at: None,
+            by_person: false,
             keyed: false,
             inherits_prompt,
             budget_ledger: None,
             voice: None,
+            held: crate::types::turn::Held::default(),
+            spoken: false,
+            hold_on_restart: false,
+            after_turn: false,
+            model_follows: false,
         };
         seed_or_merge(&stack.deps, &cfg, "ext", stale.clone(), &d, false)
             .await
@@ -1300,10 +1365,16 @@ async fn a_send_after_a_turn_extended_itself_keeps_the_extension() {
         caller_holds_session_lock: false,
         skills_explicit: false,
         written_at: None,
+        by_person: false,
         keyed: false,
         inherits_prompt: true,
         budget_ledger: None,
         voice: None,
+        held: crate::types::turn::Held::default(),
+        spoken: false,
+        hold_on_restart: false,
+        after_turn: false,
+        model_follows: false,
     };
     seed_or_merge(&stack.deps, &cfg, "ext", other.clone(), &d, false)
         .await
@@ -1353,6 +1424,7 @@ async fn a_stale_running_turn_cannot_queue_into_a_deleted_session() {
         AgentMessage::user_text("answer"),
         Some("answer-entry"),
         None,
+        crate::types::turn::Held::default(),
     )
     .await
     .err()
@@ -1380,6 +1452,7 @@ async fn inject_never_runs_iii_on_a_foreign_session() {
         AgentMessage::user_text("[notification] fired"),
         Some("e_notice"),
         None,
+        crate::types::turn::Held::default(),
     )
     .await
     .err()
@@ -1491,6 +1564,8 @@ async fn session_deleted_purges_asks_and_queued_answers() {
     handle_ask(
         &stack.deps,
         request("s", "queued answer", Some("ask:s/q"), None),
+        crate::types::turn::Held::default(),
+        true,
     )
     .await
     .unwrap();
@@ -1757,6 +1832,71 @@ async fn a_session_whose_turn_finished_unmetered_joins_a_ledger_on_its_next_send
     assert_eq!(tokens.reserved, 15);
 }
 
+/// Prevents: a notification that a waiting turn reads without the limits it
+/// brings, because the delivery broke off between the two.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_turn_is_held_to_a_messages_limits_before_it_can_read_it() {
+    use crate::types::turn::{AtMost, Held};
+    for (status, at_most) in [
+        (TurnStatus::AwaitingFunctions, Some(AtMost::Ask)),
+        (TurnStatus::Completed, None),
+    ] {
+        let stack = Stack::new().await;
+        stack.reset("s", status).await;
+        stack.data.lock().unwrap().fail_appends = 1;
+        let tell = async || {
+            let message = AgentMessage::user_text("[notification] {}");
+            let held = Held::To(Some(AtMost::Ask));
+            inject(&stack.deps, "s", message, Some("e_1"), None, held).await
+        };
+        assert!(tell().await.is_err(), "the append failed");
+        let turn = crate::state::get_turn(&stack.deps.iii, "s", 1000).await;
+        assert_eq!(turn.unwrap().unwrap().at_most, at_most, "{status:?}");
+        tell().await.unwrap();
+        let turn = crate::state::get_turn(&stack.deps.iii, "s", 1000).await;
+        assert_eq!(turn.unwrap().unwrap().at_most, Some(AtMost::Ask));
+    }
+}
+
+/// A turn that asks first does so on whatever model it goes on, and the one the
+/// person starts next is as free as its session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_model_changes_nothing_about_a_turn_that_asks_first() {
+    use crate::types::turn::AtMost;
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Running).await;
+    let read = async || {
+        let turn = crate::state::get_turn(&stack.deps.iii, "s", 1000).await;
+        turn.unwrap().unwrap()
+    };
+    let mut turn = read().await;
+    turn.at_most = Some(AtMost::Ask);
+    crate::state::put_turn(&stack.deps.iii, &turn, 1000)
+        .await
+        .unwrap();
+    let say = async |text: &str| {
+        let request = json!({ "session_id": "s", "message": text, "model": "another",
+            "idempotency_key": text });
+        let request = serde_json::from_value::<SendRequest>(request).unwrap();
+        handle_call(&stack.deps, request).await.unwrap()
+    };
+    say("And the other one?").await;
+    let after = read().await;
+    assert_eq!(after.turn_id, turn.turn_id);
+    assert_eq!(after.asks_first(), Some(AtMost::Ask));
+
+    let mut ended = after;
+    ended.status = TurnStatus::Completed;
+    crate::state::put_turn(&stack.deps.iii, &ended, 1000)
+        .await
+        .unwrap();
+    let next = say("Now this.").await;
+    let fresh = read().await;
+    assert_eq!(fresh.turn_id, next.turn_id);
+    assert_ne!(fresh.turn_id, turn.turn_id);
+    assert_eq!(fresh.at_most, None);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_send_without_a_ledger_is_unchanged_for_any_caller() {
     let stack = Stack::new().await;
@@ -1779,6 +1919,94 @@ async fn a_send_without_a_ledger_is_unchanged_for_any_caller() {
             .iter()
             .any(|(_, payload)| payload["scope"] == LEDGER_SCOPE)
     );
+}
+
+/// Its message waits while a turn runs, and keeps its zone; a person's needs
+/// none there, it is the chat's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_schedules_waiting_message_keeps_its_time_zone() {
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Running).await;
+    for (key, zone, kept) in [
+        (None, "Asia/Tokyo", Some("Asia/Tokyo")),
+        (Some("p1"), "Europe/Paris", None),
+    ] {
+        let req = serde_json::from_value(json!({"session_id": "s", "message": "Which day is it?",
+            "model": "m", "idempotency_key": key, "options": {"time_zone": zone}}))
+        .unwrap();
+        let sent = Box::pin(handle_call(&stack.deps, req)).await.unwrap();
+        assert_eq!(sent.queued, Some(true));
+        let rows = crate::state::list_queued(&stack.deps.iii, "s", 1000);
+        let rows = rows.await.unwrap();
+        let row = rows
+            .iter()
+            .find(|row| row.written_at.is_some() == key.is_some());
+        assert_eq!(row.unwrap().time_zone.as_deref(), kept, "{key:?}");
+    }
+    let turn = crate::state::get_turn(&stack.deps.iii, "s", 1000);
+    let options = turn.await.unwrap().unwrap().options;
+    assert_eq!(options.time_zone.as_deref(), Some("Europe/Paris"));
+    assert_eq!(options.run_time_zone, None);
+}
+
+/// It took the chat's options before it had the session to itself: the zone in
+/// that copy is no news, and a newer one of the person's stays.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_notification_never_brings_an_older_time_zone_back() {
+    for status in [TurnStatus::Running, TurnStatus::Completed] {
+        let stack = Stack::new().await;
+        stack.reset("s", status).await;
+        let deps = &stack.deps;
+        let turn = || crate::state::get_turn(&deps.iii, "s", 1000);
+        let set = |zone: &'static str| async move {
+            let mut record = turn().await.unwrap().unwrap();
+            record.options.time_zone = Some(zone.into());
+            crate::state::put_turn(&deps.iii, &record, 1000)
+                .await
+                .unwrap();
+        };
+        set("Europe/Paris").await;
+        let busy = deps.locks.guard("s").await;
+        let notice = AgentMessage::user_text("[notification] done");
+        let fired = Box::pin(inject(
+            deps,
+            "s",
+            notice,
+            Some("e_n"),
+            None,
+            Default::default(),
+        ));
+        let (fired, ()) = tokio::join!(fired, async {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            set("Asia/Tokyo").await;
+            drop(busy);
+        });
+        fired.unwrap();
+        let options = turn().await.unwrap().unwrap().options;
+        assert_eq!(
+            options.time_zone.as_deref(),
+            Some("Asia/Tokyo"),
+            "{status:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_hears_that_nobody_knows_its_time_zone() {
+    let stack = Stack::new().await;
+    for (zone, unknown) in [
+        (json!("Europe/Paris"), None),
+        (json!("Paris"), Some("Paris")),
+        (json!(""), Some("")),
+        (Value::Null, None),
+    ] {
+        let req = serde_json::from_value(json!({"session_id": "s", "message": "Which day is it?",
+            "model": "m", "idempotency_key": format!("k{zone}"), "options": {"time_zone": zone}}))
+        .unwrap();
+        let sent = Box::pin(handle_call(&stack.deps, req)).await.unwrap();
+        assert!(sent.accepted);
+        assert_eq!(sent.unknown_time_zone.as_deref(), unknown, "{zone}");
+    }
 }
 
 /// Prevents: the turn loop charging a refusal that spent nothing, or charging
@@ -3411,10 +3639,16 @@ async fn deliver_on_ledger(
             caller_holds_session_lock: false,
             skills_explicit: false,
             written_at: None,
+            by_person: false,
             keyed: false,
             inherits_prompt: false,
             budget_ledger: Some(id),
             voice: None,
+            held: crate::types::turn::Held::default(),
+            spoken: false,
+            hold_on_restart: false,
+            after_turn: false,
+            model_follows: false,
         },
     )
     .await
@@ -3722,6 +3956,98 @@ mod child_reports {
             fired[0].1
         );
         assert!(stored_binding(&stack, "cr_t_call-1").await.is_none());
+    }
+
+    /// Prevents: a sub-agent's own rule waking the conversation above it, which
+    /// then goes on without asking.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_report_on_a_marked_turn_carries_its_mark() {
+        for at_most in [Some(crate::types::turn::AtMost::Ask), None] {
+            let stack = Stack::new().await;
+            park(&stack, "p").await;
+            observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+            let mut c = store_end(&stack, "p", "c", "completed", "42").await;
+            c.at_most = at_most;
+            put(&stack, &c).await;
+            observe_end(&stack, &c).await;
+            assert_eq!(fires(&stack, "p").len(), 1);
+            assert_eq!(stored(&stack, "p").await.at_most, at_most);
+        }
+    }
+
+    /// Prevents: the person writing to a sub-agent just before its report goes
+    /// out, and the report taking that turn's freedom.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_reports_mark_is_that_of_the_turn_it_tells_of() {
+        use crate::types::turn::AtMost;
+        let stack = Stack::new().await;
+        observe_report(&stack, "cr_t_call-1", "p", "c", Mode::All).await;
+        let report = stored_binding(&stack, "cr_t_call-1").await.unwrap();
+        let mark = async |ended: Option<&str>| {
+            crate::child_report::mark(&stack.deps, &report, ended).await
+        };
+        assert_eq!(mark(Some("t-c")).await, Some(AtMost::Ask), "no turn there");
+        let mut c = store_end(&stack, "p", "c", "completed", "42").await;
+        assert_eq!(mark(Some("t-c")).await, None);
+        c.at_most = Some(AtMost::Ask);
+        put(&stack, &c).await;
+        assert_eq!(mark(Some("t-c")).await, Some(AtMost::Ask));
+        c.turn_id = "t-next".into();
+        c.at_most = None;
+        put(&stack, &c).await;
+        assert_eq!(mark(Some("t-c")).await, Some(AtMost::Ask), "the next one");
+        assert_eq!(mark(None).await, Some(AtMost::Ask));
+        // An observer that is no report has none.
+        observe_own_session(&stack, "sub_own", "p").await;
+        let own = stored_binding(&stack, "sub_own").await.unwrap();
+        assert_eq!(
+            crate::child_report::mark(&stack.deps, &own, None).await,
+            None
+        );
+    }
+
+    /// What a rule collected while its turn ran goes out when that turn ends,
+    /// however it ends, and not before.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn collected_events_go_out_when_the_rules_turn_ends() {
+        let wait = |ms| tokio::time::sleep(std::time::Duration::from_millis(ms));
+        for status in [TurnStatus::Completed, TurnStatus::Failed] {
+            let stack = Stack::new().await;
+            stack.reset("s", TurnStatus::Running).await;
+            let mut turn = stored(&stack, "s").await;
+            turn.opened_by = Some("sub_1".into());
+            put(&stack, &turn).await;
+            let rule: crate::bindings::Binding = serde_json::from_value(json!({
+                "id": "sub_1", "owner": { "session_id": "s" }, "created_at": 0,
+                "target": { "function_id": crate::functions::SEND_ID },
+                "dedup_key": { "rule": { "text": "whenever it fails, look why" } },
+                "brake": { "held": { "events": ["{\"n\":1}", "{\"n\":2}"], "count": 2,
+                    "release_at": 1 } },
+            }))
+            .unwrap();
+            reserve(&stack, rule.clone()).await;
+            crate::functions::observer_deliver::schedule_release(&stack.deps, &rule);
+            for _ in 0..200 {
+                if stack.deps.turn_ends.waits("s", "sub_1") {
+                    break;
+                }
+                wait(10).await;
+            }
+            wait(200).await;
+            assert!(fires(&stack, "s").is_empty(), "its turn still runs");
+            assert!(
+                !stack.deps.collect_timers.is_armed("sub_1"),
+                "no timer asks"
+            );
+
+            turn.status = status;
+            turn.updated_at = AgentMessage::now_ms();
+            put(&stack, &turn).await;
+            crate::child_report::on_completed(&stack.deps, &turn, true, "completed");
+            let fired = fires_after_retry(&stack, "s", 1).await;
+            assert_eq!(fired.len(), 1, "{fired:?}");
+            assert!(fired[0].1.contains("\"collected\":2"), "{fired:?}");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4750,6 +5076,9 @@ mod child_reports {
         assert_eq!(keys.len(), 1, "{keys:?}");
         let b = stored_binding(&stack, &keys[0]).await.unwrap();
         assert_eq!(b.target.payload, Some(json!({"session_id": "acp-parent"})));
+        // The child is iii's, whoever runs its parent.
+        let data = stack.data.lock().unwrap();
+        assert_eq!(data.created_in["created-child"], "iii");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4989,8 +5318,19 @@ mod after_a_stop {
         // A new chat has no turn to take it from.
         req.model = Some("m".into());
         let direct = DeliveryChannel::Direct;
-        let send =
-            handle_with_delivery_lock(&stack.deps, req, false, direct, None, false, Some(at), None);
+        let held = Held::To(None);
+        let send = handle_with_delivery_lock(
+            &stack.deps,
+            req,
+            false,
+            direct,
+            None,
+            false,
+            false,
+            Some(at),
+            None,
+            held,
+        );
         Box::pin(send).await.unwrap()
     }
 
@@ -5014,7 +5354,7 @@ mod after_a_stop {
     }
 
     /// The turn waits for a function of another worker.
-    async fn waits_for_a_function(stack: &Stack) {
+    pub(super) async fn waits_for_a_function(stack: &Stack) {
         let mut record = turn(stack).await;
         record.status = TurnStatus::AwaitingFunctions;
         let call = json!({"state": "pending", "function_id": "test::slow"});
@@ -5148,9 +5488,16 @@ mod after_a_stop {
         let fire = async |entry_id: &str, binding: &str| {
             let fired = AgentMessage::user_text("[notification] fired");
             let origin = json!({"notification": true, "binding": binding});
-            inject(&stack.deps, "s", fired, Some(entry_id), Some(&origin))
-                .await
-                .unwrap();
+            inject(
+                &stack.deps,
+                "s",
+                fired,
+                Some(entry_id),
+                Some(&origin),
+                crate::types::turn::Held::default(),
+            )
+            .await
+            .unwrap();
         };
         let report = "cr_1";
         assert!(crate::child_report::is_report_id(report));
@@ -5864,10 +6211,16 @@ mod sent_again_after_a_crash {
                 caller_holds_session_lock: false,
                 skills_explicit: false,
                 written_at: Some(1),
+                by_person: false,
                 keyed: true,
                 inherits_prompt: true,
                 budget_ledger: None,
                 voice: None,
+                held: crate::types::turn::Held::default(),
+                spoken: false,
+                hold_on_restart: false,
+                after_turn: false,
+                model_follows: false,
             };
             let (outcome, _) = deliver(&stack.deps, &cfg, "s", options, copy)
                 .await
@@ -5919,5 +6272,119 @@ mod sent_again_after_a_crash {
         assert_eq!(turn(&stack).await.turn_id, again.turn_id);
         assert_eq!(turn(&stack).await.status, TurnStatus::Running);
         assert_eq!(transcript(&stack)[0], TEXT);
+    }
+}
+
+/// Prevents: a send that read "iii" before the chat moved to another harness,
+/// and then starts an iii turn, or leaves its message, in the chat that agent
+/// runs now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_on_its_way_starts_nothing_in_a_chat_that_has_moved() {
+    // With a folder, as the console sends, and without.
+    for options in [
+        json!({}),
+        json!({ "metadata": { "fs_scope": { "root": "/work" } } }),
+    ] {
+        let stack = Stack::new().await;
+        stack.reset("s", TurnStatus::Completed).await;
+        // The move, between the read of the route and the chat's lock.
+        let moves = |data: &mut Data| {
+            data.harness = json!("acp-two");
+            data.state
+                .remove(&(crate::state::TURN_SCOPE.to_string(), "s".to_string()));
+        };
+        stack.data.lock().unwrap().meanwhile =
+            Some(("harness::state::compare-and-set", Box::new(moves)));
+        let request = serde_json::from_value(json!({
+            "session_id": "s", "message": "hello", "model": "m", "options": options,
+        }))
+        .unwrap();
+        let error = handle(&stack.deps, request).await.unwrap_err();
+        assert!(
+            stack.data.lock().unwrap().meanwhile.is_none(),
+            "the chat moved while the send was on its way"
+        );
+        assert_eq!(error.rejected_code().as_deref(), Some("harness_mismatch"));
+        assert!(stack.appended_nothing("s"), "{options}");
+        let turn = crate::state::get_turn(&stack.deps.iii, "s", 1000)
+            .await
+            .unwrap();
+        assert!(turn.is_none(), "{options}");
+    }
+}
+
+/// Prevents: iii's model and folder written into the metadata of a chat that
+/// went to another agent while the send was on its way.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_send_on_its_way_leaves_a_moved_chats_metadata_alone() {
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Completed).await;
+    let moves = |data: &mut Data| data.harness = json!("acp-two");
+    stack.data.lock().unwrap().meanwhile = Some(("session::ensure", Box::new(moves)));
+    let request = serde_json::from_value(json!({
+        "session_id": "s", "message": "hello", "model": "m",
+        "options": {"metadata": {"fs_scope": {"root": "/work"}}},
+    }))
+    .unwrap();
+    let error = handle(&stack.deps, request).await.unwrap_err();
+    assert_eq!(error.rejected_code().as_deref(), Some("harness_mismatch"));
+    let data = stack.data.lock().unwrap();
+    assert!(data.meanwhile.is_none(), "the chat moved on the way");
+    let wrote = |(function, _): &(String, Value)| {
+        function == "session::set-meta" || function == "session::patch-meta"
+    };
+    assert!(!data.calls.iter().any(wrote), "{:?}", data.calls);
+}
+
+/// Prevents: a `/compact` on its way that starts iii's compaction, and writes
+/// its rows, in a chat that went to another agent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_compaction_on_its_way_starts_nothing_in_a_chat_that_has_moved() {
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Completed).await;
+    // The last call before it starts: whether the command is there already.
+    let moves = |data: &mut Data| data.harness = json!("acp-two");
+    stack.data.lock().unwrap().meanwhile = Some(("session::get-message", Box::new(moves)));
+    let error = handle(&stack.deps, request("s", "/compact", Some("k"), None))
+        .await
+        .unwrap_err();
+    assert!(stack.data.lock().unwrap().meanwhile.is_none());
+    assert_eq!(error.rejected_code().as_deref(), Some("harness_mismatch"));
+    assert!(stack.appended_nothing("s"));
+    assert!(!stack.deps.compactions.is_running("s"));
+}
+
+/// Prevents: a message that joined the queue of iii's turn and stays there for
+/// good, or runs as an iii turn, once the chat went to another agent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_queued_message_does_not_wait_in_a_chat_that_has_moved() {
+    let stack = Stack::new().await;
+    stack.reset("s", TurnStatus::Running).await;
+    // The turn ends and the chat moves while the message is put in the queue.
+    let moves = |data: &mut Data| {
+        data.harness = json!("acp-two");
+        data.state
+            .remove(&(crate::state::TURN_SCOPE.to_string(), "s".to_string()));
+    };
+    stack.data.lock().unwrap().meanwhile = Some(("state::set", Box::new(moves)));
+    let error = handle(&stack.deps, request("s", "hello", None, None))
+        .await
+        .unwrap_err();
+    assert_eq!(error.rejected_code().as_deref(), Some("harness_mismatch"));
+    let queued = |(function, input): &(String, Value)| {
+        function == "state::set" && input["scope"] == crate::state::QUEUE_SCOPE
+    };
+    assert!(stack.data.lock().unwrap().calls.iter().any(queued));
+    let left = crate::state::list_queued(&stack.deps.iii, "s", 1000)
+        .await
+        .unwrap();
+    assert!(left.is_empty(), "{left:?}");
+    assert!(stack.appended_nothing("s"));
+}
+
+impl Stack {
+    fn appended_nothing(&self, session: &str) -> bool {
+        let data = self.data.lock().unwrap();
+        data.messages.get(session).is_none_or(Vec::is_empty)
     }
 }

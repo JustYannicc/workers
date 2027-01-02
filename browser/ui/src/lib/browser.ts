@@ -1,6 +1,6 @@
 import { formatRelative } from '@iii-dev/console-ui/format'
 import type { ExtensionIii } from '@iii-dev/console-ui'
-import { z } from 'zod'
+import * as z from 'zod'
 
 /**
  * Control plane for the `browser` worker's own injected UI: typed wrappers
@@ -32,8 +32,8 @@ export const BROWSER_SCREENCAST_STOP_FUNCTION_ID = 'browser::screencast::stop'
 export const BROWSER_FRAME_FUNCTION_ID = 'browser::frame'
 
 /* The worker's event functions: each returns the event it is called with,
- * and the page observes them. Every one but the frame function takes no args;
- * observers pick a tab with a filter on `input.session_id`. */
+ * and the page observes them. Frame and field observers name a tab in
+ * their args. The others filter on `input.session_id`. */
 export const BROWSER_ON_SESSION_STARTED_FUNCTION_ID = 'browser::on-session-started'
 export const BROWSER_ON_SESSION_STOPPED_FUNCTION_ID = 'browser::on-session-stopped'
 export const BROWSER_ON_SESSION_UPDATED_FUNCTION_ID = 'browser::on-session-updated'
@@ -46,6 +46,7 @@ export const BROWSER_ON_PICKED_FUNCTION_ID = 'browser::on-picked'
  * paint. */
 export const BROWSER_ON_FRAME_EVENT_FUNCTION_ID = 'browser::on-frame-event'
 
+export const BROWSER_ON_FIELD_EVENT_FUNCTION_ID = 'browser::on-field-event'
 export const BROWSER_ON_HANDOFF_REQUESTED_FUNCTION_ID = 'browser::on-handoff-requested'
 export const BROWSER_ON_HANDOFF_RESOLVED_FUNCTION_ID = 'browser::on-handoff-resolved'
 
@@ -72,6 +73,16 @@ export const handoffSchema = z.object({
 })
 export type BrowserHandoff = z.infer<typeof handoffSchema>
 
+const holderSchema = z.object({
+  /** `unknown`: somebody has the page, and this console can't read who. */
+  kind: z.enum(['agent', 'asked', 'person', 'unknown']),
+  viewer_id: z.string().optional(),
+  conversation: z.object({ name: z.string().optional() }).optional(),
+})
+export type BrowserHolder = z.infer<typeof holderSchema>
+// An unfamiliar holder is somebody, and must not make the whole tab disappear.
+const holderNow = holderSchema.nullish().catch({ kind: 'unknown' })
+
 export const sessionInfoSchema = z.object({
   session_id: z.string(),
   url: z.string(),
@@ -90,6 +101,7 @@ export const sessionInfoSchema = z.object({
   ttl_ms: z.number().optional(),
   /** What the tab waits for a person to do, oldest first. */
   handoffs: z.array(handoffSchema).optional(),
+  holder: holderNow,
 })
 export type BrowserSessionInfo = z.infer<typeof sessionInfoSchema>
 
@@ -468,6 +480,23 @@ function asPerson<T>(
   return iii.call<T>(functionId, { ...payload, by: 'person' })
 }
 
+// One id for this screen, even when a different tab is selected and then we come back.
+export const VIEWER = `browser-ui-${Math.random().toString(36).slice(2, 10)}`
+
+const controlReply = z.object({
+  ok: z.boolean(),
+  holder: holderNow,
+  detail: z.string().optional(),
+})
+
+export async function changeBrowserHolder(iii: ExtensionIii, sessionId: string, action: 'take' | 'give_back') {
+  const result = await asPerson<unknown>(iii, `browser::sessions::${action}`, {
+    session_id: sessionId,
+    ...(action === 'take' ? { viewer_id: VIEWER } : {}),
+  })
+  return controlReply.parse(result)
+}
+
 export async function listBrowserSessions(
   iii: ExtensionIii,
 ): Promise<BrowserSessionInfo[]> {
@@ -750,6 +779,7 @@ export async function readBrowserNetwork(
 ): Promise<BrowserNetworkRead | null> {
   const res = await asPerson<unknown>(iii, BROWSER_NETWORK_READ_FUNCTION_ID, {
     session_id: sessionId,
+    whole: true,
     ...(options.pattern ? { pattern: options.pattern } : {}),
     ...(options.failedOnly ? { failed_only: true } : {}),
     ...(options.sinceSeq != null ? { since_seq: options.sinceSeq } : {}),

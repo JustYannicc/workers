@@ -69,6 +69,8 @@ packages:
   - control-plane/ui
   - stories/ui
   - ios-simulator/ui
+  - devices/ui
+  - android/ui
   - whatsapp/ui
   - tmux/ui
   - mesh/ui
@@ -90,7 +92,7 @@ catalog:
   react: ^19.2.8
   react-dom: ^19.2.8
   solid-js: ^1.9.17
-  typescript: ^6.0.3
+  typescript: ^7.0.2
   vitest: ^4.1.10
   zod: ^4.4.3
 
@@ -109,3 +111,8 @@ minimumReleaseAgeExclude:
   - '@iii-dev/helpers@0.27.0'
   - 'iii-browser-sdk@0.27.0'
   - 'iii-sdk@0.27.0'
+
+# T3 Code's changes to what counts as a formula in Markdown: prices, `$HOME`,
+# links and code stay text, and so does a formula that isn't closed yet.
+patchedDependencies:
+  micromark-extension-llm-math@3.1.0: patches/micromark-extension-llm-math@3.1.0.patch

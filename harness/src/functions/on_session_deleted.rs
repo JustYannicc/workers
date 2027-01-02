@@ -52,6 +52,7 @@ pub async fn handle(
             "session deleted: observer bindings dropped"
         );
     }
+    crate::finished::look(deps, &event.session_id);
     let (d, id) = (deps.clone(), event.session_id.clone());
     tokio::spawn(async move { crate::child_report::child_gone(&d, &id).await });
 
@@ -74,6 +75,7 @@ pub async fn handle(
     }
     crate::ask_settlement::purge(deps, &event.session_id, cfg.session_timeout_ms).await?;
     crate::side_chat::delete_lock(deps, &event.session_id).await?;
+    crate::linked_items::standing::purge(deps, &event.session_id).await?;
     crate::usage_report::delete(&deps.iii, &event.session_id, cfg.session_timeout_ms).await?;
     crate::file_ledger::forget(deps, &event.session_id, cfg.session_timeout_ms).await?;
     deps.context_items.forget(&event.session_id);
@@ -91,6 +93,7 @@ pub async fn handle(
     let _lock = deps.locks.guard(&event.session_id).await;
     let _topology = deps.topology.lock().await;
     crate::todo::delete(&deps.iii, &event.session_id, cfg.session_timeout_ms).await?;
+    crate::steered::purge(deps, &event.session_id, cfg.session_timeout_ms).await?;
     for row in
         crate::state::list_queued(&deps.iii, &event.session_id, cfg.session_timeout_ms).await?
     {
@@ -105,6 +108,8 @@ pub async fn handle(
     crate::ask_store::purge(deps, &event.session_id).await?;
     crate::chat_key::end(deps, &event.session_id).await?;
     super::ext_turn::forget(deps, &event.session_id).await?;
+    crate::handover::forget(deps, &event.session_id).await?;
+    super::pending_handover::forget(deps, &event.session_id).await?;
     crate::state::delete_turn(&deps.iii, &event.session_id, cfg.session_timeout_ms).await?;
     // After the turn: while one can run, what judges its calls is there.
     crate::side_chat::consult::delete(deps, &event.session_id).await?;
