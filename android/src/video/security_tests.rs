@@ -98,7 +98,15 @@ async fn a_late_answer_is_asked_for_again_and_never_counts() {
     assert_eq!(sdk.emulators.videos.lock().sessions.len(), 1);
     // None in time any more: it ends, whatever they would have said.
     sdk.write("late", "1\n".repeat(40));
-    ended(&mut picture).await;
+    // What had arrived before may still come.
+    let last = loop {
+        let next = frame(&mut picture).await;
+        if next[4] == 7 {
+            break next;
+        }
+    };
+    assert!(last[5..].starts_with(b"locked:"));
+    assert!(picture.next().await.is_none());
     clean(&sdk).await;
 }
 
