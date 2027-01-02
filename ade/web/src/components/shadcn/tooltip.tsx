@@ -9,9 +9,10 @@ import { cn } from '@/lib/utils'
 type Timing = { delay?: number; closeDelay?: number }
 type TriggerOptions = Timing & { closeOnClick?: boolean; disabled?: boolean }
 const Defaults = React.createContext<Timing>({ delay: 0 })
-const Configure = React.createContext<React.Dispatch<TriggerOptions> | null>(
-  null,
-)
+const Configure = React.createContext<{
+  configure: React.Dispatch<TriggerOptions>
+  dismissed: boolean
+} | null>(null)
 
 function TooltipProvider({
   children,
@@ -26,16 +27,31 @@ function TooltipProvider({
   return <Defaults.Provider value={timing}>{children}</Defaults.Provider>
 }
 
-function Tooltip({ disabled, ...props }: Primitive.TooltipProps) {
+function Tooltip({ disabled, onOpenChange, ...props }: Primitive.TooltipProps) {
   const defaults = React.useContext(Defaults)
   const [trigger, configure] = React.useState<TriggerOptions>({})
+  const [control] = React.useState(() => ({ configure, dismissed: false }))
   return (
-    <Configure.Provider value={configure}>
+    <Configure.Provider value={control}>
       <Primitive.Tooltip
         delay={trigger.delay ?? defaults.delay}
         closeDelay={trigger.closeDelay ?? defaults.closeDelay}
         closeOnPress={trigger.closeOnClick}
         disabled={disabled || trigger.disabled}
+        onOpenChange={(open, details) => {
+          // Returning focus or moving the popup under a stationary pointer
+          // can immediately reopen a tip dismissed with Escape.
+          if (
+            open &&
+            control.dismissed &&
+            (details.reason === 'trigger-focus' || details.reason === 'trigger-hover')
+          ) {
+            details.cancel()
+            return
+          }
+          onOpenChange?.(open, details)
+          if (!details.canceled) control.dismissed = details.reason === 'escape-key'
+        }}
         {...props}
       />
     </Configure.Provider>
@@ -50,7 +66,8 @@ function TooltipTrigger({
   render,
   ...props
 }: React.ComponentProps<typeof Primitive.TooltipTrigger> & TriggerOptions) {
-  const configure = React.useContext(Configure)
+  const control = React.useContext(Configure)
+  const configure = control?.configure
   // Worker pages set timing on the trigger. UI SDK reads it on the root.
   React.useLayoutEffect(() => {
     if (
@@ -64,7 +81,20 @@ function TooltipTrigger({
     configure({ delay, closeDelay, closeOnClick, disabled })
     return () => configure({})
   }, [configure, delay, closeDelay, closeOnClick, disabled])
-  return <Primitive.TooltipTrigger render={popupTrigger(render)} {...props} />
+  return (
+    <Primitive.TooltipTrigger
+      render={popupTrigger(render)}
+      {...props}
+      onPointerLeave={(event) => {
+        if (control) control.dismissed = false
+        props.onPointerLeave?.(event)
+      }}
+      onBlur={(event) => {
+        if (control) control.dismissed = false
+        props.onBlur?.(event)
+      }}
+    />
+  )
 }
 
 function TooltipContent({

@@ -120,7 +120,10 @@ it('installs nothing where worker pages are off, and says why', async ({
   expect(mic.getAttribute('aria-busy')).toBeNull()
   expect(mic.getAttribute('aria-disabled')).toBe('true')
 
-  await act(async () => mic.focus())
+  await act(async () => {
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+    mic.focus()
+  })
   await vi.waitFor(() =>
     expect(document.body.textContent).toContain('turn on Trust this engine'),
   )

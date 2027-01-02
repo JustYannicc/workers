@@ -523,7 +523,11 @@ test('a tooltip stays in its dialog and leaves focus on the trigger', async ({
   await expect(button).toBeFocused()
   await press(page, 'Escape')
   await expect(dialog.getByRole('tooltip')).toHaveCount(0)
+  await expect(button).toBeFocused()
   await expect(dialog).toBeVisible()
+  await page.mouse.move(0, 0)
+  await button.hover()
+  await expect(dialog.getByRole('tooltip')).toHaveText('More information')
 })
 
 test('a worker select keeps rich labels, open attributes and outside press focus', async ({

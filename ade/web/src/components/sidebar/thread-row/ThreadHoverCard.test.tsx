@@ -31,7 +31,10 @@ describe('the hover card', () => {
   const settle = () =>
     act(async () => void (await vi.runOnlyPendingTimersAsync()))
   const open = async (target: Element) => {
-    await act(async () => (target as HTMLElement).focus())
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+      ;(target as HTMLElement).focus()
+    })
     await settle()
   }
 
@@ -56,7 +59,9 @@ describe('the hover card', () => {
   const point = (type: string, target: Element, from: Element | null = null) =>
     act(async () => {
       target.dispatchEvent(
-        new MouseEvent(type, {
+        new PointerEvent(type, {
+          pointerType: 'mouse',
+          clientX: type.endsWith('leave') ? 100 : 0,
           bubbles: !type.endsWith('enter') && !type.endsWith('leave'),
           relatedTarget: from,
         }),
@@ -69,16 +74,16 @@ describe('the hover card', () => {
     draw({ isPinned: true, onUnpin: vi.fn() })
     const pin = host.querySelector('button') as HTMLElement
     const enter = async () => {
-      await point('mouseenter', row())
-      await point('mousemove', row())
+      await point('pointerenter', row())
+      await point('pointermove', row())
       await rest()
     }
     await enter()
     expect(card()).not.toBeNull()
     await point('pointerover', pin, row())
-    await point('mouseenter', pin, row())
-    await point('mouseleave', pin)
-    await point('mouseleave', row())
+    await point('pointerenter', pin, row())
+    await point('pointerleave', pin)
+    await point('pointerleave', row())
     await rest()
     expect(card()).toBeNull()
     await enter()
@@ -121,9 +126,9 @@ describe('unsent words', () => {
     const pen = host.querySelector('[aria-label="Unsent draft"]') as HTMLElement
     expect(pen.title).toBe('')
     await act(async () => {
-      for (const type of ['mouseenter', 'mousemove'])
+      for (const type of ['pointerenter', 'pointermove'])
         pen.dispatchEvent(
-          new MouseEvent(type, { bubbles: type === 'mousemove' }),
+          new PointerEvent(type, { pointerType: 'mouse', bubbles: type === 'pointermove' }),
         )
       await vi.advanceTimersByTimeAsync(700)
     })

@@ -72,7 +72,12 @@ describe('the Sections menu', () => {
       'li[data-reorder-item="links"] input[type="checkbox"]',
     ) as HTMLInputElement
     expect(links.checked).toBe(true)
-    act(() => links.click())
+    const control = document.querySelector<HTMLButtonElement>(
+      'li[data-reorder-item="links"] button[role="checkbox"]',
+    )
+    expect(control?.getAttribute('aria-checked')).toBe('true')
+    act(() => control?.click())
+    expect(control?.getAttribute('aria-checked')).toBe('false')
     expect(stored('iii-context-hidden')).toEqual(['links'])
     expect(links.checked).toBe(false)
   })
