@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import '@/test/sheet-dom'
 
 import { act, type ComponentProps } from 'react'
 import { createRoot } from 'react-dom/client'
