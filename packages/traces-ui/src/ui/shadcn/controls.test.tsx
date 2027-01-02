@@ -2,7 +2,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { expect, it } from 'vitest'
 import { Button } from './button'
 import { Input } from './input'
-import { Tabs, TabsList, TabsTrigger, TabsContent } from './tabs'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from './tabs'
+import { Toggle } from './toggle'
 
 it('keeps a disabled trace action out of the tab order', () => {
   const html = renderToStaticMarkup(<Button disabled>Save</Button>)
@@ -31,4 +32,10 @@ it('styles the active tab and renders the matching trace panel', () => {
   expect(html).toContain('data-active=""')
   expect(html).toContain('Trace details')
   expect(html).not.toContain('Trace JSON')
+})
+
+it('marks pressed trace toggles', () => {
+  expect(renderToStaticMarkup(<Toggle pressed>Follow</Toggle>)).toContain(
+    'aria-pressed="true"',
+  )
 })

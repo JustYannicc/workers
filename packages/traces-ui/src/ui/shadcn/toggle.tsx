@@ -1,8 +1,10 @@
 'use client'
 
-import { Toggle as TogglePrimitive } from '@base-ui/react/toggle'
+import { Toggle as TogglePrimitive } from '@ui-sdk/react/toggle'
 import { cva, type VariantProps } from 'class-variance-authority'
 import { cn } from 'cn'
+import { controlRender } from './control'
+import type { StyledPart } from './popup'
 
 const toggleVariants = cva(
   "group/toggle inline-flex items-center justify-center gap-1 rounded-lg text-sm font-medium whitespace-nowrap transition-all outline-none hover:bg-muted hover:text-foreground focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 aria-pressed:bg-muted data-[state=on]:bg-muted dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
@@ -26,15 +28,25 @@ const toggleVariants = cva(
   },
 )
 
+type ToggleProps = StyledPart<typeof TogglePrimitive> &
+  VariantProps<typeof toggleVariants> & {
+    nativeButton?: boolean
+    'data-slot'?: string
+    type?: React.ComponentProps<'button'>['type']
+  }
+
 function Toggle({
   className,
   variant = 'default',
   size = 'default',
+  render,
+  nativeButton: _nativeButton,
+  'data-slot': slot = 'toggle',
   ...props
-}: TogglePrimitive.Props & VariantProps<typeof toggleVariants>) {
+}: ToggleProps) {
   return (
     <TogglePrimitive
-      data-slot="toggle"
+      render={controlRender('button', slot, render)}
       className={cn(toggleVariants({ variant, size, className }))}
       {...props}
     />
