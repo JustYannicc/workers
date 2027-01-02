@@ -46,7 +46,7 @@ function TableFooter({ className, ...props }: React.ComponentProps<'tfoot'>) {
       data-slot="table-footer"
       {...part('table.footer')}
       className={cn(
-        'border-t bg-muted/50 font-medium [&>tr]:last:border-b-0',
+        'border-t border-row-line bg-muted/50 font-medium [&>tr]:last:border-b-0',
         className,
       )}
       {...props}
@@ -60,7 +60,7 @@ function TableRow({ className, ...props }: React.ComponentProps<'tr'>) {
       data-slot="table-row"
       {...part('table.row')}
       className={cn(
-        'border-b transition-colors hover:bg-surface-hover has-aria-expanded:bg-surface-selected data-[state=selected]:bg-selected data-[state=selected]:hover:bg-selected-hover',
+        'border-b border-row-line transition-colors hover:bg-surface-hover has-aria-expanded:bg-surface-selected data-[state=selected]:bg-selected data-[state=selected]:ink-selected-foreground data-[state=selected]:weight-selected data-[state=selected]:hover:bg-selected-hover',
         className,
       )}
       {...props}

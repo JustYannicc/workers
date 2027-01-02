@@ -1726,7 +1726,7 @@ export function WorkspacePanes({
                   a second line, so the surface draws its sides and foot.
                   A phone draws none: the pane fills the screen and its own
                   header's hairline is the only line under the app bar. */}
-              <div className="workspace-panel-surface flex min-h-0 min-w-full flex-1 flex-col overflow-hidden border-edge bg-panel sm:min-w-[17.5rem] sm:rounded-b-sm sm:border sm:border-t-0">
+              <div className="workspace-panel-surface flex min-h-0 min-w-full flex-1 flex-col overflow-hidden border-card-frame bg-panel sm:min-w-[17.5rem] sm:rounded-b-sm sm:border sm:border-t-0">
                 {screen === null ? (
                   <EmptyPane
                     screenOptions={emptyPaneOptions}

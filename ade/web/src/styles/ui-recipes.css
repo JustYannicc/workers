@@ -1044,7 +1044,7 @@ a.iii-ui-tree-item {
   overflow-y: hidden;
   /* The rule lives inside the box so the active indicator can overlay it
      without creating scrollable overflow. */
-  box-shadow: inset 0 -1px 0 var(--color-edge);
+  box-shadow: inset 0 -1px 0 var(--color-row-line);
   scrollbar-width: none;
   -ms-overflow-style: none;
   -webkit-overflow-scrolling: touch;

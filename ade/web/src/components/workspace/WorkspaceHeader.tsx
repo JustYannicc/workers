@@ -235,7 +235,7 @@ export function WorkspaceHeader({
             {/* Each key in its own hairline box, like the palette's caps. */}
             <KeyHint binding={paletteBinding} />
           </Button>
-          <span aria-hidden className="mx-1.5 h-4 w-px bg-border" />
+          <span aria-hidden className="mx-1.5 h-4 w-px bg-row-line" />
           {/* Light, System, Dark: one pill, the choice under a sliding disc. */}
           <ThemeSwitch value={theme} onChange={onThemeChange} />
           {/* Help opens the shortcuts reference outright, not a palette

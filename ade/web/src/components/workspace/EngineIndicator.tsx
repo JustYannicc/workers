@@ -310,7 +310,7 @@ export function EngineIndicator({
           </div>
           {summary ? <PopoverDescription>{summary}</PopoverDescription> : null}
         </PopoverHeader>
-        <dl className="-mx-1 flex flex-col border-t border-border pt-1.5 font-inter">
+        <dl className="-mx-1 flex flex-col border-t border-row-line pt-1.5 font-inter">
           <EngineFact
             label="Engine URL"
             copyName="engine URL"
@@ -330,7 +330,7 @@ export function EngineIndicator({
             placeholder="…"
           />
         </dl>
-        <div className="-mx-1 flex flex-col gap-1 border-t border-border pt-2">
+        <div className="-mx-1 flex flex-col gap-1 border-t border-row-line pt-2">
           <p className="px-2 text-xs text-ink-faint">Switch engine</p>
           <EngineList
             choices={choices}

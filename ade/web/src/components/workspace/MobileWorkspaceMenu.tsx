@@ -74,8 +74,8 @@ export function MobileWorkspaceMenu({
               Search pages, chats and workers
             </Pressable>
 
-            <div className="shrink-0 divide-y divide-border overflow-hidden rounded-xl bg-card ring-1 ring-card-edge">
-              <ul aria-label="Workspaces" className="divide-y divide-border">
+            <div className="shrink-0 divide-y divide-row-line overflow-hidden rounded-xl bg-card ring-1 ring-card-edge">
+              <ul aria-label="Workspaces" className="divide-y divide-row-line">
                 {workspace.tabs.map((tab) => {
                   const active = tab.id === workspace.activeTabId
                   const name = tabLabel(tab, extPageTitles)
@@ -102,21 +102,21 @@ export function MobileWorkspaceMenu({
                           onActivate(tab.id)
                           onOpenChange(false)
                         }}
-                        className="flex min-h-14 min-w-0 flex-1 items-center gap-3 self-stretch pr-2 pl-3 text-left transition-colors duration-150 hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
+                        className="group/workspace flex min-h-14 min-w-0 flex-1 items-center gap-3 self-stretch pr-2 pl-3 text-left transition-colors duration-150 hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:ring-inset"
                       >
                         <span
                           aria-hidden
                           className={cn(
                             'flex size-8 shrink-0 items-center justify-center rounded-md',
                             active
-                              ? 'bg-surface-selected text-ink'
+                              ? 'bg-selected text-ink'
                               : 'bg-muted text-ink-faint',
                           )}
                         >
                           <PanelsTopLeft className="size-4" />
                         </span>
                         <span className="flex min-w-0 flex-1 flex-col">
-                          <span className="truncate font-sans text-base font-medium text-ink">
+                          <span className="truncate font-sans text-base font-medium ink-row-ink group-aria-[current=true]/workspace:ink-selected-foreground group-aria-[current=true]/workspace:weight-selected-medium">
                             {name}
                           </span>
                           {detail ? (
@@ -127,7 +127,7 @@ export function MobileWorkspaceMenu({
                         </span>
                         {active ? (
                           <Check
-                            className="size-4.5 shrink-0 text-ink"
+                            className="size-4.5 shrink-0 text-ink selected-tick"
                             aria-hidden
                           />
                         ) : null}
@@ -176,7 +176,7 @@ export function MobileWorkspaceMenu({
           </div>
 
           {/* Which engine this runs on, and the way to Settings. */}
-          <div className="mt-2 flex shrink-0 items-center gap-3 border-t border-border px-4 pt-2">
+          <div className="mt-2 flex shrink-0 items-center gap-3 border-t border-row-line px-4 pt-2">
             <EngineIndicator variant="row" className="min-w-0 flex-1" />
             <Button
               // An open settings page reads as pressed (aria-pressed paints

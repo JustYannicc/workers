@@ -18,7 +18,7 @@
  *  PageSidebar  the navigation column — `bg-sidebar`, bounded width
  *  PageMain  the primary workspace — `bg-panel`
  *
- * PageBody separates its children with a 1px `bg-edge` gap instead of
+ * PageBody separates its children with a 1px `bg-row-line` gap instead of
  * per-child borders, so any composition (sidebar left, right, absent)
  * gets the same hairline without border bookkeeping.
  */
@@ -123,7 +123,7 @@ export function PageHeader({
       {...part('page.header')}
       className={cn(
         'flex h-14 min-w-0 shrink-0 items-center gap-2.5 whitespace-nowrap px-3 sm:h-11',
-        'bg-panel-raised border-b border-edge',
+        'bg-panel-raised border-b border-row-line',
         className,
       )}
     >
@@ -210,14 +210,14 @@ export interface PageBodyProps extends React.HTMLAttributes<HTMLDivElement> {
   side?: 'left' | 'right'
 }
 
-/** The row under the header. The 1px gap paints in `bg-edge`, giving a
+/** The row under the header. The 1px gap paints in `bg-row-line`, giving a
  hairline between sidebar and main with zero border bookkeeping. */
 export function PageBody({ side = 'left', className, ...rest }: PageBodyProps) {
   return (
     <div
       {...part('page.body')}
       className={cn(
-        'flex-1 min-h-0 min-w-0 flex gap-px bg-edge',
+        'flex-1 min-h-0 min-w-0 flex gap-px bg-row-line',
         side === 'right' && 'flex-row-reverse',
         className,
       )}
