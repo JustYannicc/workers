@@ -12,7 +12,7 @@
  * (ade/web/src/components/ui, lib/markdown, lib/syntax) and checked
  * against them by ade/web/src/lib/console-ui-conformance.test.ts —
  * declared props must stay accepted by the real components. The console's
- * own components may accept more (Radix pass-through props); this file
+ * own components may accept more (internal primitive props); this file
  * declares the supported authoring surface.
  */
 
@@ -1230,7 +1230,7 @@ export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElemen
   /** Heights follow `--spacing-control-*`: sm 32, md/lg 36; `icon-*` are
       squares (xs 24, sm 28, icon 32, lg 36, touch 44). */
   size?: 'sm' | 'md' | 'lg' | 'icon' | 'icon-xs' | 'icon-sm' | 'icon-lg' | 'icon-touch'
-  /** Render as the child element (Radix Slot) instead of a `<button>`. */
+  /** Render as the child element instead of a `<button>`. */
   asChild?: boolean
 }
 export declare const Button: React.ComponentType<ButtonProps & React.RefAttributes<HTMLButtonElement>>
@@ -1410,7 +1410,7 @@ export interface DialogContentProps extends Omit<React.HTMLAttributes<HTMLDivEle
   className?: string
   /** The corner ✕ (default true). */
   showCloseButton?: boolean
-  /** The element to focus as the dialog opens (Base UI); default: the first tabbable. */
+  /** Initial focus target. Defaults to the first tabbable control for keyboard users. */
   initialFocus?: boolean | React.RefObject<HTMLElement | null> | (() => HTMLElement | null | undefined | boolean)
   finalFocus?: boolean | React.RefObject<HTMLElement | null>
 }
@@ -1445,7 +1445,7 @@ export interface DropdownMenuContentProps extends React.HTMLAttributes<HTMLDivEl
 export declare const DropdownMenuContent: React.ComponentType<DropdownMenuContentProps>
 export interface DropdownMenuItemProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'onClick' | 'onSelect'> {
   disabled?: boolean
-  /** The row's activation (Base UI's `onClick`, kept under the first API's name). */
+  /** Called when the user activates the row. */
   onSelect?(event: React.SyntheticEvent<HTMLDivElement>): void
   onClick?: React.MouseEventHandler<HTMLElement>
   /** `false` keeps the menu open after the row is activated (a multi-select toggle). */
@@ -1453,9 +1453,7 @@ export interface DropdownMenuItemProps extends Omit<React.HTMLAttributes<HTMLDiv
 }
 export declare const DropdownMenuItem: React.ComponentType<DropdownMenuItemProps>
 /**
- * A group heading. It must sit inside `DropdownMenuGroup` (or a radio group):
- * outside one, Base UI throws "MenuGroupContext is missing" when the menu
- * opens and the page crashes.
+ * Place the heading inside its `DropdownMenuGroup` or radio group.
  */
 export declare const DropdownMenuLabel: React.ComponentType<React.HTMLAttributes<HTMLDivElement>>
 export declare const DropdownMenuSeparator: React.ComponentType<React.HTMLAttributes<HTMLDivElement>>
@@ -2058,13 +2056,11 @@ export interface TerminalStreamProps {
     a private stream pane in a worker asset; import this instead. */
 export declare const TerminalStream: React.ComponentType<TerminalStreamProps>
 
-/** The stock shadcn (base-nova, Base UI) tooltip: the inverse pill with an
-    arrow. The console mounts the provider (shared delay group) at its root.
-    Compose Root/Trigger/Content; the trigger takes its element through
-    `render` (Base UI), never Radix `asChild`:
+/** The shared tooltip with an arrow. The console sets the default delays.
+    Pass the trigger element through `render`.
 
       <Tooltip>
-        <TooltipTrigger render={<button aria-label="Save" />} />
+        <TooltipTrigger render={<ShadcnButton aria-label="Save" />} />
         <TooltipContent side="bottom">Save <ShadcnKbd>⌘S</ShadcnKbd></TooltipContent>
       </Tooltip>
 
@@ -2101,11 +2097,10 @@ export interface TooltipContentProps extends Omit<React.HTMLAttributes<HTMLDivEl
 }
 export declare const TooltipContent: React.ComponentType<TooltipContentProps>
 
-/* ── shadcn primitives (Base UI) ─────────────────────────────────────
+/* ── shadcn primitives (UI SDK) ─────────────────────────────────────
    The console's shadcn components, exported as they are so a worker's
    chrome reads like the console's own: Inter, the neutral surface ramp,
-   the shadcn focus ring. They take the shadcn props, not Radix's
-   (`render` in place of `asChild`). */
+   the shadcn focus ring. Use `render` to supply a trigger element. */
 
 export type ToggleVariant = 'default' | 'outline'
 export type ToggleSize = 'default' | 'sm' | 'lg'
@@ -2119,7 +2114,7 @@ export interface ToggleProps extends Omit<React.ButtonHTMLAttributes<HTMLButtonE
   value?: string
   variant?: ToggleVariant
   size?: ToggleSize
-  /** Replace the rendered element: a Base UI `render` prop. */
+  /** Supply the element this control renders. */
   render?: React.ReactElement
 }
 /** A two-state button (`<button aria-pressed>`): a view switch, an option
@@ -2139,7 +2134,7 @@ export interface PopoverProps {
   modal?: boolean
   children?: React.ReactNode
 }
-/** A floating panel anchored to its trigger (Base UI popover). */
+/** A floating panel anchored to its trigger. */
 export declare const Popover: React.ComponentType<PopoverProps>
 export interface PopoverTriggerProps extends React.ButtonHTMLAttributes<HTMLButtonElement> {
   render?: React.ReactElement
@@ -2170,9 +2165,9 @@ export interface PopoverContentProps extends React.HTMLAttributes<HTMLDivElement
     scaled in from its trigger. */
 export declare const PopoverContent: React.ComponentType<PopoverContentProps & React.RefAttributes<HTMLDivElement>>
 
-/* Tabs — Base UI tabs in the shadcn look. `variant="line"` on the list is
+/* Tabs — UI SDK tabs in the shadcn look. `variant="line"` on the list is
    the underlined strip (a page's panel switcher); the default is the muted
-   pill track. Values are strings here; Base UI accepts any value. */
+   pill track. The console maps string values to UI SDK keys. */
 export interface ShadcnTabsProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'defaultValue' | 'onChange'> {
   value?: string
   defaultValue?: string
@@ -2210,7 +2205,7 @@ export interface ShadcnBadgeProps extends React.HTMLAttributes<HTMLSpanElement> 
 /** A 20px pill label (`text-xs`); `outline` and `secondary` are the quiet ones. */
 export declare const ShadcnBadge: React.ComponentType<ShadcnBadgeProps>
 
-/* Select — Base UI select. Pass `items` (value → label) to the root so the
+/* Select — UI SDK select. Pass `items` (value → label) to the root so the
    trigger's `ShadcnSelectValue` shows the label rather than the raw value. */
 export interface ShadcnSelectProps {
   value?: string | null
@@ -2253,7 +2248,7 @@ export declare const ShadcnSelectGroup: React.ComponentType<React.HTMLAttributes
 export declare const ShadcnSelectLabel: React.ComponentType<React.HTMLAttributes<HTMLDivElement>>
 export declare const ShadcnSelectSeparator: React.ComponentType<React.HTMLAttributes<HTMLDivElement>>
 
-/* DropdownMenu — Base UI menu in the shadcn look (Inter 14px rows, 12px
+/* DropdownMenu — UI SDK menu in the shadcn look (Inter 14px rows, 12px
    muted group labels). Triggers take `render` in place of `asChild`. */
 export interface ShadcnDropdownMenuProps {
   open?: boolean
@@ -2279,9 +2274,7 @@ export interface ShadcnDropdownMenuLabelProps extends React.HTMLAttributes<HTMLD
   inset?: boolean
 }
 /**
- * A group heading. It must sit inside `ShadcnDropdownMenuGroup` (or a radio group):
- * outside one, Base UI throws "MenuGroupContext is missing" when the menu
- * opens and the page crashes.
+ * Place the heading inside its `ShadcnDropdownMenuGroup` or radio group.
  */
 export declare const ShadcnDropdownMenuLabel: React.ComponentType<ShadcnDropdownMenuLabelProps>
 export interface ShadcnDropdownMenuItemProps extends Omit<React.HTMLAttributes<HTMLDivElement>, 'onClick'> {
@@ -2325,7 +2318,7 @@ export declare const ShadcnTableRow: React.ComponentType<React.HTMLAttributes<HT
 export declare const ShadcnTableHead: React.ComponentType<React.ThHTMLAttributes<HTMLTableCellElement>>
 export declare const ShadcnTableCell: React.ComponentType<React.TdHTMLAttributes<HTMLTableCellElement>>
 
-/* Base UI parts take `render` instead of Radix's `asChild`: pass the element
+/* Use `render` to pass the element
    the part should render as (`render={<ShadcnButton variant="ghost" />}`)
    and its props merge onto it. */
 type ShadcnRender = React.ReactElement
@@ -2343,7 +2336,7 @@ export interface ShadcnButtonProps extends Omit<React.ButtonHTMLAttributes<HTMLB
 }
 export declare const ShadcnButton: React.ComponentType<ShadcnButtonProps & React.RefAttributes<HTMLButtonElement>>
 
-/* Dialog — Base UI dialog in the shadcn look: a 12px-radius popover panel
+/* Dialog — UI SDK dialog in the shadcn look: a 12px-radius popover panel
    over a light blurred scrim, `--dialog-max-width` (default 24rem) wide.
    `ShadcnDialogFooter` is the muted action band. The panel stays under the
    worker's `[data-iii-ui]` scope. */
@@ -2413,7 +2406,7 @@ export interface ShadcnProgressProps extends Omit<React.HTMLAttributes<HTMLDivEl
 }
 export declare const ShadcnProgress: React.ComponentType<ShadcnProgressProps>
 
-/* Checkbox and Switch — Base UI controls. `onCheckedChange` gets the new
+/* Checkbox and Switch — UI SDK controls. `onCheckedChange` gets the new
    state first. */
 export interface ShadcnCheckedProps extends Omit<React.HTMLAttributes<HTMLElement>, 'className' | 'onChange' | 'defaultChecked'> {
   className?: string
@@ -2771,7 +2764,7 @@ export declare const Wordmark: React.ComponentType<WordmarkProps>
 
 /* ── 2026-09 additions: sheets, keys, live regions, labels, strips ───── */
 
-/** Mobile bottom sheet (Radix Dialog underneath); the portal keeps the worker's `data-iii-ui` scope. */
+/** Mobile bottom sheet built on a UI SDK dialog. The portal keeps the worker's `data-iii-ui` scope. */
 export declare const BottomSheet: React.ComponentType<DialogProps>
 export declare const BottomSheetTrigger: React.ComponentType<DialogTriggerProps>
 export declare const BottomSheetClose: React.ComponentType<DialogTriggerProps>

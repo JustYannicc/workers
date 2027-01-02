@@ -8,15 +8,24 @@ description: The iii Schematic design system — tokens, type, the numbers table
 The console reads as an engineering document, not a SaaS dashboard: hierarchy comes from
 layered surfaces (one background step per region), the chrome draws no lines, corners use
 a 6/8/12px scale, and a single rationed accent marks live state and primary actions. Sans for
-humans, mono for machines. The code is the spec: the design-system variables and tokens in
-`ade/web/src/index.css`, public CSS recipes in `ade/web/src/styles/ui-recipes.css`, the shadcn
-(Base UI) components in `ade/web/src/components/shadcn` (the first place a screen reaches; add
-one with the shadcn CLI, build a missing part on Base UI in the same style), the console's own
-compositions and the first-API wrappers in `ade/web/src/components/ui`, exported through
-`packages/console-ui` (`index.d.ts`, `component-names.mjs`, `ui-classes.mjs`, `token-names.mjs`,
-`hooks.d.mts`, `format.d.mts`). Radix is gone: every overlay, menu, select and tab is Base UI. This file is the only canonical text;
-`ade/web/DESIGN.md` is a pointer to it. Workspace behaviour (panes, tabs, chords, palette,
-annotations) is documented in `ade/web/README.md`, not here.
+humans, mono for machines. The console defines tokens in `ade/web/src/index.css` and public CSS recipes
+in `ade/web/src/styles/ui-recipes.css`. Its shadcn components live in
+`ade/web/src/components/shadcn`, compositions and compatibility wrappers in
+`ade/web/src/components/ui`. This guide is canonical. `ade/web/DESIGN.md` points here.
+For panes, tabs, chords, the palette and annotations, see `ade/web/README.md`.
+
+## Building a worker page
+
+Import shared controls from `@iii-dev/console-ui`. The console supplies their UI SDK
+behaviour, including keyboard navigation, focus return and popup placement. A worker
+page never imports UI SDK directly. Check `packages/console-ui/index.d.ts` for props
+and `packages/console-ui/component-names.mjs` for the available components.
+
+- Start with `PageShell`, `PageHeader`, `PageBody` and `PageMain`. Add `PageSidebar` for navigation.
+- Use `Button` for actions and `IconButton` with a label for an icon alone.
+- Use `Select` for a choice, `Selector` for a searchable list and `Tabs` for switching views.
+- Use `Tooltip` for a hint, `DropdownMenu` for actions and `Popover` for interactive content.
+- Use `Dialog` for a task, `ConfirmDialog` for a decision and `BottomSheet` for a phone picker.
 
 ## Principles
 
@@ -385,7 +394,7 @@ with its own values as fallbacks. Section titles sit one weight step above row l
 | `Button` | One button: shadcn `components/shadcn/button.tsx`. Three action looks — `default` (solid `primary` ink), `secondary` (hairline `border` on `card`, `muted` hover; `outline` is an alias), `destructive` (solid `destructive`/alert, white label) — all `rounded-xl`, Inter `text-sm` medium, `sm`/`default`/`lg` = 28/32/36. `ghost`, `link` and `icon*` sizes are icon-only/toolbar chrome. The console-ui `Button` (`ui/Button.tsx`) is a thin wrapper: primary/wiggle→default, secondary/pill/terminal→secondary, destructive→destructive, ghost/icon→ghost; sm/md/lg→default/lg/lg | One `default` per view; never hand-roll a `bg-primary`/`bg-ink` `<button>` |
 | `IconButton` | `Button` size icon + required `label`, `tooltip` (false hides), `tooltipSide` | Never icon-only without a label |
 | `Tooltip` | `label` shorthand, or `TooltipTrigger` + `TooltipContent` (`side`, default bottom); ink pill with page-colour text, and inside it the `ink*`, `surface*`, `edge`, panel and shadcn `foreground` tokens are inverted (`INVERSE_INK` in `lib/neutral-surface`), so content written for the page — a worker's `color: var(--color-ink)` help copy — reads on the pill in both themes | Don't tooltip a bare ✕; don't set colours on tooltip content to fight the pill |
-| `DropdownMenu` + `Trigger`/`Content`/`Group`/`Item`/`Label`/`Separator`, `CheckboxItem` (toggle, `onSelect` + `preventDefault` keeps it open), `RadioGroup`/`RadioItem` (one choice), `Sub`/`SubTrigger`/`SubContent` (a setting row that pushes into a submenu) | Radix menu on `panel-raised`, `shadow-floating`; check in the left gutter, tree caret on a sub-trigger | Destructive last; no Menubar — one trigger per menu |
+| `DropdownMenu` + `Trigger`/`Content`/`Group`/`Item`/`Label`/`Separator`, `CheckboxItem` (toggle, `onSelect` + `preventDefault` keeps it open), `RadioGroup`/`RadioItem` (one choice), `Sub`/`SubTrigger`/`SubContent` (a setting row that pushes into a submenu) | Menu on `panel-raised`, `shadow-floating`; check in the left gutter, tree caret on a sub-trigger | Destructive last; no Menubar — one trigger per menu |
 
 ### Feedback
 
@@ -407,7 +416,7 @@ with its own values as fallbacks. Section titles sit one weight step above row l
 
 | Component | Anatomy / props | Do / Don't |
 | --- | --- | --- |
-| `Dialog` + `Trigger`/`Content`/`Title`/`Description`/`Close` | Radix dialog on `panel-raised`, `shadow-floating` | Always a title |
+| `Dialog` + `Trigger`/`Content`/`Title`/`Description`/`Close` | Dialog on `panel-raised`, `shadow-floating` | Always a title |
 | `ConfirmDialog` + `useConfirm` | `title`, `description`, `details[]`, `tone` danger; cancel owns focus | Never `window.confirm` |
 | `FactCard` + `FactCardHeader` (icon chip tinted by `accent`, the name, mono for machine names) / `FactCardStatus` (semantic dot + word + meta) / `FactList` + `Fact` (`mono`, `muted`, `align`) / `FactMeter` | The one "a thing and its numbers" card: span hover card, context usage, technical details, observer registration, error metadata, mention fields, span info rows | `accent` is the subject colour (worker hue, tone token) and the only colour the card adds; status stays on the semantic palette |
 | `BottomSheet` + `Content`/`Title`/`Description`/`Trigger`/`Close` | Phone sheet, `heading`, in-sheet pages, safe area | Desktop: popover |
