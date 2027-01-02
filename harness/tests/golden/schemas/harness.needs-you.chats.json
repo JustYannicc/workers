@@ -171,6 +171,12 @@
         },
         "type": "array"
       },
+      "leaving": {
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
       "revision": {
         "format": "uint64",
         "minimum": 0.0,
@@ -191,6 +197,7 @@
     "required": [
       "epoch",
       "items",
+      "leaving",
       "revision",
       "total",
       "unknown"

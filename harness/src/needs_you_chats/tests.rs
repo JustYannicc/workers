@@ -15,6 +15,7 @@ fn session(id: &str, status: &str, metadata: Value) -> SessionSummary {
 fn view() -> View {
     View {
         items: vec![],
+        leaving: vec![],
         waiting: HashSet::new(),
         questions_known: true,
         approvals_known: true,

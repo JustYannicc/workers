@@ -127,6 +127,7 @@ pub struct ChatsResponse {
     revision: u64,
     total: usize,
     unknown: Vec<Kind>,
+    leaving: Vec<String>,
     items: Vec<ChatItem>,
 }
 
@@ -142,6 +143,7 @@ pub(crate) type Sessions = HashMap<String, SessionSummary>;
 #[derive(Clone)]
 pub(crate) struct View {
     items: Vec<ChatItem>,
+    leaving: Vec<String>,
     waiting: HashSet<String>,
     questions_known: bool,
     approvals_known: bool,
@@ -183,6 +185,12 @@ impl View {
             revision: stamp.revision,
             total,
             unknown,
+            leaving: if req.wants(Kind::Question) {
+                self.leaving.sort_unstable();
+                self.leaving
+            } else {
+                Vec::new()
+            },
             items: self.items,
         }
     }

@@ -35,6 +35,9 @@
   without asking, the person is asked the first time, on the card held messages have.
   A hand-off now calls such a message a teammate's, not a notification.
 
+- `harness::needs-you::chats` returns `leaving`, the index `<id>.<since_ms>`
+  strings for questions whose answers are on their way.
+
 - The internal `harness::needs-you::chats` lists questions, approvals and
   failed or finished chats in one order across screens. Observe
   `harness::needs-you::on-chats-changed` to refresh it.

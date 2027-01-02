@@ -3563,10 +3563,20 @@ consumers re-read `harness::needs-you::list`.
 For a screen that shows what waits across chats, such as the rows under an
 empty new chat. The internal
 `harness::needs-you::chats { kinds?, root_session_id?, limit? }` gives every
-such screen one order, instead of each sorting for itself. It returns `{ epoch, revision, total, unknown, items }`. Omit
-`kinds` for all, or pass `[]` for none. Both filters apply before `total`
-is counted and `limit` is applied. A limit of zero returns counts only.
+such screen one order, instead of each sorting for itself. It returns
+`{ epoch, revision, total, unknown, leaving, items }`. Omit `kinds` for all,
+or pass `[]` for none. Both filters apply before counting `total` and
+limiting `items`. A limit of zero leaves `items` empty.
 
+- `leaving` lists questions with an answer reserved for delivery. Each string
+  is `<id>.<since_ms>` from the matching `harness::needs-you::list` item.
+  The strings are sorted and contain no other card details. Hide a question
+  only while both fields match so that a new question with the same ID stays
+  visible.
+  A blocking expiry notice has no answer and stays out of `leaving`.
+  The array ignores `root_session_id` and `limit`. It includes known entries
+  even when `question` is in `unknown`, and is `[]` when no answers are
+  pending or `kinds` excludes `question`.
 - Questions, approvals and failed chats come first, then finished chats.
   Each group sorts by ascending `since_ms`, then by the bytes of `id`.
   Reading a row leaves it in place.
@@ -3594,7 +3604,7 @@ is counted and `limit` is applied. A limit of zero returns counts only.
   `failed_run` whenever requested, as this view has no run source yet.
 
 Observe the private `harness::needs-you::on-chats-changed { epoch, revision }`
-before reading. Answers, reservations and removals signal immediately.
+before reading. Reservations, rollbacks and removals signal immediately.
 Other changes within 250 ms share one event with the latest revision.
 Concurrent reads of a revision share the work in flight.
 Read again on changes, ready and reconnect. Compare revisions

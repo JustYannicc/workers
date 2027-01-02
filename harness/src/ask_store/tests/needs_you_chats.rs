@@ -1,4 +1,5 @@
 mod changes;
+mod leaving;
 
 use super::*;
 use crate::accounts_facade::conversations::{self, Kind, Turn};
@@ -28,6 +29,7 @@ async fn reservation_rollback_and_duplicate_answer_across_clients() {
         .await
         .unwrap();
     let first = read(&deps, req.clone()).await;
+    assert_eq!(first["leaving"], json!([]));
     assert_eq!(first["total"], 1);
     let before = get(&deps, "s", "q").await.unwrap();
     let mut phone = response("s", "q");
@@ -37,6 +39,7 @@ async fn reservation_rollback_and_duplicate_answer_across_clients() {
     index::note_ask(&deps, "s", "q").await;
     assert_eq!(needs_you(&deps).len(), 1);
     let gone = read(&deps, req.clone()).await;
+    assert_eq!(gone["leaving"], json!([leaving::key(&needs_you(&deps)[0])]));
     assert_eq!(gone["total"], 0);
     assert!(gone["revision"].as_u64() > first["revision"].as_u64());
     assert!(
@@ -48,10 +51,12 @@ async fn reservation_rollback_and_duplicate_answer_across_clients() {
     assert!(cas(&deps, Some(&reserved), &before).await.unwrap());
     index::note_ask(&deps, "s", "q").await;
     let back = read(&deps, req.clone()).await;
+    assert_eq!(back["leaving"], json!([]));
     assert_eq!(back["items"], first["items"]);
     assert!(back["revision"].as_u64() > gone["revision"].as_u64());
     answer(&deps, phone).await.unwrap();
     let closed = read(&deps, req.clone()).await;
+    assert_eq!(closed["leaving"], json!([]));
     assert_eq!(closed["total"], 0);
     assert!(answer(&deps, response("s", "q")).await.is_err());
     assert_eq!(read(&deps, req).await, closed);
@@ -274,6 +279,10 @@ async fn expiry_hides_the_default_during_a_failed_delivery_only_in_chats() {
         AskState::Answering
     );
     let hidden = read(&deps, req).await;
+    assert_eq!(
+        hidden["leaving"],
+        json!([leaving::key(&needs_you(&deps)[0])])
+    );
     assert_eq!(hidden["total"], 0);
     assert_eq!(deps.needs_you.list(&Default::default()), original);
     let stored = db.lock().unwrap();

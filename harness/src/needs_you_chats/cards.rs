@@ -78,12 +78,21 @@ impl Question {
 #[derive(Default)]
 pub(crate) struct Cards {
     questions: HashMap<String, Question>,
+    leaving: HashMap<String, i64>,
     unread: HashSet<String>,
     pub(crate) rebuilt: bool,
     pub(crate) gate_ready: bool,
 }
 
 impl Cards {
+    // A reservation can change without a visible question or a change to the index item.
+    pub(crate) fn note_reservation(&mut self, id: &str, since_ms: Option<i64>) -> bool {
+        match since_ms {
+            Some(since) => self.leaving.insert(id.to_owned(), since) != Some(since),
+            None => self.leaving.remove(id).is_some(),
+        }
+    }
+
     pub(crate) fn note(&mut self, id: &str, entry: Option<&Entry>, unresolved: bool) -> bool {
         let next = entry.and_then(Question::read);
         let changed = self.questions.get(id) != next.as_ref();
@@ -109,6 +118,11 @@ impl Cards {
     ) -> View {
         let mut view = View {
             items: Vec::new(),
+            leaving: self
+                .leaving
+                .iter()
+                .map(|(id, since)| format!("{id}.{since}"))
+                .collect(),
             waiting: HashSet::new(),
             questions_known: self.rebuilt && self.unread.is_empty() && sessions.is_some(),
             approvals_known: self.gate_ready && sessions.is_some(),

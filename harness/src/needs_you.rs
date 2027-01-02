@@ -1022,7 +1022,7 @@ pub(crate) async fn ask_root(deps: &Deps, session_id: &str, question_id: &str) -
 
 /// Call `harness::on-needs-you` for each event of a change, then keep the
 /// revision's high-water mark if it moved.
-async fn announce(deps: &Deps, events: Vec<NeedsYouEvent>, reserved: bool) {
+async fn announce(deps: &Deps, events: Vec<NeedsYouEvent>, immediate: bool) {
     if events.is_empty() {
         return;
     }
@@ -1034,7 +1034,7 @@ async fn announce(deps: &Deps, events: Vec<NeedsYouEvent>, reserved: bool) {
         }
         deps.events.emit_needs_you(event).await;
     }
-    if reserved || events.iter().any(|event| event.op == NeedsYouOp::Clear) {
+    if immediate || events.iter().any(|event| event.op == NeedsYouOp::Clear) {
         deps.events.chats_changed_now().await;
     } else {
         deps.events.chats_changed().await;
@@ -1248,7 +1248,11 @@ async fn note_ask_now(
         Ok(unresolved) => unresolved,
         Err(error) if unread == Unread::Fail => return Err(error),
         Err(error) => {
-            let changed = deps.needs_you.index().cards.note(&id, None, true);
+            let changed = {
+                let mut index = deps.needs_you.index();
+                let removed = index.cards.note_reservation(&id, None);
+                index.cards.note(&id, None, true) || removed
+            };
             if changed {
                 deps.events.chats_changed_now().await;
             }
@@ -1298,23 +1302,24 @@ async fn project_ask(
         }
         None => None,
     };
-    let (events, changed) = {
-        let mut index = deps.needs_you.index();
-        let changed = index.cards.note(id, entry.as_ref(), unresolved);
-        (apply_locked(&mut index, id, item), changed)
-    };
-    // A reservation can leave the original index byte-for-byte unchanged.
     let reserved = entry
         .as_ref()
         .is_some_and(|e| e.state == AskState::Answering && e.outcome.is_some());
-    if changed && events.is_empty() {
-        if reserved {
+    let leaving = item.as_ref().filter(|_| reserved).map(|item| item.since_ms);
+    let (events, changed, leaving_changed) = {
+        let mut index = deps.needs_you.index();
+        let changed = index.cards.note(id, entry.as_ref(), unresolved);
+        let leaving_changed = index.cards.note_reservation(id, leaving);
+        (apply_locked(&mut index, id, item), changed, leaving_changed)
+    };
+    if events.is_empty() {
+        if leaving_changed {
             deps.events.chats_changed_now().await;
-        } else {
+        } else if changed {
             deps.events.chats_changed().await;
         }
     }
-    announce(deps, events, reserved).await;
+    announce(deps, events, leaving_changed).await;
     Ok(unresolved)
 }
 
