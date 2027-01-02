@@ -70,6 +70,7 @@ No provider key or network access is required.
 | INT-066 | `agent-send-names-its-chat` | direct | with the real session-manager between them: the agent of a second chat calls `harness::send` to the run's chat, and `session::messages` returns that message with `sender {kind: "session", session_id, title}` of the calling chat, while the run's own send, from outside any chat, has no `sender`; before that message alone, the model reads one line that names the calling chat |
 | INT-079 | `attachment-names` | direct | a message's file tokens reach the router as the files' names, and each picture right behind its own note, whatever order the blocks came in; a later mention keeps the token beside the name, and every request extends the one before it; after a compaction the kept turn is sent as it was, and the files only the summary has keep their names |
 | INT-080 | `compaction-keeps-question` | direct | a forced compaction keeps the last question although the harness logged a notice right after it: only the turn before is summarised, and the next request has the question, the notice and the answer as they were sent |
+| INT-098 | `hook-refuses-other-harness` | direct | an `on-pre-call` hook with `harnesses: ["stand-in-code"]`: that stand-in's worker reports a `git push` (`harness::hook::report`), the hook is asked with the chat's own harness, session, turn and call and refuses it, so the answer is `decision: "deny"` with the hook's reason; the same report from `stand-in-review`, which the hook does not name, answers `observed: false` and asks nobody |
 | UI-001 | `console-streamed-text` | playground | a message sent by the Console streams to durable completion |
 | UI-002 | `multi-turn-traces` | playground | a native function turn and a Console turn expose distinct traces and function-call events |
 | UI-003 | `console-anthropic-messages-error` | playground | an Anthropic Messages permanent provider failure is shown and the chat recovers |
@@ -87,12 +88,17 @@ visible at the call site. Builders compile directly to the runtime types; there
 is no YAML, macro layer, inferred history, or generic authored-scenario
 compiler.
 
-Two builders reach outside the stack's workers. A stand-in function
+Three builders reach outside the stack's workers. A stand-in function
 (`stand_in_function`) is registered by the probe before the harness starts
 and answers every call with a fixed value, standing in for a worker the stack
 does not run (INT-048's `tmux::accounts::list`). A setup call (`setup_call`)
 runs once the harness is ready and before the send, and its response must
-contain the expected subset (INT-048's `harness::projects::create`).
+contain the expected subset (INT-048's `harness::projects::create`). A
+stand-in harness (`stand_in_harness`) is a worker with a connection of its own
+that takes another harness's turns (INT-098). It works on each until a step
+of `other_harness_steps` ends it, and reports a call its agent wants to make when one
+says so; those steps run in order after the send, and
+`verify` reads their answers in `run.control`.
 
 ## Run the direct scenarios
 
