@@ -101,7 +101,7 @@ pub struct TurnOpts {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<FunctionPolicy>,
     /// The turn's message is a person's own (`send::written_by_a_person`).
-    /// The worker is told in a conversation with limits, where any other
+    /// Codex needs this for goals. With limits every worker needs it, as another
     /// message may not be a command of its agent's (`!ls`, `/login`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub person: bool,
@@ -139,10 +139,10 @@ impl TurnOpts {
     }
 
     /// As the worker gets them.
-    fn wire(&self) -> Map<String, Value> {
+    fn wire(&self, harness: &str) -> Map<String, Value> {
         let mut own = self.clone();
         let limits = own.limits.take();
-        own.person &= limits.is_some();
+        own.person &= limits.is_some() || harness == "acp-codex";
         let mut wire = match serde_json::to_value(own) {
             Ok(Value::Object(wire)) => wire,
             _ => Map::new(),
@@ -1627,7 +1627,7 @@ async fn launch(
         None => payload["retry"] = json!(true),
     }
     if let Some(payload) = payload.as_object_mut() {
-        payload.extend(opts.wire());
+        payload.extend(opts.wire(&target.harness));
     }
     if let Some(account) = &account {
         payload["account"] = json!(account.public());

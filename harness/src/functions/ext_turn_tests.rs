@@ -3443,6 +3443,22 @@ async fn codex_turn(stack: &Stack) -> Vec<Value> {
     stack.calls("acp-codex::harness::turn")
 }
 
+// A goal can keep Codex working for many turns. Even without limits its
+// worker must know whether the person asked for that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_knows_who_sent_a_goal_without_limits() {
+    for person in [true, false] {
+        let (stack, _dir) = codex_harness(json!({}), Value::Null).await;
+        let mut send = json!({"session_id": "s1", "message": "/goal count to three"});
+        if person {
+            send["idempotency_key"] = json!("k1");
+        }
+        handle(&stack.deps, request(send)).await.unwrap();
+        let turn = stack.calls("acp-codex::harness::turn").pop().unwrap();
+        assert_eq!(turn.get("person"), person.then_some(&Value::Bool(true)));
+    }
+}
+
 // Prevents: a Codex conversation that runs on the default account while it,
 // or its project, names another one (harness-hub W8), or one that asks tmux
 // (Claude Code's accounts) for it.
