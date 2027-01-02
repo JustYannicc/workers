@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 
 use crate::emulators::{Device, Emulators, TENANT, WATCH_LEASE_MS};
 use crate::media::{MAX_READ_CHUNK, MediaInfo};
+use crate::own;
 
 #[derive(Debug, Default, Deserialize, JsonSchema)]
 pub struct TenantInput {
@@ -623,8 +624,8 @@ fn only_tenant(tenant: Option<&str>) -> Result<(), String> {
 }
 
 /// Begin an act on a device, or refuse it while a person has control or another
-/// chat uses it. Call it before anything else happens, and keep it until the
-/// act ended.
+/// chat uses it, or when only the chat that opened it may. Call it before
+/// anything else happens, and keep it until the act ended.
 async fn begin(
     e: &Arc<Emulators>,
     tenant: &Option<String>,
@@ -634,9 +635,32 @@ async fn begin(
 ) -> Result<Act, String> {
     only_tenant(tenant.as_deref())?;
     let key = Emulators::key(udid);
-    e.controls
+    let session = calling_session();
+    let act = e
+        .controls
         .begin_call(&e.chats, &key, holder.as_deref(), doing)
-        .await
+        .await?;
+    own::may_use(e, udid, session).await?;
+    act.check()?;
+    Ok(act)
+}
+
+/// Start a device for whoever calls. From then on it is their chat's.
+async fn open(
+    e: &Arc<Emulators>,
+    tenant: &Option<String>,
+    udid: &str,
+    holder: &Option<String>,
+    how: (bool, bool),
+) -> Result<(Act, Device), String> {
+    only_tenant(tenant.as_deref())?;
+    let key = Emulators::key(udid);
+    let act = e
+        .controls
+        .begin_call(&e.chats, &key, holder.as_deref(), Doing::Using)
+        .await?;
+    let device = own::open(e, udid, how, &act).await?;
+    Ok((act, device))
 }
 
 /// Whose refs they are. Call it in the handler's own task.
@@ -716,9 +740,8 @@ pub fn register_all(iii: &Arc<IIIClient>, emulators: &Arc<Emulators>) {
         emulators,
         DEVICES_BOOT,
         |e, req: BootInput| async move {
-            let act = begin(&e, &req.tenant, &req.udid, &req.holder, Doing::Using).await?;
-            let preview = req.preview.unwrap_or(true);
-            let device = e.boot(&req.udid, preview, req.anyway, &act).await?;
+            let how = (req.preview.unwrap_or(true), req.anyway);
+            let (act, device) = open(&e, &req.tenant, &req.udid, &req.holder, how).await?;
             if act.did() {
                 e.tell_who(&req.udid, "use").await;
             }
@@ -726,8 +749,8 @@ pub fn register_all(iii: &Arc<IIIClient>, emulators: &Arc<Emulators>) {
         },
     );
     register(iii, emulators, OPEN, |e, req: DeviceInput| async move {
-        let act = begin(&e, &req.tenant, &req.udid, &req.holder, Doing::Using).await?;
-        let device = e.boot(&req.udid, true, false, &act).await?;
+        let how = (true, false);
+        let (act, device) = open(&e, &req.tenant, &req.udid, &req.holder, how).await?;
         e.used(&act, &req.udid, OPEN.id);
         Ok(output(device))
     });
@@ -852,6 +875,8 @@ pub fn register_all(iii: &Arc<IIIClient>, emulators: &Arc<Emulators>) {
         MEDIA_READ,
         |e, req: MediaReadInput| async move {
             only_tenant(req.tenant.as_deref())?;
+            let (udid, _) = req.name.split_once('/').unwrap_or_default();
+            own::may_use(&e, udid, calling_session()).await?;
             let offset = req.offset.unwrap_or(0);
             let length = req.length.unwrap_or(MAX_READ_CHUNK);
             let media = e.media();
@@ -1013,6 +1038,7 @@ pub fn register_all(iii: &Arc<IIIClient>, emulators: &Arc<Emulators>) {
         if let Some(session) = calling_session() {
             let key = Emulators::key(&req.udid);
             e.controls.may_call(&key, Some(&session), None)?;
+            own::may_use(&e, &req.udid, Some(session)).await?;
         }
         let screen = e
             .screen(&req.udid)

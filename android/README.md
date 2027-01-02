@@ -172,6 +172,26 @@ with `in use`, until that chat did nothing there for
 `chat_hold_minutes` or the device is shut down. They may still take screenshots. The rules are those of
 `ios-simulator`.
 
+### Only what its own chat opened
+
+With `own_only_minutes` above `0`, an agent uses a device, or looks at it, only
+when its own chat opened it (`android::open` or `android::devices::boot`). So
+it is enough to ask a person before these two: one yes covers what that chat
+does on that device.
+
+- **One chat at a time.** It ends when the device is shut down, another chat opens
+  it, the worker restarts, or the chat did nothing there for so many minutes. An
+  agent the chat started counts as the chat.
+- **A device somebody signed in on is a person's alone** until it is wiped (Wipe
+  Data in Android Studio). Before each step of an agent the worker asks Android how many
+  accounts there are, never which, and remembers a device that had one. When Android
+  doesn't say, it counts as signed in.
+- **A sign-in inside an app or a web page is not an account of Android,** and the
+  worker can't see it. Name such a device in `persons_devices`: no agent gets it
+  then, whatever `own_only_minutes` says.
+
+This keeps chats apart. A program that connects to iii by itself counts as a person.
+
 ## Memory and disk
 
 A device an agent started is shut down when nobody used, recorded, controlled or
@@ -197,6 +217,8 @@ next operation; an emulator that runs keeps the adb server it was started with.
 | `stream_fps` / `stream_max_dimension` / `stream_quality` | `10` / `1000` / `70` | JPEGs per second at most, longest edge, JPEG quality |
 | `max_recording_seconds` | `600` | Recordings stop by themselves after this |
 | `chat_hold_minutes` | `10` | Other chats' agents wait until the chat that uses a device did nothing there for so long; `0` lets all of them act |
+| `own_only_minutes` | `0` | An agent uses and sees only a device its own chat opened, until it did nothing there for so long; `0` lets every chat use each |
+| `persons_devices` | `[]` | Devices no agent uses or sees, by their `udid` |
 | `idle_shutdown_minutes` | `30` | Shut down what an agent started and nobody used for so long; `0` never |
 | `memory_per_device_mb` | `3000` | Memory that has to be free before a start; `0` doesn't look |
 | `min_free_disk_gb` | `5` | Room that stays free on the disk: below it nothing is started or recorded; `0` doesn't look |

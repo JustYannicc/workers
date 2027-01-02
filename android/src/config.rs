@@ -58,6 +58,15 @@ pub struct WorkerConfig {
     /// there for so many minutes. 0 lets all of them act at any time.
     #[schemars(range(max = 1440))]
     pub chat_hold_minutes: u32,
+    /// An agent uses a device, or looks at it, only when its own chat opened
+    /// it and did something there in the last so many minutes. Then asking
+    /// before `open` and `devices::boot` is enough. 0 lets every chat use each
+    /// device.
+    #[schemars(range(max = 1440))]
+    pub own_only_minutes: u32,
+    /// Devices that are a person's alone, by the name `devices::list` gives as
+    /// `udid`: no agent starts, reads or touches them.
+    pub persons_devices: Vec<String>,
     /// Memory (MB) that has to be free before an emulator starts. 0 doesn't
     /// look.
     #[schemars(range(max = 65536))]
@@ -89,6 +98,8 @@ impl Default for WorkerConfig {
             max_recording_seconds: 600,
             idle_shutdown_minutes: 30,
             chat_hold_minutes: 10,
+            own_only_minutes: 0,
+            persons_devices: Vec::new(),
             memory_per_device_mb: 3_000,
             min_free_disk_gb: 5,
             max_media_gb: 5,

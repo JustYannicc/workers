@@ -13,7 +13,7 @@ use android::config::WorkerConfig;
 use android::emulators::Emulators;
 use android::events::Events;
 use iii_device_control::{Act, Caller, Chat, Chats, Doing};
-use iii_sdk::{InitOptions, register_worker};
+use iii_sdk::{IIIClient, InitOptions, register_worker};
 
 const ADB: &str = r#"#!/bin/sh
 here=$(cd "$(dirname "$0")/../.." && pwd)
@@ -60,6 +60,9 @@ case "$*" in
     line=$(printf '%s' "$2" | sed "s#/data/local/tmp#$here#g")
     here=$here sh -c "$(cat "$here/android.sh")
 $line" ;;
+  # Accounts are only counted, and its number is another one after a wipe.
+  "shell dumpsys account "*)
+    cat "$here/accounts" 2>/dev/null; echo "id=$(cat "$here/android-id" 2>/dev/null)" ;;
   "shell getprop"*) cat "$here/up" 2>/dev/null || echo ;;
   "exec-out screencap 2>/dev/null") cat "$here/screen" ;;
   "shell wm size"*)
@@ -182,6 +185,11 @@ impl Sdk {
         worker(self.dir.path().to_path_buf(), self.adb_port)
     }
 
+    /// The worker again, over an engine that answers.
+    pub fn over(&self, iii: &Arc<IIIClient>) -> Arc<Emulators> {
+        worker_over(self.dir.path().to_path_buf(), self.adb_port, iii)
+    }
+
     /// What a file of the stand-ins holds; empty when nothing wrote it.
     pub fn read(&self, file: &str) -> String {
         std::fs::read_to_string(self.dir.path().join(file)).unwrap_or_default()
@@ -232,6 +240,12 @@ fn server(knows: PathBuf) -> u16 {
 }
 
 fn worker(dir: PathBuf, adb_port: u16) -> Arc<Emulators> {
+    // No engine: nobody observes, so no event is ever sent.
+    let iii = Arc::new(register_worker("ws://127.0.0.1:9", InitOptions::default()));
+    worker_over(dir, adb_port, &iii)
+}
+
+fn worker_over(dir: PathBuf, adb_port: u16, iii: &Arc<IIIClient>) -> Arc<Emulators> {
     let config = WorkerConfig {
         data_dir: dir.join("data").to_string_lossy().into_owned(),
         sdk_dir: dir.join("sdk").to_string_lossy().into_owned(),
@@ -241,12 +255,10 @@ fn worker(dir: PathBuf, adb_port: u16) -> Arc<Emulators> {
         min_free_disk_gb: 0,
         ..WorkerConfig::default()
     };
-    // No engine: nobody observes, so no event is ever sent.
-    let iii = Arc::new(register_worker("ws://127.0.0.1:9", InitOptions::default()));
     Emulators::new(
         config.into_shared(),
         Some(dir.join("avd")),
-        Events::register(&iii),
+        Events::register(iii),
         Chats::new(iii.clone()),
     )
 }

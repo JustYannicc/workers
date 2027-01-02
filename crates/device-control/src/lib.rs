@@ -1,5 +1,5 @@
 //! What the workers that drive a screen a person can touch share: who has
-//! [`control`] of it and which [`chat`] uses it, input as [`keys`] and
+//! [`control`] of it, which [`chat`] uses it and which one [`opened`] it, input as [`keys`] and
 //! [`steps`] that stop when control changes hands, and the [`room`] a device
 //! takes, and that what is [`typed`] stays out of logs and traces. It drives no
 //! device: commands are JSON for the worker's own helper. What two workers need
@@ -11,12 +11,14 @@ pub mod avc;
 pub mod chat;
 pub mod control;
 pub mod keys;
+pub mod opened;
 pub mod room;
 pub mod steps;
 pub mod typed;
 
 pub use chat::{Chat, Chats, calling_session, is_for_others, shown_in};
 pub use control::{Act, Asked, Caller, ControlTold, Controls, Doing, UseTold, called_by_a_chat};
+pub use opened::Opened;
 pub use steps::{Gesture, Pressed, Step, run_steps};
 
 /// Said with every picture of a screen: an app or a web page can write on it

@@ -23,7 +23,8 @@ use iii_device_control::android::picture::Picture;
 use iii_device_control::android::reading;
 use iii_device_control::room::{self, DeviceStorage, GB, LeftOver, MB, Needs, Storage};
 use iii_device_control::{
-    Act, Asked, Chats, Controls, called_by_a_chat, calling_session, event_id, now_ms, shown_in,
+    Act, Asked, Chats, Controls, Opened, called_by_a_chat, calling_session, event_id, now_ms,
+    shown_in,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -137,6 +138,8 @@ pub struct Emulators {
     events: Arc<Events>,
     pub controls: Arc<Controls>,
     pub chats: Chats,
+    /// The chat that opened each device, asked with `own_only_minutes`.
+    pub opened: Opened,
     running: StdMutex<HashMap<String, Running>>,
     /// One start at a time: two callers can't both take the last place.
     admission: Mutex<()>,
@@ -169,6 +172,7 @@ impl Emulators {
             avd_home,
             events,
             chats,
+            opened: Opened::default(),
             running: StdMutex::default(),
             admission: Mutex::new(()),
             shells: StdMutex::default(),
@@ -450,6 +454,7 @@ impl Emulators {
         }
         lock(&self.quiet_boots).remove(udid);
         self.controls.ended(&Self::key(udid));
+        self.opened.forget(&Self::key(udid));
         self.write_down();
         self.release(udid).await;
         self.poke.notify_one();
@@ -476,6 +481,7 @@ impl Emulators {
         self.device(udid)?;
         let Some(running) = lock(&self.running).get(udid).cloned() else {
             self.controls.ended(&Self::key(udid));
+            self.opened.forget(&Self::key(udid));
             return self.device(udid);
         };
         act.ends_it()?;
@@ -1044,6 +1050,7 @@ impl Emulators {
         }
         for (udid, old) in before.iter().filter(|(udid, _)| !now.contains_key(*udid)) {
             self.controls.forget(&Self::key(udid));
+            self.opened.forget(&Self::key(udid));
             let gone = Device {
                 state: "Deleted".into(),
                 ..old.clone()

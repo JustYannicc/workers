@@ -11,6 +11,7 @@ pub mod events;
 pub mod functions;
 pub mod manifest;
 pub mod media;
+pub mod own;
 pub mod process;
 pub mod reading;
 pub mod recording;
