@@ -20,6 +20,8 @@ it.each([
       new RegExp(`<\\w+[^>]*role="${role}"[^>]*>`),
     ) ?? []
   expect(tag).toMatch(/^<button/)
+  expect(tag).toContain(' disabled=""')
+  expect(tag).toContain('aria-disabled="true"')
   expect(tag).toContain('data-disabled=""')
   expect(tag).toMatch(/[" ]data-disabled:opacity-50[" ]/)
   expect(tag).not.toMatch(/[" ]disabled:/)
