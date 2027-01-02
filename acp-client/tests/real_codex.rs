@@ -51,6 +51,8 @@ const CHATS: &str = "CHAT-ITSELF";
 /// What the model does with one request of Codex's.
 enum Step {
     Say(&'static str),
+    /// Hold this model request open while the test stops the turn or changes mode.
+    Wait(std::sync::mpsc::Receiver<&'static str>),
     /// Runs a command outside the sandbox, which Codex asks about first.
     Run(String),
     /// Calls a tool Codex offers, an MCP server's too.
@@ -133,11 +135,15 @@ impl Model {
             }
         };
         let id = self.asked.lock().unwrap().len();
-        let item = match step {
-            Step::Say(text) => json!({
+        let say = |text: &str| {
+            json!({
                 "type": "message", "id": format!("msg_{id}"), "role": "assistant", "status": "completed",
                 "content": [{"type": "output_text", "annotations": [], "text": text}],
-            }),
+            })
+        };
+        let item = match step {
+            Step::Say(text) => say(text),
+            Step::Wait(wait) => say(wait.recv().unwrap_or("test ended")),
             Step::Run(command) => {
                 let tools = request["tools"].as_array().unwrap();
                 let named = |name: &str| tools.iter().any(|tool| tool["name"] == name);
@@ -223,6 +229,10 @@ async fn until<T>(what: &str, find: impl Fn() -> Option<T>) -> T {
 impl Lab {
     /// `settings` is added to the person's own Codex settings.
     async fn new(settings: &str) -> Lab {
+        Self::open(settings, false).await
+    }
+
+    async fn open(settings: &str, record: bool) -> Lab {
         let real = std::env::var("REAL_CODEX").expect("REAL_CODEX is the path of a Codex CLI");
         let root = tempfile::tempdir().unwrap();
         let at = |name: &str| {
@@ -248,10 +258,17 @@ requires_openai_auth = false
             model.start()
         );
         std::fs::write(home.join("config.toml"), config).unwrap();
+        // A goal can have several turns, including ones that a pause cut
+        // short. Keep Codex's own turn ids and outcomes beside its rollouts.
+        let copy = if record {
+            r#" | tee -a "$CODEX_HOME/events.jsonl""#
+        } else {
+            ""
+        };
         // Codex's npm package needs `node`, and it must never see the
         // settings and the account of whoever runs the test.
         let script = format!(
-            "#!/bin/sh\nexport PATH={} HOME={home} CODEX_HOME={home}\nunset OPENAI_API_KEY CODEX_API_KEY\nexec {} \"$@\"\n",
+            "#!/bin/sh\nexport PATH={} HOME={home} CODEX_HOME={home}\nunset OPENAI_API_KEY CODEX_API_KEY\nexec {} \"$@\"{copy}\n",
             sh_quoted(std::env::var("PATH").unwrap()),
             sh_quoted(real),
             home = sh_quoted(home.display()),
@@ -961,4 +978,209 @@ async fn a_skill_and_a_server_that_are_off_come_back_in_the_same_chat() {
     let kept = std::fs::read_to_string(&config).unwrap();
     assert!(!kept.contains("enabled = false"), "{kept}");
     lab.end().await;
+}
+
+mod goals {
+    use super::*;
+
+    const COUNT: &str = "/goal Count to three";
+
+    fn complete() -> Step {
+        // On 0.156.0 it stands alone, on 0.180.0 it belongs to "goals".
+        Step::Call("update_goal", json!({"status": "complete"}))
+    }
+
+    impl Lab {
+        async fn goal(&self, turn: &str, words: &str) {
+            self.start_as(turn, words, json!({"person":true})).await;
+        }
+
+        /// Only the chat's thread. The probe can open a thread too.
+        fn codex_turns(&self) -> Vec<Value> {
+            let thread = self.session();
+            let log = std::fs::read_to_string(self.home.join("events.jsonl")).unwrap();
+            log.lines()
+                .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+                .filter(|event| {
+                    event["method"] == "turn/completed" && event["params"]["threadId"] == thread
+                })
+                .map(|mut event| event["params"]["turn"].take())
+                .collect()
+        }
+
+        fn requests(&self) -> usize {
+            self.model.asked.lock().unwrap().len()
+        }
+
+        async fn quiet(&self, expected: usize) {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            assert_eq!(self.requests(), expected, "Codex kept pursuing the goal");
+        }
+    }
+
+    #[ignore = "needs a real Codex, see the top of the file"]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn three_codex_turns_finish_one_goal_in_one_chat_turn() {
+        let lab = Lab::open("", true).await;
+        lab.model.will([
+            Step::Say("One."),
+            Step::Say("Two."),
+            complete(),
+            Step::Say("Three."),
+        ]);
+        lab.goal("t1", COUNT).await;
+        let end = lab.ended("t1").await;
+        let turns = lab.codex_turns();
+        let crossed = turns
+            .iter()
+            .filter(|turn| turn["status"] == "interrupted")
+            .count();
+        eprintln!("Codex turns that crossed the goal pause: {crossed}");
+        assert_eq!(end["status"], "completed", "{end}");
+        let reports = lab.host.reports("s1");
+        assert_eq!(
+            reports.iter().filter(|r| r["kind"] == "completed").count(),
+            1,
+            "{reports:?}"
+        );
+        let finished: Vec<_> = turns
+            .iter()
+            .filter(|t| t["status"] == "completed")
+            .collect();
+        assert_eq!(finished.len(), 3, "{turns:?}");
+        let wrote = lab.wrote("t1");
+        for (turn, line) in finished.iter().zip(["One.", "Two.", "Three."]) {
+            let items = turn["items"].as_array().unwrap();
+            let messages: Vec<_> = items
+                .iter()
+                .filter(|i| i["type"] == "agentMessage")
+                .map(|i| i["text"].as_str().unwrap())
+                .collect();
+            assert_eq!(messages, [line], "{turn}");
+            assert!(wrote.contains(line), "{wrote}");
+        }
+        assert_eq!(wrote.matches("Goal complete.").count(), 1, "{wrote}");
+        lab.end().await;
+    }
+
+    #[ignore = "needs a real Codex, see the top of the file"]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_resume_continues_a_goal_stopped_during_its_second_turn() {
+        let lab = Lab::open("", true).await;
+        let (release, wait) = std::sync::mpsc::channel();
+        lab.model.will([Step::Say("One."), Step::Wait(wait)]);
+        lab.goal("t1", COUNT).await;
+        until("the second turn asked the model", || {
+            (lab.requests() == 2).then_some(())
+        })
+        .await;
+        assert!(
+            lab.host
+                .reports("s1")
+                .iter()
+                .all(|r| r["kind"] != "completed")
+        );
+        let stop = json!({"session_id": "s1", "turn_id": "t1"});
+        lab.host
+            .invoke("acp-found::harness::cancel", stop)
+            .await
+            .unwrap();
+        let end = lab.ended("t1").await;
+        release.send("Too late.").unwrap();
+        assert_eq!(end["status"], "cancelled", "{end}");
+        lab.quiet(2).await;
+        let turns = lab.codex_turns();
+        assert_eq!(turns[0]["status"], "completed", "{turns:?}");
+        assert_eq!(turns[1]["status"], "interrupted", "{turns:?}");
+        assert!(!lab.wrote("t1").contains("Too late."));
+        let thread = lab.session();
+
+        lab.model.will([Step::Say("Hello back.")]);
+        lab.start_as("t2", "Hello", json!({"person":true})).await;
+        assert_eq!(lab.ended("t2").await["status"], "completed");
+        assert!(lab.wrote("t2").contains("Hello back."));
+        lab.quiet(3).await;
+        lab.goal("t3", "/goal").await;
+        assert_eq!(lab.ended("t3").await["status"], "completed");
+        let shown = lab.wrote("t3");
+        assert!(
+            shown.contains("Goal paused.") && shown.contains("Count to three"),
+            "{shown}"
+        );
+
+        lab.model.will([complete(), Step::Say("Two. Three.")]);
+        lab.goal("t4", "/goal resume").await;
+        assert_eq!(lab.ended("t4").await["status"], "completed");
+        assert_eq!(lab.session(), thread);
+        let wrote = lab.wrote("t4");
+        assert!(
+            wrote.contains("Two. Three.") && wrote.contains("Goal complete."),
+            "{wrote}"
+        );
+        lab.end().await;
+    }
+
+    #[ignore = "needs a real Codex, see the top of the file"]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_second_goal_turn_uses_the_chats_new_sandbox() {
+        let lab = Lab::open(
+            "sandbox_mode = \"danger-full-access\"\napproval_policy = \"never\"",
+            true,
+        )
+        .await;
+        let mode = |mode: &str| {
+            lab.host
+                .answer("approval::get-settings", json!({"settings":{"mode":mode}}))
+        };
+        mode("full");
+        let raw = json!({"agents": {}, "codex_app_server": true, "auto_allow": "chat"});
+        lab.manager.apply_config(RawConfig::from_value(&raw)).await;
+        let (release, wait) = std::sync::mpsc::channel();
+        lab.model
+            .will([Step::Wait(wait), complete(), Step::Say("Two.")]);
+        lab.goal("t1", "/goal Count to two").await;
+        until("the first turn asked the model", || {
+            (lab.requests() == 1).then_some(())
+        })
+        .await;
+        mode("manual");
+        release.send("One.").unwrap();
+        let end = lab.ended("t1").await;
+        assert_eq!(end["status"], "completed", "{end}");
+        assert!(lab.wrote("t1").contains("Goal complete."));
+        let turns = lab.codex_turns();
+        let finished: Vec<_> = turns
+            .iter()
+            .filter(|t| t["status"] == "completed")
+            .collect();
+        assert_eq!(finished.len(), 2, "{turns:?}");
+        // Codex can finish the turn before the rollout writer catches up.
+        let contexts = until("Codex recorded both turn contexts", || {
+            let rows = recorded(&lab.home, "\"turn_context\"");
+            finished
+                .iter()
+                .all(|turn| {
+                    rows.iter().any(|row| {
+                        row["type"] == "turn_context" && row["payload"]["turn_id"] == turn["id"]
+                    })
+                })
+                .then_some(rows)
+        })
+        .await;
+        for (turn, expected) in finished
+            .iter()
+            .zip(["danger-full-access", "workspace-write"])
+        {
+            let context = contexts
+                .iter()
+                .find(|c| c["type"] == "turn_context" && c["payload"]["turn_id"] == turn["id"]);
+            let context = context.unwrap_or_else(|| panic!("no context for {turn}"));
+            let sandbox = &context["payload"]["sandbox_policy"];
+            assert_eq!(sandbox["type"], expected, "{sandbox}");
+            if expected == "workspace-write" {
+                assert_ne!(sandbox["network_access"], true, "{sandbox}");
+            }
+        }
+        lab.end().await;
+    }
 }
