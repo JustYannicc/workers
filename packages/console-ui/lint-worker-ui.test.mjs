@@ -35,7 +35,7 @@ test('a line drawn as a shadow may fall back to another colour token', (t) => {
       '.card { box-shadow: var(--shadow-raised), 0 4px 12px black; }',
     ].join('\n'),
   )
-  const { errors } = lintWorkerUi({ root })
+  const { errors } = lintWorkerUi({ root, strict: true })
   assert.deepEqual(errors.map((error) => [error.rule, error.line]), [
     ['shadow', 3],
     ['shadow', 4],
