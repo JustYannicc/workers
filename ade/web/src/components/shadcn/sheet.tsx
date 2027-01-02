@@ -1,30 +1,46 @@
 'use client'
 
-import { Dialog as SheetPrimitive } from '@base-ui/react/dialog'
+import * as Primitive from '@ui-sdk/react/dialog'
+import { mergeProps } from '@ui-sdk/react/primitive'
+import { Dialog as Sheet, DialogClose as SheetClose, DialogTrigger as SheetTrigger } from './dialog'
+import { useVisualViewportFit } from '@/hooks/use-visual-viewport-fit'
+import { focusTarget, type FocusTarget, ModalChildren, PopupPortal, type StyledPart } from '@/lib/popup'
 import { XIcon } from '@iii-workers/icons'
-import type * as React from 'react'
+import * as React from 'react'
 import { Button } from '@/components/shadcn/button'
 import { cn } from '@/lib/utils'
 
-function Sheet({ ...props }: SheetPrimitive.Root.Props) {
-  return <SheetPrimitive.Root data-slot="sheet" {...props} />
+function SheetPortal(props: React.ComponentProps<typeof PopupPortal>) {
+  return <PopupPortal data-slot="sheet-portal" {...props} />
 }
 
-function SheetTrigger({ ...props }: SheetPrimitive.Trigger.Props) {
-  return <SheetPrimitive.Trigger data-slot="sheet-trigger" {...props} />
+// Fit only while mounted, including when a controlled panel opens again.
+function PhonePanel(props: React.ComponentProps<'div'>) {
+  const ref = React.useRef<HTMLDivElement>(null)
+  useVisualViewportFit(ref)
+  return <div {...mergeProps(props, { ref })} />
 }
 
-function SheetClose({ ...props }: SheetPrimitive.Close.Props) {
-  return <SheetPrimitive.Close data-slot="sheet-close" {...props} />
-}
-
-function SheetPortal({ ...props }: SheetPrimitive.Portal.Props) {
-  return <SheetPrimitive.Portal data-slot="sheet-portal" {...props} />
-}
-
-function SheetOverlay({ className, ...props }: SheetPrimitive.Backdrop.Props) {
+function SheetPopup({ children, fitViewport, initialFocus, finalFocus, ...props }: Omit<StyledPart<typeof Primitive.DialogContent>, 'initialFocus' | 'finalFocus'> & {
+  fitViewport?: boolean
+  initialFocus?: FocusTarget
+  finalFocus?: FocusTarget
+}) {
   return (
-    <SheetPrimitive.Backdrop
+    <Primitive.DialogContent
+      render={fitViewport ? <PhonePanel /> : undefined}
+      initialFocus={focusTarget(initialFocus)}
+      finalFocus={focusTarget(finalFocus)}
+      {...props}
+    >
+      <ModalChildren>{children}</ModalChildren>
+    </Primitive.DialogContent>
+  )
+}
+
+function SheetOverlay({ className, ...props }: StyledPart<typeof Primitive.DialogBackdrop>) {
+  return (
+    <Primitive.DialogBackdrop
       data-slot="sheet-overlay"
       className={cn(
         'fixed inset-0 z-50 bg-scrim transition-opacity duration-150 data-ending-style:opacity-0 data-starting-style:opacity-0 supports-backdrop-filter:backdrop-blur-xs',
@@ -41,14 +57,14 @@ function SheetContent({
   side = 'right',
   showCloseButton = true,
   ...props
-}: SheetPrimitive.Popup.Props & {
+}: React.ComponentProps<typeof SheetPopup> & {
   side?: 'top' | 'right' | 'bottom' | 'left'
   showCloseButton?: boolean
 }) {
   return (
     <SheetPortal>
       <SheetOverlay />
-      <SheetPrimitive.Popup
+      <SheetPopup
         data-slot="sheet-content"
         data-side={side}
         className={cn(
@@ -59,7 +75,7 @@ function SheetContent({
       >
         {children}
         {showCloseButton && (
-          <SheetPrimitive.Close
+          <SheetClose
             data-slot="sheet-close"
             render={
               <Button
@@ -71,9 +87,9 @@ function SheetContent({
           >
             <XIcon />
             <span className="sr-only">Close</span>
-          </SheetPrimitive.Close>
+          </SheetClose>
         )}
-      </SheetPrimitive.Popup>
+      </SheetPopup>
     </SheetPortal>
   )
 }
@@ -98,9 +114,9 @@ function SheetFooter({ className, ...props }: React.ComponentProps<'div'>) {
   )
 }
 
-function SheetTitle({ className, ...props }: SheetPrimitive.Title.Props) {
+function SheetTitle({ className, ...props }: StyledPart<typeof Primitive.DialogTitle>) {
   return (
-    <SheetPrimitive.Title
+    <Primitive.DialogTitle
       data-slot="sheet-title"
       className={cn('text-base font-medium text-foreground', className)}
       {...props}
@@ -111,9 +127,9 @@ function SheetTitle({ className, ...props }: SheetPrimitive.Title.Props) {
 function SheetDescription({
   className,
   ...props
-}: SheetPrimitive.Description.Props) {
+}: StyledPart<typeof Primitive.DialogDescription>) {
   return (
-    <SheetPrimitive.Description
+    <Primitive.DialogDescription
       data-slot="sheet-description"
       className={cn('text-sm text-muted-foreground', className)}
       {...props}
@@ -131,6 +147,7 @@ export {
   // The console's bottom sheet and phone panels compose the portal and
   // overlay with their own popup layout.
   SheetOverlay,
+  SheetPopup,
   SheetPortal,
   SheetTitle,
   SheetTrigger,

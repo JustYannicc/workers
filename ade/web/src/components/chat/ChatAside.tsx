@@ -1,4 +1,3 @@
-import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
 import { formatDateTime } from '@iii-dev/console-ui/format'
 import { useDateTimeFormat } from '@iii-dev/console-ui/hooks'
 import {
@@ -23,7 +22,12 @@ import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Badge } from '@/components/shadcn/badge'
 import { Button } from '@/components/shadcn/button'
-import { Sheet, SheetClose, SheetPortal } from '@/components/shadcn/sheet'
+import {
+  Sheet,
+  SheetClose,
+  SheetPopup,
+  SheetPortal,
+} from '@/components/shadcn/sheet'
 import { Tabs, TabsList, TabsTrigger } from '@/components/shadcn/tabs'
 import {
   Tooltip,
@@ -38,7 +42,6 @@ import { Pressable } from '@/components/ui/Pressable'
 import { SheetScrim } from '@/components/ui/SheetScrim'
 import { Skeleton } from '@/components/ui/Skeleton'
 import { StatusPanel } from '@/components/ui/StatusPanel'
-import { useVisualViewportFit } from '@/hooks/use-visual-viewport-fit'
 import {
   AUTO_FIX_KEY,
   autoFixRound,
@@ -98,7 +101,6 @@ import {
 } from '@/lib/sessions/api'
 import { belongsToEntry } from '@/lib/sessions/entry-mapper'
 import type { SessionMeta, TranscriptItem } from '@/lib/sessions/types'
-import { PortalScope } from '@/lib/ui-scope'
 import type { Conversation, SystemMessage } from '@/types/chat'
 import { ChatContextPanel } from './ChatContextPanel'
 import { ChatView } from './ChatView'
@@ -369,6 +371,7 @@ export function ChatAside({
     [watchedForkId, watchConversation],
   )
 
+  const alreadySideChat = isSideChat(conversation)
   const ensureFork = useCallback(async (): Promise<string | null> => {
     if (forkRef.current) return forkRef.current.id
     if (forkIdRef.current) return forkIdRef.current
@@ -376,7 +379,7 @@ export function ChatAside({
     // A side chat of a side chat is never wanted, and a loop that forks the
     // fork would fill the session list: refuse outright.
     if (
-      isSideChat(conversation) ||
+      alreadySideChat ||
       (conversation.title ?? '').startsWith('Side chat · ')
     ) {
       setForkError('This is already a side chat. Ask in it directly.')
@@ -443,7 +446,7 @@ export function ChatAside({
     })()
     forkingRef.current = run
     return run
-  }, [conversation.id, conversation.title])
+  }, [alreadySideChat, conversation.id, conversation.title])
 
   // ── engine side chats (chat-projects §2.3): several per conversation ──
   const engine = engineSideChats
@@ -1895,17 +1898,15 @@ function PhonePanel({
       }}
     >
       <SheetPortal>
-        <PortalScope>
-          <SheetScrim />
-          <PhonePanelContent
-            title={title}
-            tabs={tabs}
-            options={options}
-            onClose={() => onOpenChange(false)}
-          >
-            {children}
-          </PhonePanelContent>
-        </PortalScope>
+        <SheetScrim />
+        <PhonePanelContent
+          title={title}
+          tabs={tabs}
+          options={options}
+          onClose={() => onOpenChange(false)}
+        >
+          {children}
+        </PhonePanelContent>
       </SheetPortal>
     </Sheet>
   )
@@ -1927,13 +1928,10 @@ function PhonePanelContent({
   onClose: () => void
   children: ReactNode
 }) {
-  // Mounted only while open, so the fit starts with the panel on screen.
-  const ref = useRef<HTMLDivElement>(null)
-  useVisualViewportFit(ref)
   const swipe = useRef<{ x: number; y: number; id: number } | null>(null)
   return (
-    <DialogPrimitive.Popup
-      ref={ref}
+    <SheetPopup
+      fitViewport
       aria-describedby={undefined}
       // The drawer's accessible name; nothing above the conversation's
       // name is shown (§1.3.6: the name, then "Context" and the count).
@@ -1990,7 +1988,7 @@ function PhonePanelContent({
         {options ?? null}
       </div>
       <div className="flex min-h-0 flex-1 flex-col">{children}</div>
-    </DialogPrimitive.Popup>
+    </SheetPopup>
   )
 }
 

@@ -377,3 +377,14 @@ test('an alert waits for an answer on outside press and focuses Cancel', async (
   await expect(alert).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Ask' })).toBeFocused()
 })
+
+test('a side sheet sits on its requested edge and closes with Escape', async ({ page }) => {
+  await open(page, 'sheet')
+  await press(page, 'Tab', 'Enter')
+  const panel = page.getByRole('dialog', { name: 'Panel' })
+  await expect(panel.getByRole('textbox', { name: 'Name' })).toBeFocused()
+  await expect.poll(async () => (await panel.boundingBox())?.x).toBe(0)
+  await press(page, 'Escape')
+  await expect(panel).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Show panel' })).toBeFocused()
+})

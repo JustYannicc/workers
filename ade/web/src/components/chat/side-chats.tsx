@@ -1,4 +1,3 @@
-import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
 import { formatDateTime } from '@iii-dev/console-ui/format'
 import {
   ArrowLeft,
@@ -24,10 +23,9 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/shadcn/dropdown-menu'
-import { Sheet, SheetPortal } from '@/components/shadcn/sheet'
+import { Sheet, SheetPopup, SheetPortal } from '@/components/shadcn/sheet'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
-import { useVisualViewportFit } from '@/hooks/use-visual-viewport-fit'
 import type { SideChatLock } from '@/lib/chat-aside'
 import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
@@ -302,16 +300,14 @@ export function SideChatPage({
       }}
     >
       <SheetPortal>
-        <PortalScope>
-          <SideChatPageContent
-            onBack={onBack}
-            parentTitle={parentTitle}
-            title={title}
-            menu={menu}
-          >
-            {children}
-          </SideChatPageContent>
-        </PortalScope>
+        <SideChatPageContent
+          onBack={onBack}
+          parentTitle={parentTitle}
+          title={title}
+          menu={menu}
+        >
+          {children}
+        </SideChatPageContent>
       </SheetPortal>
     </Sheet>
   )
@@ -330,11 +326,9 @@ function SideChatPageContent({
   menu: ReactNode
   children: ReactNode
 }) {
-  const ref = useRef<HTMLDivElement>(null)
-  useVisualViewportFit(ref)
   return (
-    <DialogPrimitive.Popup
-      ref={ref}
+    <SheetPopup
+      fitViewport
       aria-describedby={undefined}
       aria-label={`Sidechat of ${parentTitle}`}
       data-side-chat-page=""
@@ -362,7 +356,7 @@ function SideChatPageContent({
         {menu}
       </header>
       <div className="flex min-h-0 flex-1 flex-col">{children}</div>
-    </DialogPrimitive.Popup>
+    </SheetPopup>
   )
 }
 

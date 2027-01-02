@@ -6,6 +6,7 @@ import {
   PopoverTrigger,
 } from '../src/components/shadcn/popover'
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogTitle, AlertDialogTrigger } from '../src/components/shadcn/alert-dialog'
+import { Sheet, SheetTrigger, SheetContent, SheetTitle } from '../src/components/shadcn/sheet'
 import { TooltipProvider } from '../src/components/shadcn/tooltip'
 import { Button } from '../src/components/ui/Button'
 import { Checkbox } from '../src/components/ui/Checkbox'
@@ -132,6 +133,15 @@ const CONTROLS: Record<string, ReactNode> = {
         <DropdownMenuItem onSelect={say('delete')}>Delete</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+  ),
+  sheet: (
+    <Sheet>
+      <SheetTrigger>Show panel</SheetTrigger>
+      <SheetContent side="left">
+        <SheetTitle>Panel</SheetTitle>
+        <input aria-label="Name" />
+      </SheetContent>
+    </Sheet>
   ),
   alert: (
     <AlertDialog>

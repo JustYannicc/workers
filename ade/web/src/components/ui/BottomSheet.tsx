@@ -1,4 +1,3 @@
-import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
 import { X } from '@iii-workers/icons'
 import * as React from 'react'
 import {
@@ -6,11 +5,11 @@ import {
   SheetClose,
   SheetDescription,
   SheetOverlay,
+  SheetPopup,
   SheetPortal,
   SheetTitle,
   SheetTrigger,
 } from '@/components/shadcn/sheet'
-import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -90,7 +89,7 @@ export function useBottomSheetPageNavigation() {
 }
 
 interface BottomSheetContentProps
-  extends Omit<DialogPrimitive.Popup.Props, 'initialFocus' | 'finalFocus'> {
+  extends Omit<React.ComponentProps<typeof SheetPopup>, 'initialFocus' | 'finalFocus'> {
   /** Optional visible heading for simple, single-page sheets. */
   heading?: React.ReactNode
   description?: React.ReactNode
@@ -211,14 +210,13 @@ export const BottomSheetContent = React.forwardRef<
 
     return (
       <SheetPortal>
-        <PortalScope>
           <SheetOverlay
             className={cn(
               'iii-ui-motion-sheet-overlay z-40 bg-scrim md:hidden',
               overlayClassName,
             )}
           />
-          <DialogPrimitive.Popup
+          <SheetPopup
             ref={ref}
             className={cn(
               'iii-ui-motion-sheet fixed inset-x-3 bottom-3 z-50 flex max-h-[calc(100dvh-1.5rem)] flex-col overflow-hidden overscroll-contain md:hidden',
@@ -289,8 +287,7 @@ export const BottomSheetContent = React.forwardRef<
               <X className="size-5" aria-hidden />
               <span className="sr-only">{closeLabel}</span>
             </SheetClose>
-          </DialogPrimitive.Popup>
-        </PortalScope>
+          </SheetPopup>
       </SheetPortal>
     )
   },
