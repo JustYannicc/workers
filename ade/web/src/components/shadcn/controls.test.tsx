@@ -4,6 +4,7 @@ import { act, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import { Button } from './button'
+import { Input } from './input'
 import { Separator } from './separator'
 
 ;(
@@ -54,4 +55,12 @@ it('keeps only explicitly focusable disabled actions in the tab order', () => {
 it('keeps custom slots and the vertical separator styling hook', () => {
   const container = mount(<Separator data-slot="item-separator" orientation="vertical" />)
   expect(container.querySelector('[data-slot="item-separator"][data-vertical][aria-orientation="vertical"]')).toBeTruthy()
+})
+
+it('preserves native numeric input values and composed input slots', () => {
+  const container = mount(
+    <form><Input name="limit" type="number" defaultValue={0} data-slot="input-group-control" /></form>,
+  )
+  expect(container.querySelector('input')?.dataset.slot).toBe('input-group-control')
+  expect(new FormData(container.querySelector('form')!).get('limit')).toBe('0')
 })
