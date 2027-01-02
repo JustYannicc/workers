@@ -77,7 +77,7 @@ export function ShortcutsDialog({ open, onOpenChange }: ShortcutsDialogProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="flex max-h-[min(46rem,calc(100dvh-2rem))] flex-col gap-0 p-0 [--dialog-max-width:46rem]">
-        <DialogHeader className="flex-row items-start gap-3 border-b border-border px-5 py-4 pr-14">
+        <DialogHeader className="flex-row items-start gap-3 border-b border-row-line px-5 py-4 pr-14">
           <span
             aria-hidden
             className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground"
@@ -132,7 +132,7 @@ export function ShortcutsDialog({ open, onOpenChange }: ShortcutsDialogProps) {
                     </span>
                   ) : null}
                 </div>
-                <ul className="divide-y divide-border overflow-hidden rounded-xl bg-card ring-1 ring-card-edge">
+                <ul className="divide-y divide-row-line overflow-hidden rounded-xl bg-card ring-1 ring-card-edge">
                   {entries.map((entry) => (
                     <li
                       key={entry.id}
@@ -170,7 +170,7 @@ export function ShortcutsDialog({ open, onOpenChange }: ShortcutsDialogProps) {
           </div>
         </div>
 
-        <DialogFooter className="mx-0 mb-0 items-center justify-between gap-3 border-border px-5 py-3">
+        <DialogFooter className="mx-0 mb-0 items-center justify-between gap-3 border-row-line px-5 py-3">
           <p className="text-xs text-muted-foreground">
             Rows in the ⌘K palette show their keys too.
           </p>

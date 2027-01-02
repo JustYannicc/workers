@@ -145,7 +145,7 @@ const CAP =
  *  cycles them from the keyboard; the pointer picks one outright. */
 const CHIP = cn(
   toggleVariants({ size: 'sm' }),
-  'h-6 shrink-0 px-2 text-xs text-muted-foreground',
+  'h-6 shrink-0 px-2 text-xs ink-row-muted-foreground data-[state=on]:bg-selected data-[state=on]:ink-selected-muted-foreground data-[state=on]:weight-selected-medium',
 )
 
 /** A row's title: 16px on a phone, 14px at a desk. */
@@ -920,7 +920,7 @@ export function CommandPalette({
           <div
             role="radiogroup"
             aria-label="Filter results"
-            className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border px-3 py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-row-line px-3 py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
           >
             {FILTERS.map((option) => {
               const on = option.id === filter
@@ -1147,7 +1147,7 @@ export function CommandPalette({
           )}
         </div>
         {/* Key hints are noise on a surface with no keys to press. */}
-        <div className="hidden h-10 shrink-0 items-center gap-4 border-t border-border bg-muted/80 px-4 text-xs text-muted-foreground sm:flex">
+        <div className="hidden h-10 shrink-0 items-center gap-4 border-t border-row-line bg-muted/80 px-4 text-xs text-muted-foreground sm:flex">
           {HINTS.map((hint) => (
             <span key={hint.label} className="flex items-center gap-1.5">
               <span className="flex items-center gap-0.5">
