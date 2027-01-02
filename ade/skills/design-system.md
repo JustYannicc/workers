@@ -97,6 +97,7 @@ aliases below.
 | `surface-active` | `secondary` | Pressed / strong active |
 | `selected` / `selected-hover` / `selected-edge` / `selected-line` | `surface-selected` / `surface-active` / `border` / `foreground` | The chosen row, tab, chip or segment: its fill, the fill under the pointer, its frame, the line under a tab. An open menu's button and a pressed toggle stay on `surface-selected` |
 | `row-line` | `border` | Between two rows of a table, a settings list or a phone sheet, and between two groups of a menu |
+| `card-frame` | `border` | The frame around a group: a card, a list, a code block. A style can take it away, so never draw a group's frame with `border-border` or `border-edge`. Those stay for what a person types into or presses, and for what warns or asks |
 | `card-highlight` | `muted` | Borderless inset inside a card; never a state |
 | `popover-surface` / `dialog-surface` | `popover` / `background` | Menus, selects, tooltips / dialogs |
 

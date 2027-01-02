@@ -28,6 +28,8 @@
   is (`data-iii-part="menu.item"`), so a style changes it without knowing how it is built. What a
   person has to see to approve, to answer or to stop carries a mark of its own. New tokens for the
   height of rows, the space between groups, the line between rows and how the chosen one is marked.
+  The console's own frames and lines, and those of the Kanban, chat client, code sandbox, control
+  plane, eval and cloud pages, follow them too; warnings, questions, fields and buttons keep theirs.
   Their defaults are today's values, so only two things look different: the chosen row in the Workers
   page's list is a little stronger, and in the searches of Settings and the Workers page it steps up
   once more when the arrow keys reach it.
