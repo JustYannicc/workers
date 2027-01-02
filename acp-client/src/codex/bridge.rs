@@ -311,6 +311,9 @@ struct Chat {
     /// The turn that runs, by the id its end has.
     turn: Option<String>,
     goal: Option<goal::Run>,
+    /// Already interrupted before its permission check. Never steer into
+    /// this turn, even if the person clears the goal before it ends.
+    crossed: Option<String>,
     /// The same by the id that stops it: a review begins under another one
     /// (tried with 0.156.0 and 0.180.0).
     begun: Option<String>,
@@ -774,6 +777,7 @@ impl Bridge {
             note: (!note.is_empty()).then(|| note.join("\n\n")),
             turn: None,
             goal: None,
+            crossed: None,
             begun: None,
             leaked: None,
             plans: (opened["collaborationMode"]["mode"] == "plan").then_some(true),
@@ -1081,6 +1085,9 @@ impl Bridge {
                     return;
                 }
                 let own = self.is_own(&params);
+                if own && self.crossing(&method, &params).await {
+                    return;
+                }
                 if let Some(chat) = &mut self.chat {
                     let thread = params["threadId"].as_str().unwrap_or(&chat.thread);
                     let told: Told = match own {
@@ -1143,18 +1150,8 @@ impl Bridge {
                 if chat.turn.is_none() {
                     chat.turn = id.clone();
                 }
-                if chat.goal.as_ref().is_some_and(|goal| goal.checking) {
-                    chat.stopped = true;
-                    chat.goal = None;
-                    self.line(
-                        "Goal paused. A turn started before its permissions could be checked."
-                            .into(),
-                        false,
-                    )
-                    .await;
-                }
                 // A command's turn is known only now: Stop may have come first.
-                if let Some(chat) = self.chat.as_ref().filter(|c| c.stopped) {
+                if chat.stopped {
                     let thread = chat.thread.clone();
                     halt(&self.peer, &thread, id.as_deref()).await;
                 }
@@ -1275,6 +1272,14 @@ impl Bridge {
     /// Codex asks something, and its turn stands still until it is answered.
     async fn asked(&mut self, id: Value, method: &str, params: &Value) {
         let own = self.is_own(params);
+        if own && self.chat.as_ref().is_some_and(|chat| chat.cutting(params)) {
+            if let Some(answer) = no(method) {
+                let _ = self.peer.answer(id, answer);
+            } else {
+                let _ = self.peer.refuse(id, method);
+            }
+            return;
+        }
         let ask = self.chat.as_ref().and_then(|chat| {
             let thread = params["threadId"].as_str().filter(|_| !own);
             // One nobody named may be anybody's.
@@ -1373,6 +1378,14 @@ impl Bridge {
 }
 
 impl Chat {
+    fn cutting(&self, params: &Value) -> bool {
+        self.crossed.as_deref().is_some_and(|id| {
+            params["turnId"]
+                .as_str()
+                .map_or(self.turn.is_none(), |turn| turn == id)
+        })
+    }
+
     fn busy(&self) -> bool {
         self.goal.is_some() || self.turn.is_some()
     }
@@ -1529,6 +1542,7 @@ fn error(error: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     mod between;
+    mod crossings;
     mod goals;
     use super::super::items::tests::turn;
     use super::super::peer::MAX_LINE_BYTES;

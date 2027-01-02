@@ -17,10 +17,16 @@ fn ends_goal(line: &str) -> bool {
             )
 }
 
+const MAX_CROSSINGS: usize = 5;
+const TOO_EARLY: &str = "Goal paused: Codex kept starting before the chat's permission mode could be checked. Use `/goal resume` to try again.";
+
 #[derive(Clone)]
 pub(in crate::codex::bridge) struct Run {
     /// Wait for the pause notification before allowing another turn.
-    pub(in crate::codex::bridge) checking: bool,
+    pub(super) checking: bool,
+    /// The notification can come on either side of an early turn's end.
+    confirmed: bool,
+    crossings: usize,
     pub(in crate::codex::bridge) heartbeat: Duration,
     /// The iii session whose permission mode decides, when it does.
     follow: Option<String>,
@@ -32,6 +38,8 @@ impl Run {
         let follow = who["session"].as_str().filter(|_| who["follow"] == true);
         Self {
             checking: false,
+            confirmed: false,
+            crossings: 0,
             heartbeat: STILL_ASLEEP.min(Duration::from_millis((idle / 2).max(1))),
             follow: follow.map(str::to_string),
         }
@@ -85,7 +93,10 @@ impl Bridge {
         let chat = self.chat.as_mut().expect("a goal has a chat");
         let why = match set(&self.peer, &chat.thread, false, None).await {
             Ok(goal) if goal["status"] == "paused" => {
-                chat.goal.as_mut().expect("active goal").checking = true;
+                let run = chat.goal.as_mut().expect("active goal");
+                run.checking = true;
+                run.confirmed = false;
+                run.crossings = 0;
                 return Ok(());
             }
             Ok(goal) => status(&goal).to_string(),
@@ -105,13 +116,70 @@ impl Bridge {
         if goal["status"] == "active" {
             return;
         }
-        let checking = chat.goal.as_ref().is_some_and(|run| run.checking);
-        if checking && goal["status"] == "paused" {
-            self.continue_goal().await;
+        let run = chat.goal.as_mut().expect("active goal");
+        if run.checking && goal["status"] == "paused" {
+            run.confirmed = true;
+            if chat.crossed.is_none() {
+                self.continue_goal().await;
+            }
         } else {
             chat.goal = None;
             let idle = chat.turn.is_none();
             self.line(status(goal).into(), idle).await;
+        }
+    }
+
+    /// A turn may have started before Codex read the pause. Its id stays
+    /// separate from the turn the person can send a message into.
+    pub(in crate::codex::bridge) async fn crossing(
+        &mut self,
+        method: &str,
+        params: &Value,
+    ) -> bool {
+        let Some(chat) = self.chat.as_mut() else {
+            return false;
+        };
+        match method {
+            "turn/started" => {
+                let Some(run) = chat.goal.as_mut().filter(|run| run.checking) else {
+                    return false;
+                };
+                let Some(id) = params["turn"]["id"].as_str() else {
+                    return false;
+                };
+                chat.crossed = Some(id.to_string());
+                run.crossings += 1;
+                halt(&self.peer, &chat.thread, Some(id)).await;
+                true
+            }
+            "turn/completed"
+                if chat.crossed.is_some()
+                    && chat.crossed.as_deref() == params["turn"]["id"].as_str() =>
+            {
+                let id = chat.crossed.take();
+                let Some(run) = chat.goal.as_mut().filter(|run| run.checking) else {
+                    return true;
+                };
+                match params["turn"]["status"].as_str() {
+                    Some("interrupted") => {}
+                    Some("completed") => run.crossings = 0,
+                    _ => {
+                        // A real failure still ends the prompt with Codex's error.
+                        chat.turn = id;
+                        return false;
+                    }
+                }
+                if run.crossings > MAX_CROSSINGS {
+                    chat.goal = None;
+                    chat.stopped = true;
+                    self.line(TOO_EARLY.into(), true).await;
+                } else if run.confirmed {
+                    self.continue_goal().await;
+                }
+                true
+            }
+            "error" | "turn/plan/updated" => chat.cutting(params),
+            _ => method.starts_with("item/") && chat.cutting(params),
         }
     }
 
