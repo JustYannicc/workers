@@ -1900,7 +1900,10 @@ impl Turn {
                         if reply.send(refusal.map_or(Ok(()), Err)).is_ok() && refusal.is_none() {
                             self.mapper.forget_notice();
                             self.write(vec![row]).await;
-                            let params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
+                            let mut params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
+                            if goal {
+                                params["_iiiGoalSteer"] = json!(true);
+                            }
                             let (id, answer) = rpc.send_fenced("session/prompt", params);
                             let answer = Box::pin(answer);
                             prompts.push(Prompted {

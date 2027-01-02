@@ -24,9 +24,12 @@ impl Lab {
     async fn boundary(&mut self) {
         self.codex_ends("a").await;
         self.pause_goal().await;
-        assert!(
-            matches!(self.next().await, Inbound::State { state, .. } if state["state"] == "running")
-        );
+        loop {
+            if let Inbound::State { state, .. } = self.next().await {
+                assert_eq!(state["state"], "running");
+                break;
+            }
+        }
     }
 
     async fn continued(&mut self) -> Vec<Value> {
@@ -168,4 +171,75 @@ async fn stop_while_codex_takes_the_mode_prevents_a_resume() {
     )
     .await;
     assert_eq!(lab.until_idle().await.1["stopReason"], "cancelled");
+}
+
+#[tokio::test]
+async fn stop_during_the_first_settings_change_keeps_the_goal_from_starting() {
+    let (mut lab, _) = Lab::open().await;
+    let rpc = lab.rpc.clone();
+    let prompt = rpc.request("session/prompt", command("/goal count"));
+    let (answer, ()) = tokio::join!(prompt, async {
+        assert_eq!(lab.codex.next().await["method"], "thread/settings/update");
+        lab.stop_goal();
+        Lab::answers(
+            &mut lab.codex,
+            &[("thread/backgroundTerminals/clean", json!({}))],
+        )
+        .await;
+    });
+    assert!(matches!(
+        answer,
+        Err(RpcError::Remote {
+            code: CANCELLED,
+            ..
+        })
+    ));
+}
+
+#[tokio::test]
+async fn stop_that_crosses_the_pause_answer_cannot_be_overtaken_by_a_resume() {
+    let (mut lab, _) = Lab::open().await;
+    lab.activate("/goal count").await;
+    lab.codex_starts("a").await;
+    lab.codex_ends("a").await;
+    let pause = lab.codex.next().await;
+    assert_eq!(pause["params"]["status"], "paused");
+    lab.stop_goal();
+    // Give the ACP writer time to hand the cancellation to the bridge.
+    tokio::task::yield_now().await;
+    lab.tell("thread/goal/updated", THREAD, goal("paused"))
+        .await;
+    lab.codex
+        .send(json!({"id":pause["id"], "result":goal("paused")}))
+        .await;
+    Lab::answers(
+        &mut lab.codex,
+        &[("thread/backgroundTerminals/clean", json!({}))],
+    )
+    .await;
+    assert_eq!(lab.until_idle().await.1["stopReason"], "cancelled");
+}
+
+#[tokio::test]
+async fn a_failed_mode_change_never_starts_a_waiting_message_in_the_old_mode() {
+    let (mut lab, _) = Lab::open().await;
+    lab.activate("/goal count").await;
+    lab.codex_starts("a").await;
+    lab.boundary().await;
+    let rpc = lab.rpc.clone();
+    let mut sent = message(&["faster"]);
+    sent["_iiiGoalSteer"] = json!(true);
+    let prompt = tokio::time::timeout(SOON, rpc.request("session/prompt", sent));
+    let (taken, ()) = tokio::join!(prompt, async {
+        lab.tell("thread/goal/updated", THREAD, goal("paused"))
+            .await;
+        let settings = lab.codex.next().await;
+        assert_eq!(settings["method"], "thread/settings/update");
+        let error = json!({"code":-32600,"message":"not allowed"});
+        lab.codex
+            .send(json!({"id":settings["id"],"error":error}))
+            .await;
+    });
+    assert!(taken.unwrap().is_err());
+    assert!(said(&lab.until_idle().await.0).contains("not allowed"));
 }

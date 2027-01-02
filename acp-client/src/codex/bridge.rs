@@ -811,6 +811,11 @@ impl Bridge {
             return Err(cancelled());
         }
         let chat = self.chat(params)?;
+        // The steer crossed a goal's end. It must never start a fresh turn
+        // with settings from before a failed permission check.
+        if params["_iiiGoalSteer"] == true && chat.goal.is_none() {
+            return Err(cancelled());
+        }
         chat.stopped = false;
         let works = chat.busy();
         let Some(command) = commands::parse(&params["prompt"]) else {

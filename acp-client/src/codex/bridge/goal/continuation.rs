@@ -3,6 +3,7 @@
 use super::*;
 use crate::options::{OptionValue, read_chat_mode};
 
+#[derive(Clone)]
 pub(in crate::codex::bridge) struct Run {
     /// Wait for the pause notification before allowing another turn.
     pub(in crate::codex::bridge) checking: bool,
@@ -24,14 +25,14 @@ impl Run {
 
     /// Apply changes for this goal alone. The next ordinary prompt still
     /// goes through the worker's usual options and reset handling.
-    pub(super) async fn settings(
+    async fn settings(
         &self,
         chat: &Chat,
         options: &Options,
         modes: &Modes,
         models: &[Model],
     ) -> Result<Map<String, Value>, String> {
-        let unread = "Goal paused. Couldn't read the chat's permission mode.";
+        let unread = "Couldn't read the chat's permission mode.";
         let current = OptionValue::Text(chat.picks.mode().into());
         let by_chat = match &self.follow {
             None => None,
@@ -48,15 +49,13 @@ impl Run {
         let mode = match options.pending_mode.as_ref().and_then(|read| read()) {
             Some(Some(mode)) => Some(mode),
             Some(None) => {
-                return Err("Goal paused. Use `/goal resume` after the mode resets.".into());
+                return Err("Use `/goal resume` after the mode resets.".into());
             }
             None => by_chat,
         };
         let mut picks = chat.picks.clone();
         if let Some(mode) = mode {
-            picks
-                .set("mode", &json!(mode), modes, models)
-                .map_err(|why| format!("Goal paused. {why}"))?;
+            picks.set("mode", &json!(mode), modes, models)?;
         }
         let mut settings = picks.turn(modes, models);
         if let Some(plans) = chat.plans {
@@ -114,7 +113,7 @@ impl Bridge {
                 return Err(cancelled());
             }
             let Some(run) = &chat.goal else {
-                return Ok(());
+                return Err(cancelled());
             };
             if chat.turn.is_some() && chat.turn != previous {
                 return Ok(());
@@ -131,11 +130,11 @@ impl Bridge {
         }
     }
 
-    /// Stop can arrive while the mode is read or while Codex takes it.
-    /// Leave it to the loop, with the goal still paused.
-    async fn continue_goal(&mut self) {
-        let chat = self.chat.as_ref().expect("a goal has a chat");
-        let run = chat.goal.as_ref().expect("paused to check permissions");
+    /// False when Stop came while the mode was read or while Codex took
+    /// the settings. Leave it to the loop without starting another turn.
+    pub(super) async fn prepare_goal(&mut self, run: &Run) -> Result<bool, String> {
+        let chat = self.chat.as_mut().expect("the open chat");
+        chat.told = None;
         let peer = &self.peer;
         let check = async {
             let picked = run
@@ -145,9 +144,7 @@ impl Bridge {
             settings.insert("threadId".into(), json!(chat.thread));
             peer.request("thread/settings/update", Value::Object(settings), SHORT)
                 .await
-                .map_err(|why| {
-                    format!("Goal paused. Codex couldn't apply the chat's settings. {why}")
-                })?;
+                .map_err(|why| format!("Codex couldn't apply the chat's settings. {why}"))?;
             Ok::<_, String>(picked)
         };
         let picked = {
@@ -156,20 +153,33 @@ impl Bridge {
                 tokio::select! {
                     biased;
                     line = self.lines.next_line() => {
-                        let Some(line) = line.ok().flatten() else {return};
+                        let Some(line) = line.ok().flatten() else {
+                            self.closing = true;
+                            return Ok(false);
+                        };
                         let stop = is_stop(&line);
                         self.kept.push_back(line);
-                        if stop {return;}
+                        if stop { return Ok(false); }
                     }
-                    result = &mut check => break result,
+                    result = &mut check => break result?,
                 }
             }
         };
-        let chat = self.chat.as_mut().expect("a goal has a chat");
-        let why = match picked {
-            Err(why) => why,
-            Ok(picked) => {
-                chat.told = Some(picked);
+        chat.told = Some(picked);
+        Ok(true)
+    }
+
+    async fn continue_goal(&mut self) {
+        let run = self
+            .chat
+            .as_ref()
+            .and_then(|chat| chat.goal.clone())
+            .expect("paused goal");
+        let why = match self.prepare_goal(&run).await {
+            Ok(false) => return,
+            Err(why) => format!("Goal paused. {why}"),
+            Ok(true) => {
+                let chat = self.chat.as_mut().expect("the open chat");
                 match set(&self.peer, &chat.thread, true, None).await {
                     Ok(goal) if goal["status"] == "active" => {
                         chat.goal.as_mut().expect("paused goal").checking = false;
@@ -183,7 +193,7 @@ impl Bridge {
                 }
             }
         };
-        chat.goal = None;
+        self.chat.as_mut().expect("the open chat").goal = None;
         self.line(why, true).await;
     }
 }

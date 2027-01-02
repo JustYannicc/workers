@@ -114,6 +114,9 @@ impl Bridge {
 
     pub(super) async fn goal(&mut self, params: &Value, action: Goal) -> Result<Value, Refusal> {
         let result = self.control(params, action).await;
+        if self.kept.iter().any(|line| is_stop(line)) {
+            return Err(cancelled());
+        }
         self.says = match result {
             Ok(says) => says,
             Err(error) if unsupported(&error) => {
@@ -155,20 +158,13 @@ impl Bridge {
                     _ => None,
                 };
                 let run = Run::new(&params["_iii"]);
-                let picked = match run
-                    .settings(chat, &self.options, &self.modes, &self.models)
-                    .await
-                {
-                    Ok(picked) => picked,
-                    Err(why) => return Ok(Some(why.replace("Goal paused.", "Goal not started."))),
-                };
-                let mut settings = picked.clone();
-                settings.insert("threadId".into(), json!(chat.thread));
-                chat.told = None;
-                peer.request("thread/settings/update", Value::Object(settings), SHORT)
-                    .await?;
-                chat.told = Some(picked);
-                let result = set(peer, &chat.thread, true, objective).await?;
+                match self.prepare_goal(&run).await {
+                    Ok(false) => return Ok(None),
+                    Err(why) => return Ok(Some(format!("Goal not started. {why}"))),
+                    Ok(true) => {}
+                }
+                let chat = self.chat.as_mut().expect("the open chat");
+                let result = set(&self.peer, &chat.thread, true, objective).await?;
                 if result["status"] == "active" {
                     chat.goal = Some(run);
                     return Ok(None);
@@ -176,7 +172,7 @@ impl Bridge {
                 result
             }
         };
-        chat.goal = None;
+        self.chat.as_mut().expect("the open chat").goal = None;
         Ok(Some(status(&goal).into()))
     }
 }
