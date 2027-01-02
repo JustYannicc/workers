@@ -85,6 +85,9 @@ page names the provider you know. `identity-oidc` itself needs no settings here,
 and `identity` finds it. Only if another provider's worker is here too, such as
 `iii-cloud`, set `provider: oidc` in the settings of `identity`.
 
+Does your `identity` worker run under another name? Then start `identity-oidc`
+with `--identity-worker <name>`.
+
 ## Configuration
 
 | Setting | Default | |

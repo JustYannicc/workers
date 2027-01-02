@@ -14,7 +14,9 @@ use serde_json::{Value, json};
 
 use crate::error::{OidcError, codes};
 
-const IDENTITY: &str = "identity";
+/// This worker's own name. It is never the one that asks.
+const OWN: &str = "identity-oidc";
+const NAME_MAX: usize = 64;
 /// The engine's namespace for workers that name none.
 const DEFAULT_NAMESPACE: &str = "default";
 /// `identity` waits 15 seconds, and most of them are for what comes after.
@@ -23,9 +25,43 @@ const LOOKUP_TIMEOUT_MS: u64 = 1_000;
 const TRIES: u32 = 4;
 const WAIT: Duration = Duration::from_millis(50);
 
+/// The name the `identity` worker runs under, from the start line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IdentityName(String);
+
+impl Default for IdentityName {
+    fn default() -> Self {
+        Self("identity".to_owned())
+    }
+}
+
+impl std::fmt::Display for IdentityName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::str::FromStr for IdentityName {
+    type Err = String;
+
+    fn from_str(name: &str) -> Result<Self, String> {
+        let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_.".contains(&b);
+        if name.is_empty() || name.len() > NAME_MAX || !name.bytes().all(plain) {
+            return Err(format!(
+                "a worker's name has 1 to {NAME_MAX} letters, digits, - _ or ."
+            ));
+        }
+        if name == OWN || std::env::var("III_WORKER_NAME").is_ok_and(|own| own == name) {
+            return Err("that is this worker's own name".to_owned());
+        }
+        Ok(Self(name.to_owned()))
+    }
+}
+
 /// Refuses whoever is not the `identity` worker of this worker's namespace.
-pub async fn only_identity(iii: &IIIClient) -> Result<(), OidcError> {
-    let Some(connection) = current_invocation().as_ref().and_then(connection) else {
+pub async fn only_identity(iii: &IIIClient, name: &IdentityName) -> Result<(), OidcError> {
+    let call = current_invocation();
+    let Some(connection) = call.as_ref().and_then(|call| connection(call, name)) else {
         return Err(not_identity());
     };
     let namespace = iii.namespace().filter(|name| !name.trim().is_empty());
@@ -37,7 +73,7 @@ pub async fn only_identity(iii: &IIIClient) -> Result<(), OidcError> {
         }
         let request = CallRequest {
             function_id: "engine::workers::info".into(),
-            payload: json!({ "name": IDENTITY, "namespace": namespace }),
+            payload: json!({ "name": name.0, "namespace": namespace }),
             action: None,
             timeout_ms: Some(LOOKUP_TIMEOUT_MS),
         };
@@ -56,7 +92,7 @@ pub async fn only_identity(iii: &IIIClient) -> Result<(), OidcError> {
 }
 
 /// The connection a call came over, unless it can't be `identity`'s own.
-fn connection(call: &InvocationCtx) -> Option<String> {
+fn connection(call: &InvocationCtx, name: &IdentityName) -> Option<String> {
     // Who made an observer chose what it calls, and not the worker it is on.
     if call.activation.is_some() {
         return None;
@@ -64,7 +100,8 @@ fn connection(call: &InvocationCtx) -> Option<String> {
     let caller = call.caller.as_ref()?;
     match caller.worker_name.as_deref() {
         // No name: it has just connected.
-        Some(IDENTITY) | None => caller.worker_id.clone(),
+        None => caller.worker_id.clone(),
+        Some(given) if given == name.0 => caller.worker_id.clone(),
         Some(_) => None,
     }
 }
@@ -134,6 +171,7 @@ mod tests {
 
     #[test]
     fn only_a_call_that_can_be_identitys_own_is_looked_up() {
+        let connection = |call: &InvocationCtx| connection(call, &IdentityName::default());
         let own = call(Some("identity"));
         assert_eq!(connection(&own).as_deref(), Some("w1"));
         assert_eq!(connection(&call(None)).as_deref(), Some("w1"));
@@ -154,6 +192,39 @@ mod tests {
             }),
             None
         );
+    }
+
+    #[test]
+    fn with_another_name_on_the_start_line_only_that_one_is_looked_up() {
+        let teams: IdentityName = "teams".parse().unwrap();
+        let asked = |name| connection(&call(name), &teams);
+        assert_eq!(asked(Some("teams")).as_deref(), Some("w1"));
+        assert_eq!(asked(None).as_deref(), Some("w1"));
+        for other in ["identity", "team", "teams2", "Teams", "x:teams", ""] {
+            assert_eq!(asked(Some(other)), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_name_is_one_that_a_worker_can_have_and_not_this_workers_own() {
+        assert_eq!(IdentityName::default().to_string(), "identity");
+        for good in ["identity", "teams", "team_2.eu", &"a".repeat(NAME_MAX)] {
+            assert_eq!(good.parse::<IdentityName>().unwrap().to_string(), good);
+        }
+        let long = "a".repeat(NAME_MAX + 1);
+        for bad in [
+            "",
+            " ",
+            " teams",
+            "a,b",
+            "a b",
+            "*",
+            "a::b",
+            "identity-oidc",
+            &long,
+        ] {
+            assert!(bad.parse::<IdentityName>().is_err(), "{bad:?}");
+        }
     }
 
     #[test]

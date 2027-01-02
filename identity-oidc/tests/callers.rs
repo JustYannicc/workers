@@ -82,8 +82,13 @@ impl Engine {
     }
 
     fn start_ours(&mut self, url: &str) {
+        self.start_ours_for(url, &[]);
+    }
+
+    fn start_ours_for(&mut self, url: &str, more: &[&str]) {
         let ours = Path::new(env!("CARGO_BIN_EXE_identity-oidc"));
-        let child = start(self.folder.path(), "identity-oidc", ours, &["--url", url]);
+        let args = [&["--url", url], more].concat();
+        let child = start(self.folder.path(), "identity-oidc", ours, &args);
         self.running.push(child);
     }
 }
@@ -183,6 +188,25 @@ async fn only_the_connection_that_holds_the_name_is_answered() {
     let sign_in = CallRequest::new("identity-oidc::sign_in", json!({ "server": "a.example" }));
     let by_agent = run_with_baggage(&turn, kanban.call(sign_in)).await;
     assert_eq!(code(by_agent), "PERSON_ONLY");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_another_name_only_the_connection_that_holds_that_one_is_answered() {
+    let Some(mut engine) = Engine::boot().await else {
+        return;
+    };
+    let url = engine.url.clone();
+    engine.start_ours_for(&url, &["--identity-worker", "teams"]);
+    let teams = client(&url, "teams");
+    is_answered(&teams).await;
+    let identity = client(&url, "identity");
+    let elsewhere = client_in(&url, "teams", Some("elsewhere"));
+    for other in [&identity, &elsewhere] {
+        for id in [VERIFY, TOKEN] {
+            assert_eq!(refused(other, id).await, "NOT_ALLOWED", "{id}");
+        }
+    }
+    is_answered(&teams).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clap::Parser;
+use identity_oidc::callers::IdentityName;
 use identity_oidc::configuration;
 use identity_oidc::functions::{self, Ctx};
 use iii_sdk::runtime::WorkerMetadata;
@@ -23,6 +24,9 @@ struct Cli {
     /// Engine websocket URL.
     #[arg(long, env = "III_URL", default_value = "ws://127.0.0.1:49134")]
     url: String,
+    /// The name your `identity` worker runs under.
+    #[arg(long, value_name = "NAME", default_value_t)]
+    identity_worker: IdentityName,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -63,7 +67,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     )?);
     let reload = configuration::follow(&iii, ctx.clone());
     reload.run().await;
-    functions::register(&iii, &ctx);
+    tracing::info!(name = %cli.identity_worker, "answers the identity worker of this name");
+    functions::register(&iii, &ctx, &cli.identity_worker);
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(RETRY).await;
@@ -90,4 +95,31 @@ async fn wait_for_shutdown() -> anyhow::Result<()> {
     #[cfg(not(unix))]
     tokio::signal::ctrl_c().await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_start_line_names_one_identity_worker_or_none() {
+        let parse = |args: &[&str]| {
+            let line = ["identity-oidc"].into_iter().chain(args.iter().copied());
+            Cli::try_parse_from(line).map(|cli| cli.identity_worker.to_string())
+        };
+        assert_eq!(parse(&[]).unwrap(), "identity");
+        assert_eq!(parse(&["--identity-worker", "teams"]).unwrap(), "teams");
+        for bad in [
+            &["--identity-worker"][..],
+            &["--identity-worker", ""],
+            &["--identity-worker="],
+            &["--identity-worker", "identity-oidc"],
+            &["--identity-worker", "a", "--identity-worker", "b"],
+            &["--identity-worker", "a", "--identity-worker", "a"],
+            &["--identity-worker", "a", "b"],
+            &["--identity-worker", "a,b"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+    }
 }

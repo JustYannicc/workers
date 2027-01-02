@@ -21,7 +21,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::callers::{only_identity, persons_only};
+use crate::callers::{IdentityName, only_identity, persons_only};
 use crate::config::{OidcConfig, Rules};
 use crate::error::{OidcError, codes};
 use crate::member::{self, SignIn, Token};
@@ -226,32 +226,33 @@ impl Ctx {
     }
 }
 
-pub fn register(iii: &Arc<IIIClient>, ctx: &Arc<Ctx>) {
+/// `identity`: whose calls `verify` and `token` answer.
+pub fn register(iii: &Arc<IIIClient>, ctx: &Arc<Ctx>, identity: &IdentityName) {
     let internal = || json!({ "internal": true, "trace_hidden": true });
-    let (engine, ctx) = (iii.clone(), ctx.clone());
+    let (engine, ctx, name) = (iii.clone(), ctx.clone(), identity.clone());
     register_fn::<VerifyRequest, Account, _, _>(
         iii,
         VERIFY_ID,
         "Internal, for the identity worker on a team's server: who showed it this, when the person signed in at the configured provider for this server and may come in. NOT_A_MEMBER: nobody who may.",
         internal(),
         move |request| {
-            let (engine, ctx) = (engine.clone(), ctx.clone());
+            let (engine, ctx, name) = (engine.clone(), ctx.clone(), name.clone());
             async move {
-                only_identity(&engine).await?;
+                only_identity(&engine, &name).await?;
                 ctx.verify(parse_request(request)?).await
             }
         },
     );
-    let engine = iii.clone();
+    let (engine, name) = (iii.clone(), identity.clone());
     register_fn::<TokenRequest, Token, _, _>(
         iii,
         TOKEN_ID,
         "Internal, for the identity worker on a member's machine: what this machine shows the team's server at audience, and no other. It counts for five minutes at most. SIGN_IN_REQUIRED: nobody is signed in for that server.",
         internal(),
         move |request| {
-            let engine = engine.clone();
+            let (engine, name) = (engine.clone(), name.clone());
             async move {
-                only_identity(&engine).await?;
+                only_identity(&engine, &name).await?;
                 let request: TokenRequest = parse_request(request)?;
                 member::token(&engine, &request.audience).await
             }
