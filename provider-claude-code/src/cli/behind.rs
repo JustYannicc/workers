@@ -55,7 +55,7 @@ enum Next {
     Nothing,
     Wake,
     Steer,
-    Run(String, Behind),
+    Run(String, Box<Behind>),
 }
 
 /// The card's turn ends: what it still had to type waits behind the card.
@@ -197,7 +197,7 @@ fn take(s: &mut Sess) -> Option<Next> {
     s.unsent = Some(first.message.clone());
     s.behind_looks = 0;
     s.behind_starts = false;
-    Some(Next::Run(turn.id.clone(), first))
+    Some(Next::Run(turn.id.clone(), Box::new(first)))
 }
 
 impl Worker {

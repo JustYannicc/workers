@@ -184,10 +184,14 @@ async fn send(w: &Arc<Worker>, turn: &str, text: &str) {
 
 async fn send_with(w: &Arc<Worker>, turn: &str, text: &str, want: Want) {
     let message = json!({ "role": "user", "content": [{ "type": "text", "text": text }] });
-    send_message(w, turn, message).await;
+    send_message_with(w, turn, message, want).await;
 }
 
 async fn send_message(w: &Arc<Worker>, turn: &str, message: Value) {
+    send_message_with(w, turn, message, Want::default()).await;
+}
+
+async fn send_message_with(w: &Arc<Worker>, turn: &str, message: Value, want: Want) {
     let mut own = Turn::new(turn, 0);
     own.want = Some(want.clone());
     own.untyped = true;
