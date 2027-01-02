@@ -259,12 +259,24 @@ pub struct SttConfig {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub live_words_from: String,
 
-    /// Send the names of the harness's projects, the dictionary's words and the
-    /// phrases of the skills with the sound, to a service that listens for words,
-    /// and all but the phrases with the text to the model of the clean-up. Some services charge more
-    /// for a recording with them: ElevenLabs 20 %.
+    /// Listen for project names, skill phrases and dictionary words. Names and
+    /// phrases stay with sherpa on this machine unless `names_may_leave` is on.
+    /// Dictionary words go to any service that listens for words and to the
+    /// clean-up model. ElevenLabs charges 20% more for recordings with terms.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub listen_for_names: bool,
+
+    /// Send project names and skill phrases to whoever listens, and project
+    /// names to the clean-up model. Without it they go only to a provider that is
+    /// known to recognise speech on this machine: sherpa.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub names_may_leave: bool,
+
+    /// Leave out a project name everywhere if any of its folders is in or
+    /// under a listed absolute folder. Skip unreadable projects too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(inner(regex(pattern = "^/")))]
+    pub names_leave_out: Vec<String>,
 
     /// Local streaming model id from `voice::models::list`, the one that
     /// produces live partial text.
@@ -859,6 +871,8 @@ impl Default for SttConfig {
             live_words: default_live_words(),
             live_words_from: String::new(),
             listen_for_names: false,
+            names_may_leave: false,
+            names_leave_out: Vec::new(),
             model: default_model(),
             final_model: default_final_model(),
             num_threads: default_num_threads(),
@@ -1023,6 +1037,10 @@ impl WorkerConfig {
 
     /// Reject values that parse but cannot mean anything.
     fn validate(mut self) -> Result<Self, String> {
+        for folder in &mut self.stt.names_leave_out {
+            *folder = crate::names::folders::normalized(folder)
+                .ok_or("stt.names_leave_out must contain only absolute folders starting with /")?;
+        }
         if let Some(dictionary) = &self.dictionary {
             let name = &dictionary.worker;
             if name.is_empty()
@@ -1216,6 +1234,39 @@ fn expand(input: &str, value: impl Fn(&str, Option<&str>) -> String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_stay_local_by_default() {
+        let cfg = WorkerConfig::from_yaml("stt: { listen_for_names: true }").unwrap();
+        assert!(!cfg.stt.names_may_leave);
+        assert!(cfg.to_json()["stt"].get("names_may_leave").is_none());
+        let cfg = WorkerConfig::from_yaml("stt: { names_may_leave: true }").unwrap();
+        assert_eq!(cfg.to_json()["stt"]["names_may_leave"], true);
+        let schema = WorkerConfig::json_schema();
+        let stt = &schema["definitions"]["SttConfig"]["properties"];
+        assert_eq!(stt["names_may_leave"]["type"], "boolean");
+    }
+
+    #[test]
+    fn exclusions_require_absolute_folders_without_repeating_them_in_errors() {
+        let cfg = WorkerConfig::default();
+        assert!(cfg.stt.names_leave_out.is_empty());
+        assert!(cfg.to_json()["stt"].get("names_leave_out").is_none());
+        let cfg = WorkerConfig::from_yaml("stt: { names_leave_out: [/a/c/../b/., /m/] }").unwrap();
+        assert_eq!(cfg.stt.names_leave_out, ["/a/b", "/m"]);
+        let schema = WorkerConfig::json_schema();
+        let field = &schema["definitions"]["SttConfig"]["properties"]["names_leave_out"];
+        assert_eq!(field["items"]["pattern"], "^/");
+        let json = serde_json::json!({"stt":{"names_leave_out":["/a","sky/drafts"]}});
+        for result in [
+            WorkerConfig::from_json(&json),
+            WorkerConfig::from_yaml(&json.to_string()),
+        ] {
+            let error = result.unwrap_err();
+            assert!(error.contains("stt.names_leave_out") && error.contains("absolute"));
+            assert!(!error.contains("sky"));
+        }
+    }
 
     #[test]
     fn a_dictionary_requires_an_explicit_worker_name() {

@@ -205,6 +205,7 @@ export interface DoctorResponse {
   tts_revision?: number
   chat_router_provider?: string
   chat_problem?: string
+  name_hints?: string
   /** Saved by Voice Setup after the selected models are ready. */
   setup_completed?: boolean
   /** The fn key as the dictation key (macOS; needs Input Monitoring). Absent on older workers. */

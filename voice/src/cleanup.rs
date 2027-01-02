@@ -758,10 +758,11 @@ pub async fn chosen(iii: &IIIClient, cfg: &WorkerConfig) -> Result<Pinned, Probl
 /// and this goes to the log.
 fn failed(err: &Error) -> String {
     match err {
-        Error::Remote { code, .. } if !code.eq_ignore_ascii_case("function_not_found") => {
-            format!("router::complete: {code}")
+        Error::Remote { code, .. } if code.eq_ignore_ascii_case("function_not_found") => {
+            describe(err)
         }
-        _ => describe(err),
+        Error::Timeout => err.to_string(),
+        _ => "router::complete: invocation_failed".into(),
     }
 }
 
@@ -785,9 +786,24 @@ fn provider_error(message: &Value) -> Option<String> {
     if WOULD_NOT.iter().any(|it| native.eq_ignore_ascii_case(it)) {
         return Some("the model would not answer".into());
     }
-    let kind = || message["error_kind"].as_str().unwrap_or("unknown");
+    // Providers can repeat the prompt even in an error code.
+    let known = |kind: &&str| {
+        matches!(
+            *kind,
+            "auth_expired"
+                | "rate_limited"
+                | "rate_limit"
+                | "context_overflow"
+                | "transient"
+                | "permanent"
+        )
+    };
+    let kind = message["error_kind"]
+        .as_str()
+        .filter(known)
+        .unwrap_or("unknown");
     match message["stop_reason"].as_str()? {
-        "error" => Some(format!("router::complete: provider error {}", kind())),
+        "error" => Some(format!("router::complete: provider error {kind}")),
         "length" => Some("the model's reply was cut by its limit".into()),
         "aborted" => Some("the model's reply was stopped".into()),
         _ => None,
@@ -859,7 +875,13 @@ mod tests {
             "router::complete: invocation_failed"
         );
         assert_eq!(remote("FUNCTION_NOT_FOUND"), "llm-router is not running");
+        assert!(!remote(WORDS).contains(WORDS));
         let answered = |message: Value| provider_error(&message);
+        assert!(
+            !answered(json!({"stop_reason":"error", "error_kind":WORDS}))
+                .unwrap()
+                .contains(WORDS)
+        );
         assert_eq!(
             answered(json!({ "stop_reason": "error", "error_kind": "rate_limit",
                 "error_message": WORDS, "content": [{ "type": "text", "text": WORDS }] })),

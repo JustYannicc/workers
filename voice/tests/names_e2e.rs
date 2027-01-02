@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use tokio::time::{sleep, timeout};
 
+const EXCLUDED: &str = "Velvet Comet";
 const FILE: &str = "unfold the moonchart";
 const FIRST: &str = "weave the starloom";
 const NEXT: &str = "turn the cloudwheel";
@@ -103,36 +104,43 @@ fn skills(engine: &Engine) -> Value {
     })
 }
 
-fn voice_config(listen: bool) -> Value {
-    json!({"stt": {"backend": "router", "router": {"model": "skyear::drizzle"},
-        "listen_for_names": listen}})
+fn voice_config(listen: bool, provider: &str) -> Value {
+    json!({"stt": {"backend": "router", "router": {"model": format!("{provider}::drizzle")},
+        "listen_for_names": listen, "names_leave_out":["/sky/hidden"]}})
 }
 
 struct Speech {
+    id: &'static str,
     audio: String,
     requests: mpsc::UnboundedReceiver<Value>,
 }
 
 impl Speech {
-    async fn register(iii: &IIIClient) -> Self {
+    async fn register(iii: &IIIClient, id: &'static str, place: Value) -> Self {
+        let function = format!("provider::{id}::transcribe");
         let (sent, requests) = mpsc::unbounded_channel();
         iii.register_function(
-            "provider::skyear::transcribe",
+            &function,
             RegisterFunction::new_async(move |input: Value| {
                 let reply = json!({"model": input["model"], "text": "a pale sky"});
                 sent.send(input).unwrap();
                 async move { Ok::<Value, Error>(reply) }
             }),
         );
-        ready(iii, "provider::skyear::transcribe").await;
-        let declared = call(iii, "router::provider::register", json!({
-            "id":"skyear", "locality":"local", "credential_optional":true,
-            "models":[{"id":"drizzle","provider":"skyear","context_window":0,"max_output_tokens":0,
+        ready(iii, &function).await;
+        let mut declaration = json!({
+            "id":id, "credential_optional":true,
+            "models":[{"id":"drizzle","provider":id,"context_window":0,"max_output_tokens":0,
                 "speech":{"modality":"stt","languages":["en"],"streaming":false}}]
-        })).await;
+        });
+        for (key, value) in place.as_object().unwrap() {
+            declaration[key] = value.clone();
+        }
+        let declared = call(iii, "router::provider::register", declaration).await;
         assert_eq!(declared["ok"], true, "{declared}");
         let wav = voice::audio::encode_wav(&[0.0; 1600], 16000).unwrap();
         Self {
+            id,
             audio: base64::engine::general_purpose::STANDARD.encode(wav),
             requests,
         }
@@ -142,11 +150,15 @@ impl Speech {
         let heard = call(
             iii,
             "voice::transcribe",
-            json!({"audio_base64": self.audio, "agreed":["skyear"]}),
+            json!({"audio_base64": self.audio, "agreed":[self.id]}),
         )
         .await;
         assert_eq!(heard["text"], "a pale sky", "{heard}");
         let request = self.requests.try_recv().unwrap();
+        assert!(
+            !request.to_string().contains(EXCLUDED),
+            "a provider got an excluded project"
+        );
         assert!(
             request["audio_base64"]
                 .as_str()
@@ -163,7 +175,11 @@ impl Speech {
                 if request["terms"] == expected {
                     return;
                 }
-                assert_eq!(request.get("terms"), previous.as_ref());
+                // During a refresh, only the old phrases may still be available.
+                if let Some(sent) = request.get("terms") {
+                    let refreshing = previous.is_some() && *sent == json!([FIRST, FILE]);
+                    assert!(refreshing || Some(sent) == previous.as_ref());
+                }
                 sleep(Duration::from_millis(100)).await;
             }
         })
@@ -199,7 +215,7 @@ async fn skill_phrases_reach_the_speech_provider() {
         OsStr::new(env!("CARGO_BIN_EXE_voice")),
         &engine,
         "voice",
-        voice_config(false),
+        voice_config(false, "sherpa"),
     );
     let iii = register_worker(&engine.url, test_init_options());
     iii.register_function(
@@ -207,7 +223,11 @@ async fn skill_phrases_reach_the_speech_provider() {
         RegisterFunction::new_async(|input: Value| async move {
             assert_eq!(input["version"], 2);
             Ok::<Value, Error>(json!({"version":2,"revision":1,
-            "projects":[{"name":"Lake Ember"},{"name":"Kite Hollow"}]}))
+            "projects":[
+                {"name":"Lake Ember","folders":["/sky/lake"]},
+                {"name":EXCLUDED,"folders":["/sky/comet","/sky/hidden/velvet"]},
+                {"name":"Kite Hollow","folders":["/sky/hidden-beside"]}
+            ]}))
         }),
     );
     for id in [
@@ -221,7 +241,25 @@ async fn skill_phrases_reach_the_speech_provider() {
     ] {
         ready(&iii, id).await;
     }
-    let mut speech = Speech::register(&iii).await;
+    let mut speech = Speech::register(&iii, "sherpa", json!({"locality":"local"})).await;
+    let mut remote = Speech::register(&iii, "rainwire", json!({"locality":"remote"})).await;
+    // It has an address on this machine and passes what it gets on to a service.
+    let address = json!({"defaults":{"api_url":"http://127.0.0.1:9/v1"}});
+    let mut relay = Speech::register(&iii, "relay", address).await;
+    let providers = call(&iii, "router::provider::list", json!({})).await;
+    for (id, place) in [
+        (speech.id, "local"),
+        (remote.id, "remote"),
+        (relay.id, "local"),
+    ] {
+        assert!(
+            providers["providers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|provider| provider["id"] == id && provider["locality"] == place)
+        );
+    }
     let list = call(&iii, "directory::skills::list", json!({})).await;
     let rows = list["skills"].as_array().unwrap();
     assert_eq!(rows.len(), 3, "{list}");
@@ -235,10 +273,28 @@ async fn skill_phrases_reach_the_speech_provider() {
     call(
         &iii,
         "configuration::set",
-        json!({"id":"voice","value":voice_config(true)}),
+        json!({"id":"voice","value":voice_config(true, "sherpa")}),
     )
     .await;
     speech.expect_terms(&iii, FIRST, None).await;
+
+    // Change the actual destination while both name lists are warm.
+    for provider in [remote.id, relay.id, speech.id] {
+        call(
+            &iii,
+            "configuration::set",
+            json!({"id":"voice","value":voice_config(true, provider)}),
+        )
+        .await;
+        call(&iii, "voice::on-config-change", json!({})).await;
+        if provider == remote.id {
+            assert!(remote.dictate(&iii).await.get("terms").is_none());
+        } else if provider == relay.id {
+            assert!(relay.dictate(&iii).await.get("terms").is_none());
+        } else {
+            speech.expect_terms(&iii, FIRST, None).await;
+        }
+    }
 
     let entry = call(
         &iii,
@@ -271,7 +327,7 @@ async fn skill_phrases_reach_the_speech_provider() {
     call(
         &iii,
         "configuration::set",
-        json!({"id":"voice","value":voice_config(false)}),
+        json!({"id":"voice","value":voice_config(false, "sherpa")}),
     )
     .await;
     call(&iii, "voice::on-config-change", json!({})).await;
@@ -279,8 +335,18 @@ async fn skill_phrases_reach_the_speech_provider() {
     drop(voice);
     let log = fs::read_to_string(engine.dir.join("voice.log")).unwrap();
     assert!(log.contains("voice worker ready"));
-    for phrase in [FILE, FIRST, NEXT, REPLACED, MUTED, REFUSED] {
-        assert!(!log.contains(phrase), "Voice logged {phrase}");
+    for phrase in [
+        FILE,
+        FIRST,
+        NEXT,
+        REPLACED,
+        MUTED,
+        REFUSED,
+        EXCLUDED,
+        "Lake Ember",
+        "Kite Hollow",
+    ] {
+        assert!(!log.contains(phrase), "Voice logged a name or phrase");
     }
     iii.shutdown_async().await;
 }

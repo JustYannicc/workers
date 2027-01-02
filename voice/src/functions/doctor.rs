@@ -150,6 +150,9 @@ impl KeepsReport {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct Response {
     pub stt: SttReport,
+    /// Where Voice may send hints when Listen for my names is on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name_hints: Option<String>,
     pub tts: TtsReport,
     /// Pass to voice::speak as if_speech_version to reject a stale report.
     pub speech_version: u64,
@@ -387,6 +390,17 @@ pub async fn handle(state: &AppState, _req: Request) -> Result<Response, String>
     );
     Ok(Response {
         stt,
+        name_hints: cfg.stt.listen_for_names.then(|| {
+            let mut note = String::from(if cfg.stt.names_may_leave {
+                "Whoever listens may receive project names and skill phrases, and the clean-up model project names. Both may receive dictionary words."
+            } else {
+                "Project names and skill phrases go only to sherpa-onnx on this machine. Dictionary words may go to any speech service and to the clean-up model."
+            });
+            if !cfg.stt.names_leave_out.is_empty() {
+                note.push_str(" Voice leaves out projects in excluded folders everywhere.");
+            }
+            note
+        }),
         tts,
         speech_version: cfg.speech.version,
         tts_revision,

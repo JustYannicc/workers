@@ -927,25 +927,46 @@ for my names** on (`stt.listen_for_names`), Voice sends the names it may hear:
 - the phrases of your skills, from `directory::skills::list`, once iii-directory
   answers them.
 
-They are up to 100, each once: 25 projects, the dictionary's words, the other
+By default, project names and skill phrases go only to a provider that is known
+to recognise speech in its own process on this machine: one with the id `sherpa`,
+which isn't part of this repository. The router has to call it local as well, asked again for each request. Its word alone is not
+enough: it calls every provider with an address on this machine local, also one
+that passes what it gets on to a service. For any other provider, and when the
+list fails or takes 100 ms, Voice leaves those hints out and sends the recording
+anyway. No chat model is known that way, so the clean-up gets no project names.
+
+**Allow names to leave this machine** (`stt.names_may_leave`) sends project names
+and skill phrases to whoever listens, and project names to the clean-up's model.
+Dictionary words go to both even with this switch off. These settings
+control hints only. They don't remove what you say from the sound or transcript.
+
+**Leave out projects in these folders** (`stt.names_leave_out`) takes absolute
+folders, one per line. For example, `["/sky/drafts"]` leaves out any project
+with a folder at or below `/sky/drafts`, even if its other folders are elsewhere.
+It still allows `/sky/drafts-old`. This applies to local and remote services,
+including clean-up. With exclusions set, Voice skips projects whose folders it
+can't read. It compares path parts without following symbolic links.
+
+Voice sends up to 100 terms, each once: 25 projects, the dictionary's words, the other
 projects, then the phrases. They go as `terms` with each
 recording and sentence, and with the live words, to `router::transcribe` and
 `router::transcribe_live`. Of the providers here, ElevenLabs and Sarvam's
 `saaras:v4` listen for them. A recogniser that only reads a text as context, as
 Whisper does, never gets project names or phrases: it may write a name that
-nobody said. With a local model or Whisper they help in the clean-up. Its model
-sees the projects and the dictionary's words (up to 40 with the caller's `hints`),
-never the phrases, and may put one only where a misheard word was.
+nobody said. With a bundled model or Whisper only the clean-up can use them. Its
+model sees the dictionary's words and, if names may leave, the projects (up to 40
+with the caller's `hints`), never the phrases, and may put one only where a
+misheard word was.
 
-It is off by default, because names leave the machine that did not before, and
-ElevenLabs charges 20 % more for a recording with terms. The lists are read in
-the background once a minute while you dictate; nothing waits for them.
+Listening for names is off by default. ElevenLabs charges 20 % more for a
+recording with terms. Voice reads projects and skills in the background once
+a minute while you dictate.
 A voice call listens for them too. `voice::cleanup` and a
 [talk](#talks-a-side-chat-in-real-time) don't get them.
 
-Before going back to a version of Voice without this setting, turn it off in the
-form and save, and take `listen_for_names` out of a seed file: an older one
-refuses the key, also with `false`.
+Before going back to an older version, turn both switches off, clear the
+folder list and save. Remove `listen_for_names`, `names_may_leave` and
+`names_leave_out` from any seed file. Older versions refuse unknown keys.
 
 ## Speech settings and presets
 
@@ -1540,7 +1561,8 @@ What it sends is below, and what the engine's traces keep of it is in
   can change what a voice call sends to the agent.
 - **Names of your projects and phrases of your skills** go to the service that
   listens, and the names to the model of the clean-up too, only with
-  `stt.listen_for_names` on ([names to listen for](#names-to-listen-for)).
+  `stt.listen_for_names` on. Without [`stt.names_may_leave`](#names-to-listen-for)
+  only `sherpa` on this machine gets them, and the clean-up none.
 - **The clean-up sends text, never sound.** With `stt.cleanup.enabled` on (or
   `cleanup: true`), the transcript and the `hints` go to the chat model in
   `stt.cleanup.model`, or Writing's chosen or automatic model
@@ -1597,7 +1619,9 @@ endpointing change reloads the recognizer on next use.
 | `stt.backend` | `local` | `local` (bundled recognizer), `whisper_cpp` (embedded Whisper), `openai` (any `/v1/audio/transcriptions` server), `router` (any speech provider registered with llm-router), or `off`. |
 | `stt.live_words` | `true` | Words as they are said, whoever writes the final text, when the streaming model is installed. |
 | `stt.live_words_from` | empty | Who shows them: empty for the streaming model, `service:<provider>` for [the service that listens](#live-words), which charges for the sound it hears. |
-| `stt.listen_for_names` | `false` | Send project names, dictionary words and skill phrases to a service that [listens for them](#names-to-listen-for), and all but the phrases to the model of the clean-up. ElevenLabs charges 20 % more for it. |
+| `stt.listen_for_names` | `false` | [Listen for names](#names-to-listen-for) with `sherpa` on this machine. Dictionary words go to any service that listens for words and to the clean-up's model. |
+| `stt.names_may_leave` | `false` | Send project names and skill phrases to whoever listens, and project names to the clean-up's model. |
+| `stt.names_leave_out` | `[]` | Leave out a project name everywhere if any of its folders is in or under a listed absolute folder. |
 | `stt.chosen`, `tts.chosen` | `false` | Somebody chose this engine. Until then a new engine with no model of its own has [nobody chosen](#who-listens-and-who-reads-aloud). |
 | `stt.model` | `zipformer-en-20m` | Streaming model for live words and sentence boundaries: `zipformer-en-20m` (44 MB, fastest) or `zipformer-en-large` (73 MB, fewer misheard words in the preview). |
 | `stt.final_model` | `parakeet-tdt-0.6b-v2` | Second-pass model that re-decodes each utterance for the final text. While it is not installed the streaming text stands. Empty disables the second pass. |

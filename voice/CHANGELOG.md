@@ -16,14 +16,13 @@
   and take `dictionary` out of any seed file.** Older versions do not start while
   the key is in the saved settings, also when the dictionary worker is gone, and
   ignore the whole of a seed file that has it.
-- **Voice can listen for your names.** With **Listen for my names** on
-  (`stt.listen_for_names`), the names of your projects, the words of the dictionary
-  and the phrases of your skills go with the sound to a service that listens for
-  words (ElevenLabs, Sarvam). With the text of a dictation the names and words go to
-  the model of the clean-up, which may put one where a word was misheard. Off by
-  default: they leave the machine, and ElevenLabs charges 20 % more for a recording
-  with them. Turn it off in the form before going back to an older version, which
-  refuses the key.
+- **Listen for my names** (`stt.listen_for_names`) gives `sherpa`, which
+  recognises speech on this machine, your project names and skill phrases.
+  Turn on `stt.names_may_leave` to send them to other speech services too, and
+  the project names to the clean-up's model.
+  Use `stt.names_leave_out` to exclude projects by folder everywhere.
+  Both switches default to off. Dictionary words can still go to remote services.
+  ElevenLabs charges 20 % more for recordings with terms.
 - **Speech presets, and one record for who reads and transcribes each language.**
   A preset is a named voice with the ones to try after it. `voice::speak` reads
   with the preset of the text's language, or the one named in `preset`; an

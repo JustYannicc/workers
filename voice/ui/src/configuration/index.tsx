@@ -17,6 +17,7 @@ import {
   SettingsField,
   SettingsList,
   SettingsSection,
+  ShadcnTextarea,
   StatusPanel,
   Switch,
 } from '@iii-dev/console-ui'
@@ -29,7 +30,7 @@ import { PiperVoicePicker } from '../lib/PiperVoicePicker'
 import { modelOptions } from '../lib/models'
 import { useModelProgress } from '../lib/progress'
 import { VoicePicker } from '../lib/VoicePicker'
-import { booleanAt, DEFAULTS, NONE, numberAt, partsWith, stringAt } from '../lib/config'
+import { booleanAt, DEFAULTS, folderLines, getPath, NONE, numberAt, partsWith, stringAt } from '../lib/config'
 import { PARTS } from '../page/PartsCard'
 import { routerModelOptions, useRouterSpeechModels } from '../lib/router'
 import { OptionSelect } from '../ui/option-select'
@@ -87,6 +88,11 @@ export function createVoiceConfigForm(host: Host) {
     const [invalidWorker, setInvalidWorker] = useState<InvalidWorker | null>(null)
     const draft = { value, onChange, invalid: invalidWorker, onInvalid: setInvalidWorker }
     const set = (path: readonly string[], next: JsonValue | undefined) => editVoiceSetting(draft, path, next)
+    const exclusions = getPath(value, ['stt', 'names_leave_out'])
+    const [editing, setEditing] = useState<{ saved: JsonValue | undefined; raw: string }>()
+    const folderText = editing && editing.saved === exclusions
+      ? editing.raw
+      : Array.isArray(exclusions) ? exclusions.join('\n') : ''
     const setNumber = (path: readonly string[], raw: string, integer: boolean, min = 0) => {
       if (raw.trim() === '') {
         set(path, undefined)
@@ -462,7 +468,7 @@ export function createVoiceConfigForm(host: Host) {
             ) : null}
             <SettingsField
               label="Listen for my names"
-              description="Sends project names, dictionary words and skill phrases with the sound to a service that listens for them (ElevenLabs, Sarvam), and names and words with the text to the clean-up model. ElevenLabs charges 20% more for it."
+              description="Project names and skill phrases go only to sherpa-onnx on this machine. Dictionary words go to any service that listens for words and to the clean-up model. ElevenLabs charges 20% more for recordings with terms."
               controlSize="compact"
               renderControl={(c) => (
                 <Switch
@@ -470,6 +476,38 @@ export function createVoiceConfigForm(host: Host) {
                   checked={booleanAt(value, ['stt', 'listen_for_names'], false)}
                   // Off is stored as nothing: a Voice from before this setting refuses the key.
                   onChange={(event) => set(['stt', 'listen_for_names'], event.target.checked || undefined)}
+                />
+              )}
+            />
+            <SettingsField
+              label="Allow names to leave this machine"
+              description="Sends project names and skill phrases to whoever listens, and project names to the clean-up model."
+              controlSize="compact"
+              renderControl={(c) => (
+                <Switch
+                  id={c.id}
+                  checked={booleanAt(value, ['stt', 'names_may_leave'], false)}
+                  onChange={(event) => set(['stt', 'names_may_leave'], event.target.checked || undefined)}
+                />
+              )}
+            />
+            <SettingsField
+              label="Leave out projects in these folders"
+              description="Enter one absolute folder per line. If any project folder is here or below it, Voice leaves out the project name everywhere."
+              error={folderLines(folderText)?.some((folder) => !folder.startsWith('/')) ? 'Each folder must start with /.' : undefined}
+              renderControl={(c) => (
+                <ShadcnTextarea
+                  id={c.id}
+                  rows={3}
+                  spellCheck={false}
+                  value={folderText}
+                  onChange={(event) => {
+                    const raw = event.target.value
+                    const saved = folderLines(raw)
+                    setEditing({ saved, raw })
+                    set(['stt', 'names_leave_out'], saved)
+                  }}
+                  onBlur={() => setEditing(undefined)}
                 />
               )}
             />
