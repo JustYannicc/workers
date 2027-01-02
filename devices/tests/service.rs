@@ -4,7 +4,7 @@
 mod support;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -29,13 +29,21 @@ fn frame(tag: u8, payload: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The pool looks at the token `slk_slow` until then.
+static NEW_ONE_IS_THERE: AtomicBool = AtomicBool::new(false);
+
 fn answer(asked: &Asked) -> (u16, String) {
     let lease = json!({ "id": "lse_1", "platform": "ios", "device": "iPhone 17 Pro", "os": "27.0",
             "udid": "R5CT10" });
     let body = match asked.line.as_str() {
         "GET /v1/identity" => {
-            if asked.headers.contains("slk_slow") {
-                std::thread::sleep(Duration::from_millis(500));
+            // Twenty seconds at most, so that a test that fails ends.
+            for _ in 0..2_000 {
+                if !asked.headers.contains("slk_slow") || NEW_ONE_IS_THERE.load(Ordering::SeqCst) {
+                    break;
+                }
+                // The other calls go on meanwhile.
+                tokio::task::block_in_place(|| std::thread::sleep(Duration::from_millis(10)));
             }
             let role = if asked.headers.contains("slk_operator") {
                 "operator"
@@ -546,6 +554,7 @@ async fn an_old_token_does_not_come_back_over_a_new_one() {
     let new = Token::new("slk_the_new_one".into());
     let (source, _) = server.devices.sources.reach("mac").await.unwrap();
     assert!(source.has(&new));
+    NEW_ONE_IS_THERE.store(true, Ordering::SeqCst);
     assert!(old.await.unwrap().unwrap().has(&new), "it was read again");
     assert!(server.devices.sources.connected("mac").unwrap().has(&new));
 }
