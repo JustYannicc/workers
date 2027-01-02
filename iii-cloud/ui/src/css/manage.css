@@ -38,7 +38,7 @@
   background: var(--color-panel);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-envhead[data-rule] {
-  border-bottom: 1px solid var(--color-edge);
+  border-bottom: 1px solid var(--color-row-line, var(--color-edge));
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-envhead {
   height: 56px;
@@ -142,7 +142,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-next {
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--color-edge);
+  border: 1px solid var(--color-card-frame, var(--color-edge));
   border-radius: var(--radius-xl);
   background: var(--color-panel-raised);
   overflow: hidden;
@@ -252,7 +252,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cells {
   background: var(--color-panel-raised);
-  border: 1px solid var(--color-edge);
+  border: 1px solid var(--color-card-frame, var(--color-edge));
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cell {
   display: flex;
@@ -263,7 +263,7 @@
   padding: 12px 16px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cell + .iii-cloud-cell {
-  border-left: 1px solid var(--color-edge);
+  border-left: 1px solid var(--color-row-line, var(--color-edge));
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-cell-label {
   margin: 0;
@@ -286,7 +286,7 @@
   }
   [data-iii-ui='iii-cloud'] .iii-cloud-cell + .iii-cloud-cell {
     border-left: 0;
-    border-top: 1px solid var(--color-edge);
+    border-top: 1px solid var(--color-row-line, var(--color-edge));
   }
 }
 
@@ -611,7 +611,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-commits {
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--color-edge);
+  border: 1px solid var(--color-card-frame, var(--color-edge));
   border-radius: var(--radius-lg);
   background: var(--color-panel-raised);
   overflow: hidden;
@@ -634,7 +634,7 @@
   align-items: baseline;
   gap: 12px;
   padding: 8px 14px;
-  border-top: 1px solid var(--color-edge);
+  border-top: 1px solid var(--color-row-line, var(--color-edge));
   font-size: 13px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-commit-msg {
@@ -650,7 +650,7 @@
   align-items: baseline;
   gap: 12px;
   padding: 8px 14px;
-  border-top: 1px solid var(--color-edge);
+  border-top: 1px solid var(--color-row-line, var(--color-edge));
   font-size: 12px;
 }
 @container iii-cloud-mng (max-width: 639px) {
@@ -687,7 +687,7 @@
    it: 32 above, 40 at the sides and below, 24 between sections, the full width. */
 /* A phone's (canvas Ov3): 24 above, 22 at the sides, 16 between sections. */
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-body[data-page='env'] {
-  gap: 16px;
+  gap: max(16px, var(--spacing-group-gap, 0px));
   padding: 24px 22px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-ovtitle {

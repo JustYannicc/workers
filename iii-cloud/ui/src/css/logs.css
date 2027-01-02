@@ -3,7 +3,7 @@
 
 /* The body: the controls start 16 under the tabs, full width. */
 [data-iii-ui='iii-cloud'] .iii-cloud-body.iii-cloud-place[data-page='logs'] {
-  gap: 12px;
+  gap: max(12px, var(--spacing-group-gap, 0px));
   padding: 16px 20px 24px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-body.iii-cloud-place[data-page='logs'] {
@@ -208,7 +208,7 @@
   width: 1px;
   height: 22px;
   margin-inline: 4px;
-  background: var(--color-edge);
+  background: var(--color-row-line, var(--color-edge));
 }
 [data-iii-ui='iii-cloud'] .lg-level[aria-pressed='true'] {
   background: var(--color-surface-selected);
@@ -374,7 +374,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-lrow + .iii-cloud-lrow,
 [data-iii-ui='iii-cloud'] .iii-cloud-lrow + :is(.iii-cloud-logs-day, .iii-cloud-logs-gap) {
-  border-top: 1px solid var(--color-edge);
+  border-top: 1px solid var(--color-row-line, var(--color-edge));
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-lrow[data-open] {
   background: var(--color-surface);
@@ -489,7 +489,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-ldetail-text {
   margin: 0;
   padding: 12px 14px;
-  border: 1px solid var(--color-edge);
+  border: 1px solid var(--color-card-frame, var(--color-edge));
   border-radius: var(--radius-field);
   background: var(--color-panel);
   font-family: var(--font-mono);
@@ -500,7 +500,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-logs-day {
   padding: 6px 20px;
-  border-top: 1px solid var(--color-edge);
+  border-top: 1px solid var(--color-row-line, var(--color-edge));
   background: var(--color-surface);
   font-size: 12px;
   font-weight: var(--font-weight-semibold);
@@ -528,7 +528,7 @@
   min-height: 44px;
   box-sizing: border-box;
   padding: 8px 16px;
-  border-top: 1px solid var(--color-edge);
+  border-top: 1px solid var(--color-row-line, var(--color-edge));
   background: var(--color-surface);
   font-size: 12px;
   color: var(--color-ink-faint);

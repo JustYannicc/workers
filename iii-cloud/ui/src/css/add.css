@@ -37,7 +37,7 @@
   flex-shrink: 0;
   gap: 8px;
   padding: 22px 24px 16px;
-  border-bottom: 1px solid var(--color-edge);
+  border-bottom: 1px solid var(--color-row-line, var(--color-edge));
 }
 /* The eyebrow is the top row; the 32 px close button hangs at the corner. */
 [data-iii-ui='iii-cloud'] .iii-cloud-sheettop {
@@ -259,7 +259,7 @@
   overflow: auto;
   border-radius: var(--radius-lg);
   background: var(--color-panel);
-  box-shadow: 0 0 0 1px var(--color-edge);
+  box-shadow: 0 0 0 1px var(--color-card-frame, var(--color-edge));
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-browserhead {
   position: sticky;
@@ -268,7 +268,7 @@
   align-items: center;
   gap: 8px;
   padding: 6px 8px;
-  border-bottom: 1px solid var(--color-edge);
+  border-bottom: 1px solid var(--color-row-line, var(--color-edge));
   background: var(--color-panel);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-browserpath {
@@ -387,12 +387,12 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-add-panel {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: max(14px, var(--spacing-group-gap, 0px));
   margin: 0 20px 18px 66px;
   padding: 16px;
   border-radius: var(--radius-lg);
   background: var(--color-surface);
-  box-shadow: 0 0 0 1px var(--color-edge);
+  box-shadow: 0 0 0 1px var(--color-card-frame, var(--color-edge));
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-add-panel {
   margin: 0 12px 14px;
@@ -408,7 +408,7 @@
 
 /* The review: numbered rows (label and why at the left, the control at the right), the GitHub line, what happens next */
 [data-iii-ui='iii-cloud'] .iii-cloud-add-rows > * + * {
-  border-top: 1px solid var(--color-edge);
+  border-top: 1px solid var(--color-row-line, var(--color-edge));
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add .iii-cloud-numrow {
   display: grid;
@@ -654,7 +654,7 @@
   align-items: center;
   gap: 12px;
   padding: 12px 24px;
-  border-top: 1px solid var(--color-edge);
+  border-top: 1px solid var(--color-row-line, var(--color-edge));
   background: var(--color-surface);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-foottext {
@@ -752,7 +752,7 @@
 [data-iii-ui='iii-cloud'] .iii-cloud-add-waits {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: max(8px, var(--spacing-group-gap, 0px));
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-waitscard {
   display: grid;
@@ -760,7 +760,7 @@
   margin: 0;
   border-radius: var(--radius-xl);
   background: var(--color-panel);
-  box-shadow: 0 0 0 1px var(--color-edge);
+  box-shadow: 0 0 0 1px var(--color-card-frame, var(--color-edge));
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-waitscard > div {
   display: flex;
@@ -770,7 +770,7 @@
   padding: 14px 20px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-waitscard > div + div {
-  border-left: 1px solid var(--color-edge);
+  border-left: 1px solid var(--color-row-line, var(--color-edge));
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add-waitscard dt {
   font-size: 12px;
@@ -790,7 +790,7 @@
   grid-template-columns: minmax(0, 1fr);
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-add[data-narrow] .iii-cloud-add-waitscard > div + div {
-  border-top: 1px solid var(--color-edge);
+  border-top: 1px solid var(--color-row-line, var(--color-edge));
   border-left: 0;
 }
 

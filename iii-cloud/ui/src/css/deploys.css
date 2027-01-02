@@ -31,7 +31,7 @@
   box-sizing: border-box;
   height: 31px;
   padding: 6px 16px;
-  border-block: 1px solid var(--color-edge);
+  border-block: 1px solid var(--color-row-line, var(--color-edge));
   background: var(--color-surface);
   color: var(--color-ink-faint);
 }
@@ -42,7 +42,7 @@
   border-top: 0;
 }
 [data-iii-ui='iii-cloud'] li.iii-cloud-dep + li.iii-cloud-dep {
-  border-top: 1px solid var(--color-edge);
+  border-top: 1px solid var(--color-row-line, var(--color-edge));
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-dep:hover {
   background: var(--color-surface);
@@ -216,7 +216,7 @@
   justify-content: space-between;
   gap: 12px;
   margin-block: 0;
-  border-bottom: 1px solid var(--color-edge);
+  border-bottom: 1px solid var(--color-row-line, var(--color-edge));
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-dfilters-sel {
   display: flex;
@@ -605,7 +605,7 @@
   gap: 24px;
   height: 72px;
   padding: 0 16px;
-  border-bottom: 1px solid var(--color-edge);
+  border-bottom: 1px solid var(--color-row-line, var(--color-edge));
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-depskel-row > * {
   height: 14px;

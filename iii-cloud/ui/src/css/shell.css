@@ -58,7 +58,11 @@
 }
 /* The row in use wears the selected fill. */
 [data-iii-ui='iii-cloud'] .iii-cloud-selitem[aria-checked='true'] {
-  background: var(--color-surface-selected);
+  background: var(--color-selected, var(--color-surface-selected));
+}
+[data-iii-ui='iii-cloud'] .iii-cloud-selitem[aria-checked='true'] .iii-cloud-selitem-name {
+  color: var(--selected-ink, inherit);
+  font-weight: var(--selected-weight, var(--font-weight-medium));
 }
 /* The action rows (Add a project, All projects, Sign out): 36 tall, 44 to touch on a phone. */
 [data-iii-ui='iii-cloud'] .iii-cloud-selmenu [role='menuitem'] {
@@ -178,7 +182,7 @@
   padding: 32px 40px 40px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-shell[data-narrow] .iii-cloud-body.iii-cloud-place {
-  gap: 16px;
+  gap: max(16px, var(--spacing-group-gap, 0px));
   padding: 24px 22px 12px;
 }
 /* Content is at most 1360 wide and centred: past it the gutter grows (the scope tabs use the same line). */
@@ -197,7 +201,7 @@
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-place .iii-cloud-panel {
   overflow: hidden;
-  border: 1px solid var(--color-edge);
+  border: 1px solid var(--color-card-frame, var(--color-edge));
   border-radius: var(--radius-lg);
   background: var(--color-panel-raised);
 }
@@ -207,7 +211,7 @@
   gap: 8px 12px;
   min-height: 52px;
   padding: 8px 20px;
-  border-bottom: 1px solid var(--color-edge);
+  border-bottom: 1px solid var(--color-row-line, var(--color-edge));
   background: none;
   font-size: 15px;
   font-weight: var(--font-weight-semibold);
@@ -225,7 +229,7 @@
   list-style: none;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-listrows > * + * {
-  border-top: 1px solid var(--color-edge);
+  border-top: 1px solid var(--color-row-line, var(--color-edge));
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-listrows > [data-dim] {
   opacity: 0.55;
@@ -386,7 +390,7 @@
   padding: 14px 20px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-steps[data-size='lg'] > li + li {
-  border-top: 1px solid var(--color-edge);
+  border-top: 1px solid var(--color-row-line, var(--color-edge));
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-steps[data-size='lg'] .iii-cloud-steps-text {
   gap: 3px;
@@ -462,7 +466,7 @@
   padding: 12px 16px;
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-detail + .iii-cloud-detail {
-  border-top: 1px solid var(--color-edge);
+  border-top: 1px solid var(--color-row-line, var(--color-edge));
 }
 [data-iii-ui='iii-cloud'] .iii-cloud-detail-label {
   font-size: 13px;
@@ -729,7 +733,7 @@
   box-sizing: border-box;
   height: 56px;
   padding: 0 20px;
-  border-bottom: 1px solid var(--color-edge);
+  border-bottom: 1px solid var(--color-row-line, var(--color-edge));
   background: var(--color-panel);
 }
 [data-iii-ui='iii-cloud'] .cl-head-fill {
@@ -770,7 +774,7 @@
   width: 1px;
   height: 20px;
   margin: 0 8px 0 14px;
-  background: var(--color-edge);
+  background: var(--color-row-line, var(--color-edge));
 }
 [data-iii-ui='iii-cloud'] .cl-head[data-narrow] .cl-vsep {
   display: none;
@@ -985,7 +989,7 @@
   height: 44px;
   /* The first label starts on the content's line: its 40 px gutter (centred past 1360 + 2 x 40), less the tab's 12 px. */
   padding: 0 max(36px, calc((100% - 1360px) / 2 + 36px));
-  border-bottom: 1px solid var(--color-edge);
+  border-bottom: 1px solid var(--color-row-line, var(--color-edge));
   background: var(--color-panel);
 }
 [data-iii-ui='iii-cloud'] .cl-tabs-scroll {
@@ -1020,7 +1024,7 @@
   white-space: nowrap;
 }
 [data-iii-ui='iii-cloud'] .cl-tabs [role='tab'][aria-selected='true'] {
-  font-weight: var(--font-weight-medium);
+  font-weight: var(--selected-weight, var(--font-weight-medium));
 }
 /* The console's mark under the tab on: at the row's hairline, not below it. */
 [data-iii-ui='iii-cloud'] .cl-tabs [role='tab']::after {
