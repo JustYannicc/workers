@@ -13,11 +13,9 @@ async fn steady_changes_signal_within_the_first_window_and_clear_immediately() {
             deps.events.chats_changed().await;
             tokio::time::advance(Duration::from_millis(100)).await;
         }
-        // Let the timer and transport run without advancing the clock past 300 ms.
-        for _ in 0..1000 {
-            if db.lock().unwrap().chat_events.len() == window {
-                break;
-            }
+        // The clock stands still at 300 ms; the event travels in real time.
+        let give_up = std::time::Instant::now() + Duration::from_secs(10);
+        while db.lock().unwrap().chat_events.len() < window && std::time::Instant::now() < give_up {
             tokio::task::yield_now().await;
         }
         let db = db.lock().unwrap();
