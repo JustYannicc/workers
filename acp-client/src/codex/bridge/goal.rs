@@ -145,6 +145,10 @@ impl Bridge {
                 peer.request("thread/goal/clear", id, SHORT).await?;
                 Value::Null
             }
+            Goal::Pause if chat.goal.as_ref().is_some_and(|run| run.checking) => {
+                // Codex has confirmed the pause already.
+                json!({"status":"paused"})
+            }
             Goal::Pause => set(peer, &chat.thread, false, None).await?,
             Goal::Set(_) | Goal::Resume => {
                 if let Some(why) = refused(&params["_iii"]) {

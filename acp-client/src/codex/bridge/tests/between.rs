@@ -243,3 +243,25 @@ async fn a_failed_mode_change_never_starts_a_waiting_message_in_the_old_mode() {
     assert!(taken.unwrap().is_err());
     assert!(said(&lab.until_idle().await.0).contains("not allowed"));
 }
+
+#[tokio::test]
+async fn a_pause_or_clear_during_the_mode_check_never_restarts_codex() {
+    for words in ["/goal pause", "/goal clear"] {
+        let (mut lab, _) = Lab::open().await;
+        lab.activate("/goal count").await;
+        lab.codex_starts("a").await;
+        lab.boundary().await;
+        lab.tell("thread/goal/updated", THREAD, goal("paused"))
+            .await;
+        assert_eq!(lab.codex.next().await["method"], "thread/settings/update");
+        let script = [("thread/goal/clear", json!({"cleared":true}))];
+        let clear = words == "/goal clear";
+        lab.prompt(words, if clear { &script } else { &[] })
+            .await
+            .0
+            .unwrap();
+        let (seen, idle) = lab.until_idle().await;
+        assert_eq!(idle["stopReason"], "end_turn");
+        assert!(said(&seen).contains(if clear { "cleared" } else { "paused" }));
+    }
+}

@@ -3,6 +3,20 @@
 use super::*;
 use crate::options::{OptionValue, read_chat_mode};
 
+/// A control that must be handled before the next activation. Only the
+/// worker can send these lines, including while a steer is waiting.
+fn ends_goal(line: &str) -> bool {
+    let Ok(frame) = serde_json::from_str::<Value>(line) else {
+        return false;
+    };
+    frame["method"] == "session/cancel"
+        || frame["method"] == "session/prompt"
+            && matches!(
+                commands::parse(&frame["params"]["prompt"]),
+                Some(Command::Goal(Goal::Pause | Goal::Clear))
+            )
+}
+
 #[derive(Clone)]
 pub(in crate::codex::bridge) struct Run {
     /// Wait for the pause notification before allowing another turn.
@@ -109,7 +123,7 @@ impl Bridge {
             let Some(chat) = self.chat.as_ref() else {
                 return Err(cancelled());
             };
-            if self.closing || chat.stopped || self.kept.iter().any(|line| is_stop(line)) {
+            if self.closing || chat.stopped || self.kept.iter().any(|line| ends_goal(line)) {
                 return Err(cancelled());
             }
             let Some(run) = &chat.goal else {
@@ -133,6 +147,9 @@ impl Bridge {
     /// False when Stop came while the mode was read or while Codex took
     /// the settings. Leave it to the loop without starting another turn.
     pub(super) async fn prepare_goal(&mut self, run: &Run) -> Result<bool, String> {
+        if run.checking && self.kept.iter().any(|line| ends_goal(line)) {
+            return Ok(false);
+        }
         let chat = self.chat.as_mut().expect("the open chat");
         chat.told = None;
         let peer = &self.peer;
@@ -157,7 +174,7 @@ impl Bridge {
                             self.closing = true;
                             return Ok(false);
                         };
-                        let stop = is_stop(&line);
+                        let stop = if run.checking { ends_goal(&line) } else { is_stop(&line) };
                         self.kept.push_back(line);
                         if stop { return Ok(false); }
                     }
