@@ -9,6 +9,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 
 - **Agents are told how to write to another conversation's agent**
   (`harness::tell`, `harness::peers`). Needs a harness that has them.
+- **Codex can pursue a goal across turns** with `codex_app_server` on.
+  Type `/goal` followed by the objective. Stop pauses the goal and
+  `/goal resume` continues it. This needs a harness that tells Codex
+  when a person wrote the message even in chats without limits.
 
 ### Changed
 
