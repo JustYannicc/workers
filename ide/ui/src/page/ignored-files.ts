@@ -32,16 +32,39 @@ export async function refuseRevertOverIgnored(host: Host, cwd: string, sha: stri
   await refuse(host, cwd, [[READ_ONLY, 'diff', ...NAMES, ...(await merged(host, cwd, parent, sha))]])
 }
 
-/** What `git diff` compares to see what a merge writes: `HEAD` and the finished
+/** Refuses to bring the stash `sha` back where that would replace a file of no
+    commit. `asBranch`: for `git stash branch`, which goes to the commit it was
+    made on first. Files it took along untracked git never puts over another. */
+export async function refuseStashOverIgnored(host: Host, cwd: string, sha: string, asBranch = false): Promise<void> {
+  const base = `${sha}^1`
+  if (asBranch) {
+    const ways = [
+      ['HEAD', base],
+      [base, sha],
+    ]
+    return refuse(
+      host,
+      cwd,
+      ways.map((way): Look => [READ_ONLY, 'diff', ...NAMES, ...way]),
+    )
+  }
+  // git merges it with what is staged, not with `HEAD`.
+  const quiet = await startingNothing(host, cwd)
+  const staged = (await run(host, cwd, [READ_ONLY, ...quiet, 'write-tree'], 'git write-tree')).stdout.trim()
+  const way = await merged(host, cwd, sha, base, await asCommit(host, cwd, staged))
+  await refuse(host, cwd, [[READ_ONLY, 'diff', ...NAMES, ...way]])
+}
+
+/** What `git diff` compares to see what a merge writes: `ours` and the finished
     merge of `from`, made without touching a file. Only that knows which folder a
     file goes to when one side renamed it. `base`, where the two parted, is git's
     to find unless it is given. */
-async function merged(host: Host, cwd: string, from: string, base?: string): Promise<string[]> {
-  const { code, tree, failed } = await mergeTree(host, cwd, await startingNothing(host, cwd), 'HEAD', from, base)
+async function merged(host: Host, cwd: string, from: string, base?: string, ours = 'HEAD'): Promise<string[]> {
+  const { code, tree, failed } = await mergeTree(host, cwd, await startingNothing(host, cwd), ours, from, base)
   // Before git 2.38, and 2.40 for a revert.
-  if (code === 129) return unmerged(host, cwd, from, base)
+  if (code === 129) return unmerged(host, cwd, ours, from, base)
   if (failed !== null) throw new Error(failed)
-  return ['HEAD', tree]
+  return [ours, tree]
 }
 
 async function mergeTree(host: Host, cwd: string, quiet: string[], ours: string, theirs: string, base?: string) {
@@ -58,16 +81,16 @@ const BEYOND = "and this git can't say where its files go: use a terminal, or gi
 
 /** The same with an older git: what `from` changed since the two parted. Where
     a folder may have been renamed, it can't be told where the files go. */
-async function unmerged(host: Host, cwd: string, from: string, base?: string): Promise<string[]> {
-  const all = base ?? (await run(host, cwd, [READ_ONLY, 'merge-base', '--all', 'HEAD', from], 'git merge-base')).stdout
+async function unmerged(host: Host, cwd: string, ours: string, from: string, base?: string): Promise<string[]> {
+  const all = base ?? (await run(host, cwd, [READ_ONLY, 'merge-base', '--all', ours, from], 'git merge-base')).stdout
   const [fork, another] = all.trim().split('\n')
   if (another) throw new Error(`the two parted more than once, ${BEYOND}`)
   const top = await topOf(host, cwd)
   const changed = async (kind: 'A' | 'D') => [
     ...(await pathsOf(host, top, [READ_ONLY, 'diff', ...only(kind), fork, from])),
-    ...(await pathsOf(host, top, [READ_ONLY, 'diff', ...only(kind), fork, 'HEAD'])),
+    ...(await pathsOf(host, top, [READ_ONLY, 'diff', ...only(kind), fork, ours])),
   ]
-  const gone = await goneFolder(host, top, changed, [fork], [from, 'HEAD'])
+  const gone = await goneFolder(host, top, changed, [fork], [from, ours])
   if (gone !== undefined) throw new Error(`${gone} ${GONE}, ${BEYOND}`)
   return [fork, from]
 }

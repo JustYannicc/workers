@@ -558,10 +558,11 @@
   calls it for the whole stopped tree. Jobs of other sessions, and jobs
   started outside a harness session, are untouched. Models cannot call it.
 - **A merge, a pull or a checkout no longer replaces your `.env` without a
-  word.** Where the commits of a merge, a rebase, a pull, a checkout or a revert
-  bring a file of the name of one that git ignores, git puts theirs in its place
-  and keeps no copy. The IDE looks first now, refuses and names the file. Force
-  Checkout still replaces it, after its dialog named it.
+  word.** Where the commits of a merge, a rebase, a pull, a checkout or a revert,
+  or a stash that comes back, bring a file of the name of one that git ignores,
+  git puts theirs in its place and keeps no copy. The IDE looks first now,
+  refuses and names the file. Force Checkout still replaces it, after its dialog
+  named it.
 - **Drop, Pop and Apply act on the stash you see.** They went by its number,
   `stash@{0}`, which counts from the newest, and every worktree of a repository
   shares one list: when an agent stashed something while you decided, or the IDE

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ContextMenuItem } from '../ContextMenu'
 import { gitStashApply, gitStashBranch, gitStashClear } from '../git-actions'
 import { type GitStash, gitStashList, stashFileSource } from '../git-log'
+import { refuseStashOverIgnored } from '../ignored-files'
 import { StashView } from '../StashView'
 import { refuseUnderAgents } from '../working-chats'
 import { mount } from './bare-hooks'
@@ -53,6 +54,7 @@ vi.mock('../git-log', async (original) => ({
 }))
 // No chat is at work in this folder; that question has its own tests.
 vi.mock('../working-chats', () => ({ refuseUnderAgents: vi.fn(async () => {}) }))
+vi.mock('../ignored-files', () => ({ refuseStashOverIgnored: vi.fn(async () => {}) }))
 vi.mock('../git-actions', async (original) => ({
   ...(await original<typeof import('../git-actions')>()),
   gitStashApply: vi.fn(async () => {}),
@@ -161,6 +163,26 @@ describe("a stash's menu", () => {
     expect(refuseUnderAgents).toHaveBeenCalledWith(host, '/repo')
     expect(gitStashBranch).toHaveBeenCalledWith(host, '/repo', 'feat/x', 's0')
     expect(gitStashApply).not.toHaveBeenCalled()
+  })
+
+  it('brings nothing back over a file that git ignores', async () => {
+    vi.mocked(refuseStashOverIgnored).mockRejectedValue(new Error('git would replace .env'))
+    const { host, choose, unstash } = await render()
+    choose('Pop')
+    await settle()
+    for (const name of ['', 'feat/x']) {
+      choose('Unstash')
+      unstash().onConfirm(name)
+      await settle()
+    }
+    expect(vi.mocked(refuseStashOverIgnored).mock.calls).toEqual([
+      [host, '/repo', 's0'],
+      [host, '/repo', 's0'],
+      [host, '/repo', 's0', true],
+    ])
+    expect(gitStashApply).not.toHaveBeenCalled()
+    expect(gitStashBranch).not.toHaveBeenCalled()
+    vi.mocked(refuseStashOverIgnored).mockResolvedValue()
   })
 
   it("shows the diff of the stash's first file, as a preview", async () => {

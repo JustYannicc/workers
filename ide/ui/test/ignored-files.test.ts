@@ -3,6 +3,7 @@
    Outside `src` because it drives git through node APIs (see git-host.ts). */
 
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -25,7 +26,8 @@ import {
   pullInto,
   rebaseCurrent,
 } from '../src/page/branch-actions'
-import { refuseRebaseOverIgnored, refuseRevertOverIgnored } from '../src/page/ignored-files'
+import { gitStashApply, gitStashBranch } from '../src/page/git-actions'
+import { refuseRebaseOverIgnored, refuseRevertOverIgnored, refuseStashOverIgnored } from '../src/page/ignored-files'
 import { listWorktrees, mergeBranch, mergeWorktree, updateBranch } from '../src/page/worktrees'
 import { commit, env, host, sh } from './git-host'
 
@@ -621,6 +623,135 @@ describe('it stays where only the way there replaces it', () => {
     await expect(mergeIntoCurrent(host, repo, 'main', 'side')).rejects.toThrow('logs/lib')
     await expect(rebaseCurrent(host, repo, 'main', 'side')).rejects.toThrow('logs/lib')
     expect(read('logs', 'lib', 'x')).toBe('mine')
+  })
+})
+
+describe('it stays when a stash that has one of its name comes back', () => {
+  /** A stash made before git ignored `.env`. */
+  const stashed = () => {
+    writeFileSync(at('.env'), 'theirs')
+    sh(repo, 'add', '-f', '.env')
+    sh(repo, 'stash', '-q')
+    writeFileSync(at('.env'), 'mine')
+    return sh(repo, 'rev-parse', 'refs/stash')
+  }
+
+  it.each([false, true])('to this branch (moved on: %s)', async (on) => {
+    const sha = stashed()
+    if (on) diverge()
+    await keeps(() => refuseStashOverIgnored(host, repo, sha))
+    await gitStashApply(host, repo, sha, true)
+    // Without the look, git replaces it.
+    expect(read('.env')).toBe('theirs')
+  })
+
+  it('to a branch of its own', async () => {
+    const sha = stashed()
+    await keeps(() => refuseStashOverIgnored(host, repo, sha, true))
+    await gitStashBranch(host, repo, 'own', sha)
+    expect(read('.env')).toBe('theirs')
+  })
+
+  it('to a branch of its own, whose first commit has it', async () => {
+    sh(repo, 'switch', '-q', '--force', 'side')
+    writeFileSync(at('a.txt'), 'changed')
+    sh(repo, 'add', '.')
+    sh(repo, 'stash', '-q')
+    const sha = sh(repo, 'rev-parse', 'refs/stash')
+    sh(repo, 'switch', '-q', 'main')
+    writeFileSync(at('.env'), 'mine')
+    await keeps(() => refuseStashOverIgnored(host, repo, sha, true))
+    // Here it only brings the other file.
+    await refuseStashOverIgnored(host, repo, sha)
+    await gitStashApply(host, repo, sha, true)
+    expect([read('.env'), read('a.txt')]).toEqual(['mine', 'changed'])
+  })
+
+  it('when the next commit stops tracking it', async () => {
+    const sha = stashed()
+    force(repo, '.env', 'theirs')
+    sh(repo, 'rm', '-q', '--cached', '.env')
+    writeFileSync(at('.env'), 'mine')
+    await expect(refuseStashOverIgnored(host, repo, sha)).rejects.toThrow('.env')
+  })
+
+  /** A stash with a new `a/.env`; then `a` is renamed, and the rename staged. */
+  const moved = () => {
+    rmSync(at('.env'))
+    mkdirSync(at('a'))
+    for (const name of ['one', 'two']) writeFileSync(at('a', name), `${name}\n`)
+    sh(repo, 'add', '.')
+    sh(repo, 'commit', '-q', '-m', 'a folder')
+    writeFileSync(at('a', '.env'), 'theirs')
+    sh(repo, 'add', '-f', '.')
+    sh(repo, 'stash', '-q')
+    sh(repo, 'mv', 'a', 'b')
+    writeFileSync(at('b', '.env'), 'mine')
+    return sh(repo, 'rev-parse', 'refs/stash')
+  }
+
+  it.each([
+    ['staged', false],
+    ['committed', true],
+  ])('in a folder whose new name is %s', async (_, done) => {
+    const sha = moved()
+    if (done) sh(repo, 'commit', '-q', '-m', 'renames it')
+    const before = sh(repo, 'status', '--porcelain')
+    await expect(refuseStashOverIgnored(host, repo, sha)).rejects.toThrow('b/.env')
+    expect([sh(repo, 'status', '--porcelain'), sh(repo, 'stash', 'list').split('\n').length]).toEqual([before, 1])
+  })
+
+  it('also beside a file that can’t be read', async () => {
+    const sha = moved()
+    writeFileSync(at('b', 'one'), 'changed')
+    chmodSync(at('b', 'one'), 0o000)
+    await expect(refuseStashOverIgnored(host, repo, sha)).rejects.toThrow('b/.env')
+  })
+
+  it('and the look starts nothing of the repository’s', async () => {
+    const sha = moved()
+    const ran = programs()
+    await expect(refuseStashOverIgnored(quiet, repo, sha)).rejects.toThrow('b/.env')
+    rmSync(at('b', '.env'))
+    await refuseStashOverIgnored(quiet, repo, sha)
+    expect(ran()).toEqual([])
+  })
+
+  it('on a branch without a commit', async () => {
+    const sha = stashed()
+    sh(repo, 'switch', '-q', '--orphan', 'new')
+    writeFileSync(at('.env'), 'mine')
+    await expect(refuseStashOverIgnored(host, repo, sha)).rejects.toThrow('.env')
+    rmSync(at('.env'))
+    await refuseStashOverIgnored(host, repo, sha)
+  })
+
+  it('but not when its change goes to another file', async () => {
+    rmSync(at('.env'))
+    force(repo, '.env', 'one\ntwo\nthree\n')
+    writeFileSync(at('.env'), 'one\ntwo\nthree\nfour\n')
+    sh(repo, 'stash', '-q')
+    sh(repo, 'mv', '.env', 'sample')
+    sh(repo, 'commit', '-q', '-m', 'a template')
+    writeFileSync(at('.env'), 'mine')
+    const sha = sh(repo, 'rev-parse', 'refs/stash')
+    await refuseStashOverIgnored(host, repo, sha)
+    await gitStashApply(host, repo, sha, true)
+    expect([read('.env'), read('sample')]).toEqual(['mine', 'one\ntwo\nthree\nfour\n'])
+  })
+
+  it('and one that took it along untracked is left to git', async () => {
+    writeFileSync(at('.gitignore'), 'logs\n')
+    sh(repo, 'commit', '-q', '-a', '-m', 'not ignored yet')
+    writeFileSync(at('.env'), 'theirs')
+    sh(repo, 'stash', '-q', '--include-untracked')
+    const sha = sh(repo, 'rev-parse', 'refs/stash')
+    writeFileSync(at('.gitignore'), '.env\nlogs\n')
+    sh(repo, 'commit', '-q', '-a', '-m', 'ignored')
+    writeFileSync(at('.env'), 'mine')
+    await refuseStashOverIgnored(host, repo, sha)
+    await expect(gitStashApply(host, repo, sha, true)).rejects.toThrow()
+    expect(read('.env')).toBe('mine')
   })
 })
 

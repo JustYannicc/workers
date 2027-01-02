@@ -13,7 +13,7 @@ import type { Host } from '@iii-dev/console-ui'
 import { errorMessage } from '@iii-dev/console-ui/format'
 import { git, gitStashApply, gitStashDrop, gitStashPush, run } from './git-actions'
 import { gitStashList } from './git-log'
-import { refuseMergeOverIgnored, refuseRebaseOverIgnored, someOf } from './ignored-files'
+import { refuseMergeOverIgnored, refuseRebaseOverIgnored, refuseStashOverIgnored, someOf } from './ignored-files'
 
 /** A rebase, a merge or a pull can take a while on a big branch. */
 const LONG_MS = 120_000
@@ -127,6 +127,11 @@ async function switchIn(host: Host, cwd: string, args: string[], mode: CheckoutM
   }
   /** Brings the changes back; what to add to the note. */
   const bringBack = async (sha: string, index: boolean, otherwise: string): Promise<string> => {
+    try {
+      await refuseStashOverIgnored(host, cwd, sha)
+    } catch (error) {
+      return `; your changes stay in the stash “${message}”: ${errorMessage(error)}`
+    }
     try {
       await gitStashApply(host, cwd, sha, false, index)
     } catch {

@@ -32,6 +32,7 @@ import {
   statusTitle,
 } from './git-actions'
 import { type GitStash, gitStashFiles, gitStashList, type StashFile, stashFileSource } from './git-log'
+import { refuseStashOverIgnored } from './ignored-files'
 import { basename, dirname } from './paths'
 import { stashMenu } from './scm-menus'
 import { TextDialog } from './TextDialog'
@@ -147,6 +148,7 @@ export function StashView({
 
   const apply = (stash: GitStash, pop: boolean) =>
     void perform(pop ? 'pop' : 'apply', async () => {
+      await refuseStashOverIgnored(host, root ?? '', stash.sha)
       await gitStashApply(host, root ?? '', stash.sha, pop)
       return `${pop ? 'popped' : 'applied'} ${stash.ref}`
     })
@@ -363,12 +365,14 @@ export function StashView({
           if (name !== '') {
             void perform('branch', async () => {
               await refuseUnderAgents(host, root ?? '')
+              await refuseStashOverIgnored(host, root ?? '', stash.sha, true)
               await gitStashBranch(host, root ?? '', name, stash.sha)
               return `switched to ${name} with ${stash.ref} applied`
             })
             return
           }
           void perform(unstashPop ? 'pop' : 'apply', async () => {
+            await refuseStashOverIgnored(host, root ?? '', stash.sha)
             await gitStashApply(host, root ?? '', stash.sha, unstashPop, unstashIndex)
             return `${unstashPop ? 'popped' : 'applied'} ${stash.ref}${unstashIndex ? ' with its index' : ''}`
           })

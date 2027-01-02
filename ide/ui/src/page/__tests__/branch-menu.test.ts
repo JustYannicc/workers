@@ -284,7 +284,9 @@ describe('branch verbs', () => {
     // another worktree stashed meanwhile.
     const smart = hostAnswering(stashing(() => reply()))
     await checkoutBranch(smart.host, '/r', 'feat/x', 'smart')
-    const verbs = smart.calls.map((args) => args.slice(0, 3).join(' ')).filter((verb) => !/rev-parse|list/.test(verb))
+    const verbs = smart.calls
+      .map((args) => args.slice(0, 3).join(' '))
+      .filter((verb) => /^switch|^stash (push|apply|drop)/.test(verb))
     expect(verbs).toEqual([
       'stash push --include-untracked',
       'switch --quiet --no-overwrite-ignore',
