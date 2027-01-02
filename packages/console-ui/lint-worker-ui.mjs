@@ -93,7 +93,18 @@ function cssBlocks(text) {
 
 /** The scope element itself (`[data-iii-ui="x"]`, plus theme variants), never a descendant. */
 const isScopeRoot = (head) => head.split(',').every((s) => /^(?:\S+\s+)?\[data-iii-ui=[^\]]+\]\S*$/.test(s.trim()))
-const topLevelParts = (value) => value.split(/,(?![^(]*\))/).map((s) => s.trim())
+/** Split at the commas outside brackets: `var(--a, var(--b))` is one part. */
+function topLevelParts(value) {
+  const parts = ['']
+  let depth = 0
+  for (const char of value) {
+    if (char === '(') depth++
+    else if (char === ')') depth--
+    if (char === ',' && depth === 0) parts.push('')
+    else parts[parts.length - 1] += char
+  }
+  return parts.map((part) => part.trim())
+}
 
 function sourceFiles(root) {
   const out = []
