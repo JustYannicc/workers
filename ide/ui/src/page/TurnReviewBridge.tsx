@@ -4,7 +4,7 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { useShellReviewSummaryBridge } from './review-summary-store'
-import type { SessionTurn, SessionTurnSummary } from './turns'
+import { type SessionTurn, type SessionTurnSummary, turnOmission } from './turns'
 import { useTurnSummary } from './use-turn-summary'
 
 export function TurnReviewBridge({
@@ -39,7 +39,7 @@ export function TurnReviewBridge({
     sourceId,
     turnId: turn?.turn_id ?? null,
     files,
-    hasMore: !!turn?.unlisted,
+    hasMore: !!turnOmission(turn),
     onSelectFile,
   })
   return null

@@ -435,6 +435,60 @@ async fn a_file_whose_old_text_is_gone_stays() {
     assert_eq!(turn.read("notes.md").as_deref(), Some("new\n"));
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn the_missing_snapshot_note_changes_nothing_about_undo() {
+    let turn = Turn::starts(u64::MAX, |root| {
+        std::fs::write(root.join("notes.md"), "old").unwrap();
+        std::fs::write(root.join("other.md"), "old").unwrap();
+    })
+    .await;
+    turn.tool("notes.md", "edited").await;
+    turn.tool("made.md", "created").await;
+    turn.command("other.md", "modified", "unrecorded").await;
+    turn.log.on_post_turn(turn.hook(None)).await;
+    turn.log.on_turn_completed("s", "t").await.unwrap();
+
+    let undo = async || {
+        let result = turn
+            .log
+            .revert("s", "t", None, &|_| Ok(()), None)
+            .await
+            .unwrap();
+        let files: std::collections::BTreeMap<_, _> = std::fs::read_dir(&turn.root)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (
+                    entry.file_name(),
+                    std::fs::read_to_string(entry.path()).unwrap(),
+                )
+            })
+            .collect();
+        (serde_json::to_value(result).unwrap(), files)
+    };
+    let (mut with, files) = undo().await;
+    assert_eq!(
+        with.as_object_mut().unwrap().remove("unlisted"),
+        Some(json!(NO_DISK_SPACE))
+    );
+    assert_eq!(files.len(), 2);
+    assert_eq!(turn.read("notes.md").as_deref(), Some("old"));
+    assert_eq!(turn.read("made.md"), None);
+    assert_eq!(turn.read("other.md").as_deref(), Some("unrecorded"));
+    assert_eq!(with["reverted"], 2);
+    assert_eq!(with["failed"], 1);
+
+    // Replay the same record as an older worker would have stored it.
+    turn.replace("notes.md", "edited");
+    turn.replace("made.md", "created");
+    turn.log
+        .update("s", |record| record.turns[0].unlisted = None)
+        .await
+        .unwrap();
+    assert_eq!(undo().await, (with, files));
+}
+
 /// Too little space on the disk for one.
 #[tokio::test]
 async fn without_a_snapshot_what_may_have_been_there_stays() {

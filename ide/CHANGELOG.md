@@ -381,6 +381,10 @@
   `shell::turns::list` has it too: the timeline and the line under the chat then count with a plus,
   as "400+ files" for a full list, and the timeline's question before undoing the turn says that the
   rest stays. The question no longer has a number: it counted new files that stay as well.
+- **A turn says when there was no snapshot before it.** Too little disk space, a folder that took
+  longer than a minute, or git couldn't: the timeline says which, at the turn and in the question
+  before undoing it, and that older content that wasn't noted can't be brought back. What an undo does
+  is as before. A turn that changed no file says nothing.
 - **An undo no longer writes through a link.** What is behind a link that the turn made, led
   elsewhere or took away stays, and the answer names the link. An edit through a link is reported,
   unless the file it leads to is on the list too.

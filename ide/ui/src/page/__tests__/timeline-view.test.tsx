@@ -161,6 +161,16 @@ describe('Timeline file views', () => {
     expect(markup).toMatch(/<span class="meta">[^<]*· 1 file<\/span>/)
   })
 
+  it('says why older content may be missing, and nothing for a turn that only answered', () => {
+    const unlisted = 'there was too little disk space for a snapshot before this turn'
+    const [turn] = props.turns
+    const view = (of: TurnFileHead[]) =>
+      renderToStaticMarkup(<TimelineTab {...props} turns={[{ ...turn, files: of, file_count: of.length, unlisted }]} />)
+    expect(view(files)).toContain('>There was too little disk space for a snapshot before this turn. Older content')
+    expect(view([])).toContain('0 files')
+    expect(view([])).not.toMatch(/0\+|snapshot|Older content/)
+  })
+
   it('retains the empty states in tree mode', () => {
     storage('tree')
     expect(renderToStaticMarkup(<TimelineTab {...props} hasSession={false} />)).toContain('beside a chat')

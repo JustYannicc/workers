@@ -4,7 +4,7 @@
 
 import type { ConfirmOptions, Host } from '@iii-dev/console-ui'
 import { basename } from './paths'
-import { type SessionTurnSummary, turnTitle } from './turns'
+import { type SessionTurnSummary, turnOmission, turnTitle } from './turns'
 
 export interface RevertFileResult {
   path: string
@@ -47,7 +47,10 @@ export function describeTurnRevert(unlisted?: string | null): string {
     'The files this turn changed go back to how they were before it.',
     'New files go only if they still hold exactly what a file function wrote; the others stay and are named afterwards.',
   ]
-  if (unlisted) parts.push(`The turn may have changed more, and that stays as it is now: ${unlisted}.`)
+  if (unlisted) {
+    parts.push(`The turn may have changed more, and that stays as it is now: ${unlisted}.`)
+    parts.push("Older content that wasn't noted can't be brought back.")
+  }
   parts.push('Later edits to files that go back are lost.')
   return parts.join(' ')
 }
@@ -88,7 +91,7 @@ export function revertQuestion(
     unsaved === 0 ? '' : ` So are the unsaved changes in ${unsaved} open ${unsaved === 1 ? 'file' : 'files'}.`
   return {
     title: turn ? `Revert "${turnTitle(turn, turns.length - index)}"?` : 'Revert this turn?',
-    description: `${describeTurnRevert(turn?.unlisted)}${also}`,
+    description: `${describeTurnRevert(turnOmission(turn))}${also}`,
     confirmLabel: 'Revert turn',
     tone,
   }

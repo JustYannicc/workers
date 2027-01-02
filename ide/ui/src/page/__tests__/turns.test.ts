@@ -24,6 +24,12 @@ describe('baselineFor', () => {
 })
 
 describe('turnLabel', () => {
+  it('only marks a missing snapshot when there are changes to undo', () => {
+    const turn = { started_at: Number.NaN, unlisted: 'the snapshot before this turn took too long' }
+    expect(turnLabel({ ...turn, file_count: 0 })).toBe('turn · 0 files')
+    expect(turnLabel({ ...turn, file_count: 3 })).toBe('turn · 3+ files')
+  })
+
   it('shows a time and a file count', () => {
     expect(turnLabel({ started_at: Date.UTC(2026, 7, 20, 12, 0), file_count: 1 })).toMatch(/1 file$/)
     expect(turnLabel({ started_at: Date.UTC(2026, 7, 20, 12, 0), file_count: 3 })).toMatch(/3 files$/)

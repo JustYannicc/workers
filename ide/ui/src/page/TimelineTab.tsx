@@ -13,7 +13,7 @@ import { ChangeEntries, treeInset } from './ChangeEntries'
 import { readScmViewMode, relativeDisplayPath, type ScmViewMode, writeScmViewMode } from './scm-view'
 import { FileTypeIcon } from './file-type-icon'
 import { basename, dirname } from './paths'
-import { relativeToRoot, type SessionTurnSummary, turnLabel, turnTitle } from './turns'
+import { omissionNotice, relativeToRoot, type SessionTurnSummary, turnLabel, turnOmission, turnTitle } from './turns'
 import { ViewHeader } from './ViewHeader'
 
 interface TimelineTabProps {
@@ -210,6 +210,7 @@ const TurnSection = memo(function TurnSection({
 }) {
   const title = turnTitle(turn, ordinal)
   const meta = turnLabel(turn)
+  const why = turnOmission(turn)
   return (
     <section
       className={`shui-timeline-turn${activeTurn ? ' active' : ''}${running ? ' running' : ''}${open ? ' open' : ''}`}
@@ -220,7 +221,7 @@ const TurnSection = memo(function TurnSection({
           className="shui-timeline-turn-main"
           aria-expanded={open}
           onClick={() => onToggle(turn.turn_id)}
-          title={`${title}\n${meta}${turn.unlisted ? ` (${turn.unlisted})` : ''}\n${turn.turn_id}`}
+          title={`${title}\n${meta}${why ? ` (${why})` : ''}\n${turn.turn_id}`}
         >
           {open ? <ChevronDown aria-hidden className="chevron" /> : <ChevronRight aria-hidden className="chevron" />}
           <span className="label">{title}</span>
@@ -239,6 +240,7 @@ const TurnSection = memo(function TurnSection({
       </div>
       {open ? (
         <div className="shui-timeline-files">
+          {why ? <div className="shui-scm-note">{omissionNotice(why)}</div> : null}
           {turn.files.length === 0 ? (
             <div className="shui-scm-empty">{running ? 'no file changes yet' : 'no file changes'}</div>
           ) : (

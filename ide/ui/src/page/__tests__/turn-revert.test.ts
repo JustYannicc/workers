@@ -74,7 +74,7 @@ describe('the question before undoing a turn', () => {
     )
     expect(describeTurnRevert(null)).toBe(plain)
     expect(describeTurnRevert('the turn changed more files than its list holds')).toMatch(
-      /The turn may have changed more, and that stays as it is now: the turn changed more files than its list holds\. Later edits/,
+      /The turn may have changed more, and that stays as it is now: the turn changed more files than its list holds\. Older content that wasn't noted can't be brought back\. Later edits/,
     )
   })
 })
@@ -98,6 +98,11 @@ describe('the question every way to undo asks', () => {
   it('says why the list may not hold all of it', () => {
     const full = [{ ...turns[1], unlisted: 'the list was full' }]
     expect(revertQuestion(full, 'old').description).toBe(describeTurnRevert('the list was full'))
+  })
+
+  it('has no reason for a turn that changed no file', () => {
+    const answered = [{ ...turns[1], file_count: 0, unlisted: 'the snapshot before this turn took too long' }]
+    expect(revertQuestion(answered, 'old').description).toBe(describeTurnRevert())
   })
 
   it('still asks about a turn that is no longer on the list', () => {

@@ -481,6 +481,24 @@ Conventions (hold these when adding functions to either surface):
 - **Sandbox**: `shell::fs::*`/`shell::exec` accept `target: sandbox`;
   `coder::*` is host-only.
 
+## What undo can bring back
+
+`shell::turns::list` and `shell::turns::get` include an optional `unlisted`
+reason when the list of changes or the earlier contents of files may be
+incomplete. The first reason stays. For example, the IDE may have had too
+little disk space to save the folder before the turn, the snapshot may have
+taken longer than 60 seconds, or Git may have failed. File functions can
+still have saved earlier contents for individual files.
+
+A snapshot that took longer is still kept, and the turn says that it came late.
+
+For a turn with recorded files, the Timeline shows the reason and adds a
+plus to the count. The question before an undo has it too, and says that
+older content that wasn't noted can't be brought back. A turn with no recorded changes
+shows zero files without a warning. `shell::turns::revert` returns `unlisted`
+for a whole turn only. The reason does not change which files it restores,
+removes or leaves alone.
+
 ## Turn history retention
 
 The IDE reconciles its private turn snapshot repositories at startup, after

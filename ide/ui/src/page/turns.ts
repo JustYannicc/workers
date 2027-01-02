@@ -22,7 +22,7 @@ export interface SessionTurnSummary {
   title?: string | null
   file_count: number
   files: TurnFileHead[]
-  /** Why some of what the turn changed may be missing from `files`. */
+  /** Why some of what the turn changed, or its older content, may be missing. */
   unlisted?: string | null
 }
 
@@ -77,6 +77,17 @@ export async function fetchSessionTurn(
   return out.turn ?? null
 }
 
+/** Why `turn` may lack something, in an undo's eyes: one that changed no file has
+    nothing to lose, and says nothing. */
+export function turnOmission(turn?: Pick<SessionTurnSummary, 'file_count' | 'unlisted'> | null) {
+  return turn && turn.file_count > 0 ? turn.unlisted : undefined
+}
+
+/** That reason as a sentence of its own. */
+export function omissionNotice(why: string): string {
+  return `${why.charAt(0).toUpperCase()}${why.slice(1)}. Older content that wasn't noted can't be brought back.`
+}
+
 /** "3 files", or "400+ files" when the list may lack some. */
 export function fileCount(count: number, hasMore: boolean): string {
   return `${count}${hasMore ? '+' : ''} ${count === 1 && !hasMore ? 'file' : 'files'}`
@@ -87,7 +98,7 @@ export function turnLabel(turn: { started_at: number; file_count: number; unlist
   const time = Number.isFinite(when.getTime())
     ? when.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     : 'turn'
-  return `${time} · ${fileCount(turn.file_count, !!turn.unlisted)}`
+  return `${time} · ${fileCount(turn.file_count, !!turnOmission(turn))}`
 }
 
 /** What a timeline calls a turn: its message preview, else its ordinal. */

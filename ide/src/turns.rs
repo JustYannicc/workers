@@ -194,11 +194,11 @@ pub struct TurnRecord {
     /// version noted it of files that just seemed new, and its records lack this.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub knows_before: bool,
-    /// Why some of what the turn changed may be missing from `files`. Absent when
-    /// nothing is known to be.
+    /// The first reason the file list or earlier file contents may be incomplete,
+    /// including a missing snapshot at the start of the turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unlisted: Option<String>,
-    /// When the agent could take its first step, unix ms: the snapshot was taken.
+    /// When the agent could take its first step, unix ms, even if the snapshot failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ready_at: Option<u64>,
     /// Trees of the root around the turn (see `turn_snapshot`): where
@@ -826,10 +826,20 @@ const NOT_ALONE: &str = "another chat worked in the same folder meanwhile, so pe
 const NOT_COMPARED: &str = "the snapshots around the turn couldn't be compared, so permissions \
                             and links that it changed may be missing";
 
+const NO_DISK_SPACE: &str = "there was too little disk space for a snapshot before this turn";
+const TOO_SLOW: &str = "the snapshot before this turn took too long";
+const NO_SNAPSHOT: &str = "the IDE could not save a snapshot before this turn";
+
 impl TurnRecord {
-    /// Note that `files` lacks something. The first reason stays.
+    /// Keep the first reason the record may be incomplete.
     fn leaves_out(&mut self, why: &str) {
         self.unlisted.get_or_insert_with(|| why.to_string());
+    }
+
+    fn has_before(&self) -> bool {
+        self.snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.before.is_some())
     }
 }
 
@@ -1650,9 +1660,13 @@ impl TurnLog {
             return;
         };
         let target = self.resolve_root(&session_id, &turn_id);
-        self.snapshot_turn(&target, &root, Side::Before).await;
+        let missing = self.snapshot_turn(&target, &root, Side::Before).await;
         let at = now_ms();
         let note = |record: &mut SessionRecord| {
+            // The turn-started event can arrive after this hook.
+            if let Some(why) = missing {
+                turn_mut(record, &target.turn_id, at).leaves_out(why);
+            }
             let mut turns = record.turns.iter_mut();
             // A sub-agent comes later, and is of the same turn.
             // Nor is it the first step where there are changes already.
@@ -1684,33 +1698,44 @@ impl TurnLog {
         self.snapshot_turn(&target, &root, Side::After).await;
     }
 
-    async fn snapshot_turn(&self, target: &RootTurn, root: &str, side: Side) {
+    /// Answers why the snapshot before a turn is missing or came late. Silent for
+    /// one after it, for a root that is no folder here, and with a cap of zero, which
+    /// asks for no contents.
+    async fn snapshot_turn(
+        &self,
+        target: &RootTurn,
+        root: &str,
+        side: Side,
+    ) -> Option<&'static str> {
+        let begun = tokio::time::Instant::now();
+        let wanted = side == Side::Before
+            && self.store.snapshot_max_file_bytes > 0
+            && Path::new(root).is_absolute()
+            && Path::new(root).is_dir();
+        // The harness lets the agent begin then, and what it did since can be in it.
+        let late = || begun.elapsed().as_millis() > u128::from(SNAPSHOT_TIMEOUT_MS);
+        let missing = |why| wanted.then(|| if late() { TOO_SLOW } else { why });
         let _snapshot_guard = self.snapshot_gate.read().await;
         let lock = self.session_lock(&target.session_id).await;
         let _guard = lock.lock().await;
         if side == Side::Before {
             let Ok(record) = self.store.load(&target.session_id).await else {
-                return;
+                return missing(NO_SNAPSHOT);
             };
-            let taken = record
-                .turns
-                .iter()
-                .find(|turn| turn.turn_id == target.turn_id)
-                .is_some_and(|turn| {
-                    !turn.files.is_empty()
-                        || turn
-                            .snapshot
-                            .as_ref()
-                            .is_some_and(|snapshot| snapshot.before.is_some())
-                });
-            if taken {
-                return;
+            let mut turns = record.turns.iter();
+            if let Some(turn) = turns.find(|turn| turn.turn_id == target.turn_id) {
+                if turn.has_before() {
+                    return None;
+                }
+                if !turn.files.is_empty() {
+                    return late().then(|| missing(TOO_SLOW)).flatten();
+                }
             }
         }
         let Some(repo) =
             SnapshotRepo::open(&self.repos_dir(), Path::new(root), &self.store.dir).await
         else {
-            return;
+            return missing(NO_SNAPSHOT);
         };
         let stem = session_file_stem(&target.session_id);
         let taken_at = now_ms();
@@ -1730,7 +1755,11 @@ impl TurnLog {
                     side = side.as_str(),
                     "turn snapshot: not taken"
                 );
-                return;
+                // What git says can have paths in it, and stays in the log.
+                return missing(match e.contains(" MiB free on the turn store's disk, ") {
+                    true => NO_DISK_SPACE,
+                    false => NO_SNAPSHOT,
+                });
             }
         };
         repo.keep_ref(&ref_name(&stem, &target.turn_id, side), &tree)
@@ -1799,10 +1828,14 @@ impl TurnLog {
             .await;
         if let Err(e) = result {
             tracing::warn!(error = %e, "turn snapshot: not recorded");
+            if side == Side::Before {
+                return missing(NO_SNAPSHOT);
+            }
         }
         if side == Side::After {
             tokio::spawn(async move { repo.gc_auto().await });
         }
+        late().then(|| missing(TOO_SLOW)).flatten()
     }
 
     /// What the trees around the turn show and no hook or watch told, by path. Nothing for
@@ -2226,8 +2259,8 @@ pub struct TurnSummary {
     pub file_count: usize,
     /// Paths with their change kind, without bodies.
     pub files: Vec<FileHead>,
-    /// Why some of what the turn changed may be missing from `files`: then it changed
-    /// `file_count` files or more. Absent when nothing is known to be missing.
+    /// Why the file list or earlier file contents may be incomplete, including a
+    /// missing first snapshot. `file_count` counts only the files recorded.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unlisted: Option<String>,
 }
@@ -2539,7 +2572,7 @@ pub fn register(
                 "List the turns of a harness session with the files each one changed through \
                  shell or coder functions, newest first. Paths and kinds only; use \
                  shell::turns::get for the pre-images. A list holds at most 400 files. \
-                 `unlisted` says why some of what a turn changed may be missing.",
+                 `unlisted` says why the file list or earlier file contents may be incomplete.",
             ),
         );
     }
@@ -2677,8 +2710,8 @@ pub struct RevertOutput {
     /// `unavailable` in `results`. An ignored one that a command made is on no list.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub left: Vec<String>,
-    /// Why changes of the turn may still be there that `results` doesn't name: the
-    /// turn's list lacks them. Only when the whole turn was to be undone.
+    /// Why the file list or earlier file contents may be incomplete. Only when
+    /// the whole turn was to be undone. Per-file results still say what was restored.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unlisted: Option<String>,
 }
@@ -3816,6 +3849,118 @@ mod tests {
             turn_id: Some(turn.to_string()),
             result: None,
         }
+    }
+
+    #[tokio::test]
+    async fn the_first_snapshot_failure_is_kept_even_before_the_turn_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = log_in(dir.path());
+        let root = dir.path().join("work");
+        std::fs::create_dir(&root).unwrap();
+        let hook = || turn_hook("s", "t", root.to_str().unwrap());
+        // The workspace exists but the repository can't be opened.
+        std::fs::create_dir_all(&log.store.dir).unwrap();
+        std::fs::write(log.repos_dir(), "not a directory").unwrap();
+        log.on_pre_turn(hook()).await;
+        log.on_turn_started("s", "t").await.unwrap();
+        log.update("s", |record| record.turns[0].leaves_out(LIST_IS_FULL))
+            .await
+            .unwrap();
+        let turn = &log.load("s").await.unwrap().turns[0];
+        assert_eq!(
+            TurnSummary::from(turn).unlisted.as_deref(),
+            Some(NO_SNAPSHOT)
+        );
+        assert!(turn.ready_at.is_some());
+        assert!(!turn.has_before());
+
+        log.on_turn_started("s", "earlier").await.unwrap();
+        log.update("s", |record| record.turns[1].leaves_out(NOT_ALONE))
+            .await
+            .unwrap();
+        log.on_pre_turn(turn_hook("s", "earlier", root.to_str().unwrap()))
+            .await;
+        assert_eq!(
+            log.load("s").await.unwrap().turns[1].unlisted.as_deref(),
+            Some(NOT_ALONE)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_broken_index_only_warns_when_the_first_snapshot_failed() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = log_in(dir.path());
+        let root = dir.path().join("work");
+        std::fs::create_dir(&root).unwrap();
+        let hook = |turn| turn_hook("s", turn, root.to_str().unwrap());
+        log.on_pre_turn(hook("one")).await;
+        let repo = std::fs::read_dir(log.repos_dir())
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let index = std::fs::read_dir(repo)
+            .unwrap()
+            .flatten()
+            .find(|entry| entry.file_name().to_string_lossy().starts_with("index-"))
+            .unwrap();
+        std::fs::write(index.path(), "broken").unwrap();
+        log.on_pre_turn(hook("one")).await;
+        log.on_post_turn(hook("one")).await;
+        log.on_pre_turn(hook("two")).await;
+        let turns = log.load("s").await.unwrap().turns;
+        assert!(turns[0].has_before());
+        assert_eq!(turns[0].unlisted, None);
+        assert!(!turns[1].has_before());
+        assert_eq!(turns[1].unlisted.as_deref(), Some(NO_SNAPSHOT));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_first_snapshot_that_came_late_is_kept_and_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = log_in(dir.path());
+        let root = dir.path().join("work");
+        std::fs::create_dir(&root).unwrap();
+        let hook = turn_hook("s", "t", root.to_str().unwrap());
+        let guard = log.snapshot_gate.write().await;
+        tokio::join!(
+            biased;
+            log.on_pre_turn(hook),
+            async {
+                tokio::time::advance(std::time::Duration::from_millis(SNAPSHOT_TIMEOUT_MS + 1)).await;
+                tokio::time::resume();
+                drop(guard);
+            }
+        );
+        let turn = &log.load("s").await.unwrap().turns[0];
+        assert_eq!(turn.unlisted.as_deref(), Some(TOO_SLOW));
+        // It is kept all the same, as it always was.
+        assert!(turn.has_before());
+    }
+
+    #[tokio::test]
+    async fn no_warning_without_a_workspace_or_when_no_file_contents_are_wanted() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = log_in(dir.path());
+        let absent = dir.path().join("elsewhere");
+        let file = dir.path().join("file");
+        std::fs::write(&file, "text").unwrap();
+        log.on_turn_started("s", "t").await.unwrap();
+        let mut hook = turn_hook("s", "t", "");
+        hook.metadata = None;
+        log.on_pre_turn(hook).await;
+        for root in ["", absent.to_str().unwrap(), file.to_str().unwrap()] {
+            log.on_pre_turn(turn_hook("s", "t", root)).await;
+        }
+        assert_eq!(log.load("s").await.unwrap().turns[0].unlisted, None);
+
+        let store = TurnStore::new(dir.path().join("turns"), 1024).with_snapshot_max_file_bytes(0);
+        let log = TurnLog::new(store);
+        std::fs::write(log.repos_dir(), "not a directory").unwrap();
+        log.on_pre_turn(turn_hook("s", "t", dir.path().to_str().unwrap()))
+            .await;
+        assert_eq!(log.load("s").await.unwrap().turns[0].unlisted, None);
     }
 
     #[tokio::test]
