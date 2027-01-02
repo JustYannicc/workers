@@ -177,7 +177,7 @@ export function SettingsNavigation({
     <aside
       className={cn(
         'flex min-h-0 flex-col bg-sidebar',
-        narrow ? 'min-w-0 flex-1' : 'w-62.5 shrink-0 border-r border-border ',
+        narrow ? 'min-w-0 flex-1' : 'w-62.5 shrink-0 border-r border-row-line ',
       )}
       aria-label="Settings navigation"
     >

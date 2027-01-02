@@ -288,7 +288,7 @@ export function WorkerEditor({
                       wt.bodySm,
                       'text-destructive',
                       fullForm
-                        ? 'shrink-0 border-t border-border px-4 py-3 '
+                        ? 'shrink-0 border-t border-row-line px-4 py-3 '
                         : 'mt-4',
                     )}
                     role="alert"

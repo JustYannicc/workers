@@ -1117,7 +1117,7 @@ body {
 
 .configuration-surface .iii-ui-settings-list {
   border-width: 1px 0;
-  border-color: var(--border);
+  border-color: var(--color-row-line);
   border-radius: 0;
   background: transparent;
 }
@@ -1168,7 +1168,7 @@ body {
 }
 
 [data-theme="dark"] .configuration-surface .iii-ui-settings-list {
-  border-color: var(--border);
+  border-color: var(--color-row-line);
   background: transparent;
 }
 

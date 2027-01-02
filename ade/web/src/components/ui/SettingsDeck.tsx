@@ -134,7 +134,7 @@ export const SettingsDeck = React.forwardRef<HTMLDivElement, SettingsDeckProps>(
           className="min-w-0"
           data-settings-deck-pane="detail"
         >
-          <header className="mb-6 flex min-w-0 items-start gap-2 border-edge border-b pb-4">
+          <header className="mb-6 flex min-w-0 items-start gap-2 border-row-line border-b pb-4">
             <Button
               type="button"
               variant="ghost"
