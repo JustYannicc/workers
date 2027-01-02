@@ -45,7 +45,8 @@ const CONFIG_RETRIES: u32 = 3;
 /// Base backoff between configuration RPC retries, multiplied by the attempt
 /// number for a linear backoff.
 const CONFIG_RETRY_BACKOFF_MS: u64 = 250;
-/// Maximum writes while somebody else keeps changing the settings.
+/// How often settings are stored at most while somebody else changes them at
+/// the same moment.
 const STORE_TRIES: u32 = 5;
 /// How often the connection is looked at. The SDK connects again by itself, 2 s
 /// after it lost one at the earliest, and tells nobody that it did.
@@ -173,10 +174,40 @@ pub async fn stored(iii: &IIIClient) -> Result<Value, String> {
         .map_err(|_| "the settings of voice could not be read".to_string())
 }
 
-/// Apply only what changed since the last read or write. A choice and a
-/// change to the names can touch different fields of the same `stt` object.
-fn put_back(value: &mut Value, before: &Value, replaced: &Value) {
-    let (Some(ours), Some(theirs)) = (value.as_object_mut(), replaced.as_object()) else {
+/// What sends a person's own words away, or lets them change a text: the
+/// `dictionary`, and whether their names are listened for.
+const NAME_SETTINGS: [&str; 3] = ["listen_for_names", "names_may_leave", "names_leave_out"];
+
+type OwnWords = (Option<Value>, [Option<Value>; NAME_SETTINGS.len()]);
+
+fn own_words(record: &Value) -> OwnWords {
+    let names = NAME_SETTINGS.map(|field| record["stt"].get(field).cloned());
+    (record.get("dictionary").cloned(), names)
+}
+
+/// Restore only these settings. A choice changes other fields of `stt`.
+fn put_back(record: &mut Value, (dictionary, names): OwnWords) {
+    let put = |record: Option<&mut Value>, field: &str, value: Option<Value>| {
+        let Some(record) = record.and_then(Value::as_object_mut) else {
+            return;
+        };
+        match value {
+            Some(value) => record.insert(field.into(), value),
+            None => record.remove(field),
+        };
+    };
+    if names.iter().any(Option::is_some) && record["stt"].is_null() {
+        record["stt"] = json!({});
+    }
+    for (field, value) in NAME_SETTINGS.into_iter().zip(names) {
+        put(record.get_mut("stt"), field, value);
+    }
+    put(Some(record), "dictionary", dictionary);
+}
+
+/// What somebody made of `before` since it was stored, put into `value`.
+fn merge(value: &mut Value, before: &Value, theirs: &Value) {
+    let (Some(ours), Some(theirs)) = (value.as_object_mut(), theirs.as_object()) else {
         return;
     };
     ours.retain(|field, _| before.get(field).is_none() || theirs.contains_key(field));
@@ -184,23 +215,26 @@ fn put_back(value: &mut Value, before: &Value, replaced: &Value) {
         if before.get(field) == Some(new) {
             continue;
         }
-        if let Some(current) = ours.get_mut(field)
-            && current.is_object()
-            && new.is_object()
-        {
-            put_back(current, &before[field], new);
-        } else {
-            ours.insert(field.clone(), new.clone());
+        match ours.get_mut(field) {
+            Some(current) if current.is_object() && new.is_object() => {
+                merge(current, &before[field], new);
+            }
+            _ => drop(ours.insert(field.clone(), new.clone())),
         }
     }
 }
 
-/// The engine replaces the whole record. On each write it returns what it
-/// replaced, including any edits made while the previous repair was in flight.
-/// Never include the record in an error: it may hold a key in clear.
-pub async fn store(iii: &IIIClient, mut before: Value, mut value: Value) -> Result<(), String> {
+/// Keep `value`, which has [`own_words`] as they were read. The engine replaces
+/// the whole record, so what somebody turned off or changed since then would be
+/// back. The engine says what it replaced: theirs is put in again. Of two choices
+/// at once the last one counts whole, since a model and its service belong
+/// together. What is saved while this repairs came after the choice, and all of
+/// it stays. The errors do not repeat `value`: an old setting may hold a key in
+/// clear.
+pub async fn store(iii: &IIIClient, mut value: Value) -> Result<(), String> {
     const UNSURE: &str = "the settings of voice may be saved, with the dictionary and the names \
                           to listen for as they were before: look at them in the settings";
+    let mut stored: Option<Value> = None;
     for at in 0..STORE_TRIES {
         let reply = match set(iii, &value).await {
             Ok(reply) => reply,
@@ -210,16 +244,18 @@ pub async fn store(iii: &IIIClient, mut before: Value, mut value: Value) -> Resu
             Err(_) => return Err(UNSURE.to_string()),
         };
         let replaced = &reply["old_value"];
-        if !replaced.is_object() || !value.is_object() || *replaced == before {
+        if !replaced.is_object() || !value.is_object() {
             return Ok(());
         }
         let mut repaired = value.clone();
-        put_back(&mut repaired, &before, replaced);
+        match &stored {
+            None => put_back(&mut repaired, own_words(replaced)),
+            Some(stored) => merge(&mut repaired, stored, replaced),
+        }
         if repaired == value {
             return Ok(());
         }
-        before = value;
-        value = repaired;
+        stored = Some(std::mem::replace(&mut value, repaired));
     }
     Err(UNSURE.to_string())
 }
@@ -499,29 +535,20 @@ mod tests {
 
     #[test]
     fn what_somebody_left_is_put_back_and_nothing_else() {
-        let before = json!({
-            "stt": { "backend": "local", "listen_for_names": true,
-                     "names_may_leave": true, "names_leave_out": ["/sky"] },
-            "dictionary": { "worker": "words" }
-        });
-        let mut value = before.clone();
-        value["stt"]["backend"] = json!("router");
-        let bare = json!({ "stt": { "backend": "local" } });
-        put_back(&mut value, &before, &bare);
-        assert_eq!(value, json!({ "stt": { "backend": "router" } }));
-        put_back(&mut value, &bare, &before);
-        let mut expected = before;
-        expected["stt"]["backend"] = json!("router");
-        assert_eq!(value, expected);
-
-        // Both writers can add the stt section to an empty record.
-        let mut value = json!({ "stt": { "backend": "router" } });
-        let names = json!({ "stt": { "names_leave_out": ["/lake"] } });
-        put_back(&mut value, &json!({}), &names);
-        assert_eq!(
-            value,
-            json!({ "stt": { "backend": "router", "names_leave_out": ["/lake"] } })
+        let ours = json!({ "stt": { "backend": "router", "listen_for_names": true, "names_may_leave": true, "names_leave_out": ["/sky"] }, "dictionary": { "worker": "words" } });
+        let mut value = ours.clone();
+        put_back(
+            &mut value,
+            own_words(&json!({ "stt": { "backend": "local" } })),
         );
+        assert_eq!(value, json!({ "stt": { "backend": "router" } }));
+        put_back(&mut value, own_words(&ours));
+        assert_eq!(value, ours);
+        let mut bare = json!({ "tts": {} });
+        put_back(&mut bare, own_words(&json!({})));
+        assert_eq!(bare, json!({ "tts": {} }));
+        put_back(&mut bare, own_words(&ours));
+        assert_eq!(own_words(&bare), own_words(&ours));
     }
 
     #[tokio::test]

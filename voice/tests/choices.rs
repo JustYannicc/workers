@@ -667,19 +667,42 @@ async fn a_save_during_a_repair_keeps_both_edits() {
     assert_eq!(world.bus.asked("configuration::set").len(), 3);
 }
 
+/// A model and its service belong together: of two choices none is put
+/// together from both. The names stay as the other one left them.
+#[tokio::test]
+async fn of_two_choices_at_once_the_last_one_counts_whole() {
+    let world = World::new(json!({ "stt": { "backend": "local" } })).await;
+    let mut theirs = world.kept();
+    theirs["stt"] = json!({
+        "backend": "router", "router": { "model": "relay::two", "only": "relay" },
+        "listen_for_names": true
+    });
+    world.bus.stored_first.lock().unwrap().push_back(theirs);
+    let mut ours = world.kept();
+    ours["stt"] = json!({ "backend": "router", "router": { "model": "sherpa::one" } });
+    voice::configuration::store(&world.state.iii, ours)
+        .await
+        .unwrap();
+    assert_eq!(
+        world.kept()["stt"],
+        json!({
+            "backend": "router", "router": { "model": "sherpa::one" }, "listen_for_names": true
+        })
+    );
+}
+
 #[tokio::test]
 async fn repairs_stop_when_the_settings_keep_changing() {
     let world = World::new(json!({ "max_sessions": 8 })).await;
-    let before = world.kept();
-    let writes = (1..=6).map(|sessions| {
-        let mut other = before.clone();
-        other["max_sessions"] = json!(sessions);
+    let writes = (1..=6).map(|at| {
+        let mut other = world.kept();
+        other["dictionary"] = json!({ "worker": format!("words-{at}") });
         other
     });
     world.bus.stored_first.lock().unwrap().extend(writes);
-    let mut choice = before.clone();
+    let mut choice = world.kept();
     choice["unload_after_minutes"] = json!(7);
-    let result = voice::configuration::store(&world.state.iii, before, choice).await;
+    let result = voice::configuration::store(&world.state.iii, choice).await;
     assert!(result.is_err());
     assert_eq!(world.bus.asked("configuration::set").len(), 5);
 }
@@ -3295,7 +3318,7 @@ async fn a_save_that_takes_longer_than_a_read_may_is_not_sent_again() {
     let world = World::new(json!({})).await;
     world.bus.slows(SET, Duration::from_secs(6));
     let settings = json!({ "max_sessions": 2 });
-    voice::configuration::store(&world.state.iii, world.kept(), settings)
+    voice::configuration::store(&world.state.iii, settings)
         .await
         .unwrap();
     assert_eq!(world.bus.asked(SET).len(), 1);
