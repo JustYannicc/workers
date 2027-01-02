@@ -70,10 +70,7 @@ export function SessionAddonsPickerPanel({
         >
           <span className="min-w-0 flex-1 weight-row-medium">All skills</span>
           {selected.size === 0 ? (
-            <Check
-              className="size-5 shrink-0 text-ink selected-tick"
-              aria-hidden
-            />
+            <Check className="size-5 shrink-0 text-ink" aria-hidden />
           ) : null}
         </Pressable>
 
@@ -111,10 +108,7 @@ export function SessionAddonsPickerPanel({
                   ) : null}
                 </span>
                 {checked ? (
-                  <Check
-                    className="size-5 shrink-0 text-ink selected-tick"
-                    aria-hidden
-                  />
+                  <Check className="size-5 shrink-0 text-ink" aria-hidden />
                 ) : null}
               </Pressable>
             )
