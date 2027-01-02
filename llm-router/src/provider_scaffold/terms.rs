@@ -1,5 +1,9 @@
 //! Words a recogniser listens for, cut to what one service takes.
 
+use std::sync::LazyLock;
+
+use regex::Regex;
+
 /// What a service accepts. It refuses the whole recording for one term too
 /// many or too long, so what does not fit is left out before it is asked.
 #[derive(Debug, Clone, Copy)]
@@ -15,7 +19,10 @@ pub struct TermLimits {
 
 /// `src/acme-web.ts` is four words: a service splits a term where it is said apart.
 fn spoken_words(term: &str) -> usize {
-    term.split(|c: char| !c.is_alphanumeric())
+    static MARKS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{M}+").unwrap());
+    MARKS
+        .replace_all(term, "")
+        .split(|c: char| !c.is_alphanumeric())
         .filter(|word| !word.is_empty())
         .count()
 }
@@ -27,10 +34,9 @@ pub fn fitting(terms: &[String], limits: TermLimits) -> Vec<String> {
         .iter()
         .map(|term| term.split_whitespace().collect::<Vec<_>>().join(" "))
         .filter(|term| {
-            term.chars().any(char::is_alphanumeric)
-                && !term.contains(|c: char| c.is_control() || limits.refused.contains(&c))
+            !term.contains(|c: char| c.is_control() || limits.refused.contains(&c))
                 && term.chars().count() <= limits.chars
-                && spoken_words(term) <= limits.words
+                && (1..=limits.words).contains(&spoken_words(term))
         })
         .filter(|term| seen.insert(term.to_lowercase()))
         .take(limits.count)
@@ -51,6 +57,25 @@ mod tests {
     fn fit(terms: &[&str]) -> Vec<String> {
         let terms: Vec<String> = terms.iter().map(|term| term.to_string()).collect();
         fitting(&terms, LIMITS)
+    }
+
+    #[test]
+    fn combining_marks_stay_with_the_word_before_them() {
+        assert_eq!(spoken_words("विश्व हिन्दी सम्मेलन"), 3);
+        assert_eq!(spoken_words("कृष्ण मन्दिर"), 2);
+        assert_eq!(spoken_words("Rene\u{301}e E\u{301}lise Le\u{301}a"), 3);
+        let terms = [
+            "विश्व हिन्दी सम्मेलन a b".to_string(),
+            "विश्व हिन्दी सम्मेलन a b c".into(),
+        ];
+        let limits = TermLimits {
+            words: 5,
+            chars: 50,
+            ..LIMITS
+        };
+        assert_eq!(fitting(&terms, limits), terms[..1]);
+        assert_eq!(spoken_words("a-\u{301}-b"), 2);
+        assert!(fit(&["\u{093f}"]).is_empty());
     }
 
     #[test]
