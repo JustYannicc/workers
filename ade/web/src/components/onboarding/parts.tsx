@@ -101,7 +101,7 @@ export function Section({
   children: React.ReactNode
 }) {
   return (
-    <section className="flex flex-col gap-2" aria-label={title}>
+    <section className="flex flex-col gap-group-sm" aria-label={title}>
       <div className="flex min-h-5 flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
         <h3 className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 font-sans text-lg font-medium leading-7 text-ink">
           <span className="shrink-0">{title}</span>
@@ -131,7 +131,7 @@ export function Rows({
   return (
     <Tag
       className={cn(
-        'flex flex-col divide-y divide-border overflow-hidden rounded-xl border border-border bg-card',
+        'flex flex-col divide-y divide-row-line overflow-hidden rounded-xl border border-card-frame bg-card',
         className,
       )}
     >
@@ -155,7 +155,7 @@ export function WaitingNotice({ children }: { children: React.ReactNode }) {
   return (
     <p
       role="status"
-      className="flex items-center gap-2.5 rounded-xl border border-border bg-card px-3.5 py-2.5 font-sans text-body leading-5 text-muted-foreground"
+      className="flex items-center gap-2.5 rounded-xl border border-card-frame bg-card px-3.5 py-2.5 font-sans text-body leading-5 text-muted-foreground"
     >
       <LoaderCircle
         strokeWidth={1.5}
@@ -350,7 +350,7 @@ export function EngineLog({
     )
 
   return (
-    <div ref={section} className="flex scroll-mt-4 flex-col gap-2">
+    <div ref={section} className="flex scroll-mt-4 flex-col gap-group-sm">
       {/* Outside the folded (inert) log, so progress is announced while it
  is shut; no seconds in it, or it would speak every second. */}
       <span role="status" aria-live="polite" className="sr-only">
@@ -732,7 +732,7 @@ export function Terminal({ children }: { children: React.ReactNode }) {
 
 /** The code surface: one neutral step off the dialog in either theme. */
 const TERMINAL_SURFACE =
-  'flex flex-col rounded-xl border border-border bg-muted px-4 py-3 font-code text-ink'
+  'flex flex-col rounded-xl border border-card-frame bg-muted px-4 py-3 font-code text-ink'
 
 export function CommandLine({
   command,
@@ -962,7 +962,7 @@ export function StepLayout({
           {children}
         </div>
       </div>
-      <footer className="flex h-14 shrink-0 items-center justify-between gap-2 border-t border-border bg-card px-4 @md:px-5">
+      <footer className="flex h-14 shrink-0 items-center justify-between gap-2 border-t border-row-line bg-card px-4 @md:px-5">
         {footer}
       </footer>
     </div>

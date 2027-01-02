@@ -74,9 +74,9 @@ function promptIcon(
 
 const PICK_CLASS =
   'group flex w-full min-w-0 items-start gap-4 rounded-xl border bg-card px-4 py-3.5 text-left transition-[background-color,border-color,box-shadow] duration-150 ease-[var(--motion-ease-standard)] focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-70 motion-reduce:transition-none'
-const PICK_IDLE = 'border-border hover:border-input hover:bg-surface-hover'
+const PICK_IDLE = 'border-card-frame hover:border-input hover:bg-surface-hover'
 const PICK_CHECKED =
-  'border-input bg-surface-selected shadow-[inset_0_0_0_1px_var(--color-ink)]'
+  'border-input bg-selected selected-row-text shadow-[inset_0_0_0_1px_var(--color-ink)]'
 
 /** Rows rise in one after another as the screen opens; nothing waits on it. */
 const ROW_ENTER = { duration: 0.2, ease: [0.23, 1, 0.32, 1] as const }
@@ -152,7 +152,7 @@ function Pick({
       >
         {lead}
         <span className="flex min-w-0 flex-1 flex-col gap-px">
-          <span className="text-base font-medium leading-6 text-ink">
+          <span className="text-base weight-row-medium leading-6 ink-row-ink">
             {title}
           </span>
           {body ? (
@@ -335,7 +335,7 @@ export function ExampleList({
         <div
           role="status"
           aria-label="Loading example prompts"
-          className="flex flex-col gap-2.5"
+          className="flex flex-col gap-group-md"
         >
           {[0, 1, 2, 3].map((key) => (
             <Skeleton key={key} className="h-18.5 rounded-lg" />
@@ -346,7 +346,7 @@ export function ExampleList({
           role="radiogroup"
           aria-label="Example projects"
           tabIndex={-1}
-          className="flex flex-col gap-2.5 outline-none"
+          className="flex flex-col gap-group-md outline-none"
           onKeyDown={group.onKeyDown}
         >
           {prompts.map((prompt, index) => {
@@ -544,7 +544,7 @@ export function ExploreStep({
         role="radiogroup"
         aria-label="Where to start"
         tabIndex={-1}
-        className="flex flex-col gap-2.5 outline-none"
+        className="flex flex-col gap-group-md outline-none"
         onKeyDown={group.onKeyDown}
       >
         <Pick
