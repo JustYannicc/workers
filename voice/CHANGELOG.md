@@ -184,8 +184,9 @@
   typed there**: the answer, and not the message. It is spoken only where the
   message joined what was asked aloud.
 - **Escape while dictating ends the recording and nothing else.** It stopped the
-  running agent, and the microphone stayed open. An open dialog or menu still
-  takes the key first.
+  running agent, and the microphone stayed open. An open dialog or menu takes
+  the key first unless you are dictating into the dialog. Then the first Escape
+  discards the recording and the next goes to the dialog.
 - **A running recording is always in sight,** with its own Finish and Discard,
   also when another page or a dialog covers its chat.
 - **Finish and Discard of a recording no longer lose a tap.** They cancelled the press,

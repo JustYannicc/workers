@@ -815,10 +815,17 @@ and what is wrong. Identical warnings
 are suppressed until the outcome or counts change.
 A form split across two dictated sentences is not replaced.
 
-Run `III_ENGINE_BIN=/path/to/iii cargo test --locked --test dictionary_engine`
-with iii 0.28.0 and Node 22 as in CI. The test starts Voice on isolated
-engines. A local test worker serves the dictionary and echoes the text
-sent to the router. It also receives synthetic audio. The test checks
+Run the dictionary test from the repository root with iii 0.28.0 and
+Node 22 as in CI.
+
+```sh
+cd voice
+III_ENGINE_BIN=/path/to/iii cargo test --locked --test dictionary_engine
+```
+
+The test starts Voice on isolated engines. A local test worker serves the
+dictionary and echoes the text sent to the router. It also receives
+synthetic audio. The test checks
 pronunciation, prompts, transcripts and final events with both the trusted
 worker and another owner.
 No model or speech account is needed.

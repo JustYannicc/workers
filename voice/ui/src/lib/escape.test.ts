@@ -29,13 +29,22 @@ function press(key: Key): 'dictation' | 'agent' | 'other' {
 }
 
 beforeEach(() => {
+  vi.useFakeTimers()
+  discard.mockClear()
   running = true
   hint = false
   focus = 'box'
   vi.stubGlobal('document', new EventTarget())
   vi.stubGlobal('window', globalThis)
 })
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  try {
+    vi.runOnlyPendingTimers()
+  } finally {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  }
+})
 
 describe('Escape while dictating', () => {
   it('ends the recording, and the next one is the agent\'s', () => {
@@ -63,11 +72,11 @@ describe('Escape while dictating', () => {
     expect(press(new Key())).toBe('other')
     expect(focus).toBe('nowhere')
   })
-  it('is not used up by the hint under the mouse, nor by the button that shows it', async () => {
+  it('is not used up by the hint under the mouse, nor by the button that shows it', () => {
     document.addEventListener('keydown', (event) => { event.preventDefault(); focus = 'nowhere' })
     hint = true
     expect(press(new Key())).toBe('dictation')
-    await new Promise((resolve) => setTimeout(resolve, 1))
+    vi.runOnlyPendingTimers()
     expect(focus).toBe('box')
     // The button stops the key on its way up: it was taken on the way down.
     running = true
@@ -85,16 +94,18 @@ describe('Escape while dictating', () => {
     document.addEventListener('keydown', (event) => event.preventDefault())
     expect(press(new Key('Escape', {}, {}))).toBe('other')
     expect(press(new Key('Escape', {}, own))).toBe('dictation')
+    expect(press(new Key('Escape', {}, own))).toBe('other')
   })
   it('is not for an input method, a held key, a chord or another key', () => {
     for (const key of [new Key('Escape', { isComposing: true }), new Key('Escape', { keyCode: 229 }), new Key('Escape', { repeat: true }),
       new Key('Escape', { metaKey: true }), new Key('Enter')]) expect(press(key)).toBe('agent')
     expect(running).toBe(true)
   })
-  it('leaves nothing behind for a press that was stopped on its way', async () => {
-    onWindow(new Key() as unknown as KeyboardEvent)
-    await new Promise((resolve) => setTimeout(resolve, 1))
-    document.dispatchEvent(new Key())
+  it('leaves nothing behind for a press that was stopped on its way', () => {
+    const stopped = new Key()
+    onWindow(stopped as unknown as KeyboardEvent)
+    vi.runOnlyPendingTimers()
+    document.dispatchEvent(stopped)
     expect(discard).not.toHaveBeenCalled()
   })
 })
