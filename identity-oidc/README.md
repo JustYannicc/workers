@@ -71,6 +71,8 @@ tokens:
     readers: [identity-oidc]
 ```
 
+Okta's org server wants `groups` among the scopes, too: see [Okta](#okta).
+
 Sign in, open the address it answers, and join:
 
 ```bash
@@ -151,7 +153,24 @@ Keycloak and Authentik, with made-up people who join, change groups and leave.
 [`tests/providers`](https://github.com/iii-hq/workers/tree/main/identity-oidc/tests/providers)
 does it each Monday, and what it found last is in
 [its runs](https://github.com/iii-hq/workers/actions/workflows/identity-oidc-providers.yml).
-Entra ID and Okta haven't been tried.
+Entra ID and Okta haven't been tried. The tests have a made-up Okta that goes by
+its documentation.
+
+### Okta
+
+- **Issuer:** the domain alone (`https://example.okta.com`, the org server), or with
+  `/oauth2/<id>` behind it (a custom authorization server). Take it exactly as the
+  tokens have it.
+- **Groups:** ID tokens have none by themselves. At the org server, set up the groups
+  claim in the app and add `groups` to `scopes`. At a custom server, add a claim
+  `groups` to the ID token, set to **Always**, and leave `scopes` as they are: it
+  refuses a scope it doesn't know.
+- **At most 100 groups of a person may match the claim's filter,** or Okta refuses the
+  sign-in. Filter for the groups of the team.
+- **Not known:** whether a renewed ID token still lists the groups. If not, a member is
+  turned away after about an hour, until they sign in again.
+- Suspending somebody at Okta tells nobody. Deactivate them, or take them out of the
+  group.
 
 ## Limits
 

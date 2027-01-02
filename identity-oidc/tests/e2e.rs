@@ -16,9 +16,11 @@ use std::time::{Duration, Instant};
 use iii_helpers::observability::run_with_baggage;
 use iii_sdk::IIIClient;
 use iii_sdk::errors::Error;
+use reqwest::Url;
 use reqwest::header::{COOKIE, SET_COOKIE};
 use serde_json::{Value, json};
 use support::engine::{call, client, code, free_port, start};
+use support::okta::{Okta, Server};
 use support::{CLIENT, FakeProvider, OTHER_CLIENT};
 
 /// `III_<NAME>_BIN` says where each is.
@@ -44,6 +46,46 @@ fn binaries() -> Option<Binaries> {
     );
     eprintln!("[skip] not set: {missing:?}");
     None
+}
+
+/// What the machines need of a stand-in for a provider.
+trait StandIn {
+    fn issuer(&self) -> &str;
+    /// Those a member's `oauth` asks for, as the README says for it.
+    fn scopes(&self) -> &'static str {
+        "openid profile offline_access"
+    }
+    fn team_settings(&self, client: &str) -> Value;
+    /// Where the browser of somebody who signs in at `address` goes next.
+    fn signs_in(&self, address: &str) -> Url;
+}
+
+impl StandIn for FakeProvider {
+    fn issuer(&self) -> &str {
+        &self.issuer
+    }
+    fn team_settings(&self, client: &str) -> Value {
+        self.settings(json!({ "client_id": client }))
+    }
+    fn signs_in(&self, address: &str) -> Url {
+        self.sign_in(address)
+    }
+}
+
+impl StandIn for Okta {
+    fn issuer(&self) -> &str {
+        &self.issuer
+    }
+    fn scopes(&self) -> &'static str {
+        Okta::scopes(self)
+    }
+    fn team_settings(&self, client: &str) -> Value {
+        assert_eq!(client, CLIENT);
+        self.settings()
+    }
+    fn signs_in(&self, address: &str) -> Url {
+        self.sign_in(address)
+    }
 }
 
 /// An engine and its workers, in a folder of their own that is also their HOME.
@@ -121,7 +163,7 @@ impl Machine {
     /// as the README says it.
     async fn member(
         binaries: &Binaries,
-        provider: &FakeProvider,
+        provider: &impl StandIn,
         teams: &[(&Machine, &str)],
     ) -> Self {
         let mut machine = Self::boot(binaries, "").await;
@@ -138,10 +180,11 @@ impl Machine {
             .await;
         let (mut providers, mut tokens) = (json!({}), json!({}));
         for (team, client) in teams {
-            providers[*client] = json!({ "issuer": provider.issuer, "client_id": client });
+            providers[*client] = json!({ "issuer": provider.issuer(), "client_id": client });
+            let scopes: Vec<&str> = provider.scopes().split(' ').collect();
             tokens[format!("identity-oidc::{}", team.host())] = json!({
                 "provider": client,
-                "scopes": ["openid", "profile", "offline_access"],
+                "scopes": scopes,
                 "readers": ["identity-oidc"],
             });
         }
@@ -169,7 +212,7 @@ impl Machine {
     }
 
     /// The person signs in for `team`, in a browser on this machine.
-    async fn sign_in(&self, provider: &FakeProvider, team: &Machine) {
+    async fn sign_in(&self, provider: &impl StandIn, team: &Machine) {
         let asked = json!({ "server": team.host() });
         let started = self.get("identity-oidc::sign_in", asked).await;
         assert_eq!(started["server"], team.host());
@@ -191,7 +234,7 @@ impl Machine {
         assert!(page.contains("<b>identity-oidc</b>"), "{page}");
         let address = page.split("<a href=\"").nth(1).unwrap();
         let address = address.split('"').next().unwrap().replace("&amp;", "&");
-        let back = browser.get(provider.sign_in(&address));
+        let back = browser.get(provider.signs_in(&address));
         let end = back.header(COOKIE, cookie).send().await.unwrap();
         let end = end.text().await.unwrap();
         assert!(end.contains("Signed in"), "{end}");
@@ -220,11 +263,11 @@ impl Machine {
     }
 
     /// The machine a team is on, whose people come from `provider`.
-    async fn team(binaries: &Binaries, provider: &FakeProvider, host: &str, client: &str) -> Self {
+    async fn team(binaries: &Binaries, provider: &impl StandIn, host: &str, client: &str) -> Self {
         let machine = Self::boot(binaries, "oidc").await;
         let setup = json!({ "name": host, "url": machine.url });
         machine.get("identity::team::setup", setup).await;
-        let settings = provider.settings(json!({ "client_id": client }));
+        let settings = provider.team_settings(client);
         machine.set("identity-oidc", settings).await;
         machine
     }
@@ -375,4 +418,61 @@ async fn a_member_of_several_teams_is_nobody_else_at_any() {
             assert!(!written.contains(end), "{kind} at {}", machine.url);
         }
     }
+}
+
+/// What a member's machine shows once `oauth` has a newer ID token than `old`.
+async fn renewed(member: &Machine, team: &Machine, old: &Option<String>) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        let shown = member.token(team).await.unwrap();
+        let newest = id_tokens(&shown).1;
+        if newest.is_some() && newest != *old {
+            return shown;
+        }
+        assert!(Instant::now() < deadline, "no renewed ID token");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// With the real `oauth`, which gets a new renewal token each time and has to go on with that one.
+async fn a_member_from(server: Server, binaries: &Binaries) {
+    let okta = Okta::start(server).await;
+    // So `oauth` renews after 25 seconds.
+    okta.set(|app| app.lasts = 145);
+    let team = Machine::team(binaries, &okta, "clara", CLIENT).await;
+    let member = Machine::member(binaries, &okta, &[(&team, CLIENT)]).await;
+    member.sign_in(&okta, &team).await;
+    let joined = member
+        .get("identity::join", json!({ "url": team.url }))
+        .await;
+    assert_eq!(joined["name"], "ada", "{server:?}: {joined}");
+    let ada = member.token(&team).await.unwrap();
+    let ada = team.get("identity::verify", ada).await;
+
+    let with_groups = renewed(&member, &team, &None).await;
+    let again = team.get("identity::verify", with_groups.clone()).await;
+    assert_eq!(again["machine"], ada["machine"], "{server:?}");
+
+    // Nobody knows whether Okta does this. The groups of before don't stand in.
+    okta.set(|app| app.groups_when_renewed = false);
+    let without = renewed(&member, &team, &id_tokens(&with_groups).1).await;
+    let refused = call(&team.iii, "identity::verify", without).await;
+    assert_eq!(code(refused), "NOT_A_MEMBER", "{server:?}");
+
+    member.sign_in(&okta, &team).await;
+    let back = member.token(&team).await.unwrap();
+    let back = team.get("identity::verify", back).await;
+    assert_eq!(
+        (&back["name"], &back["machine"]),
+        (&ada["name"], &ada["machine"])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_from_okta_stays_over_renewals_and_signs_in_again_when_the_groups_go_missing() {
+    let Some(binaries) = binaries() else { return };
+    tokio::join!(
+        a_member_from(Server::Org, &binaries),
+        a_member_from(Server::Custom, &binaries),
+    );
 }

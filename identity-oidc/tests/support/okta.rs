@@ -41,6 +41,9 @@ pub struct App {
     pub groups_when_renewed: bool,
     /// A renewed ID token has the nonce of the sign-in. OpenID Connect allows both.
     pub nonce_when_renewed: bool,
+    /// How long its tokens last. An hour there ([`LASTS`]); less, so that a test
+    /// sees a renewal.
+    pub lasts: u64,
     /// The key it signs with, and those it lists.
     pub signs_with: usize,
     pub lists: Vec<usize>,
@@ -92,7 +95,7 @@ impl App {
         let has = |scope: &str| scopes.split(' ').any(|asked| asked == scope);
         let mut claims = json!({
             "ver": 1, "jti": format!("ID.{}", self.given), "iss": issuer, "aud": CLIENT,
-            "sub": "00uADA", "iat": now(), "exp": now() + LASTS,
+            "sub": "00uADA", "iat": now(), "exp": now() + self.lasts,
             "auth_time": now(), "amr": ["pwd"], "idp": "00oMADEUP", "at_hash": "made-up",
         });
         if !renewed || self.nonce_when_renewed {
@@ -131,7 +134,7 @@ impl App {
         let claims = self.id_token(at, (scopes, nonce), renewed)?;
         self.given += 1;
         let mut answer = json!({
-            "token_type": "Bearer", "expires_in": LASTS, "scope": scopes,
+            "token_type": "Bearer", "expires_in": self.lasts, "scope": scopes,
             "access_token": format!("access-{}", self.given),
             "id_token": sign(self.signs_with, &claims),
         });
@@ -201,6 +204,7 @@ impl Okta {
             groups_claim: true,
             groups_when_renewed: true,
             nonce_when_renewed: false,
+            lasts: LASTS,
             signs_with: 0,
             lists: vec![0],
             begun: HashMap::new(),
