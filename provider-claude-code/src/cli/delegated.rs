@@ -384,6 +384,7 @@ mod tests {
             compact: false,
             debug: false,
             others_content: Vec::new(),
+            agents_skills: None,
             engine_url: None,
             connection: Default::default(),
         };
@@ -428,6 +429,7 @@ mod tests {
             compact: false,
             debug: false,
             others_content: Vec::new(),
+            agents_skills: None,
             engine_url: None,
             connection: Default::default(),
         };

@@ -10,12 +10,12 @@ use super::servers;
 use super::way::{Next, Way, next};
 use crate::cli::accounts;
 use crate::cli::attachments::MessageText;
-use crate::cli::config::clean_env;
+use crate::cli::config::{Config, clean_env};
 use crate::cli::in_use::{Ended, Holds, ended_words, moved};
 use crate::cli::sess::{LAUNCH_VERSION, Launch, Want};
 use crate::cli::turns::{EnsureError, Held, Owner, SignInRestart};
 use crate::cli::worker::Worker;
-use crate::cli::{bg, delegated, limited, off, skip, window};
+use crate::cli::{bg, delegated, limited, more_skills, off, skip, window};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -335,7 +335,7 @@ impl Worker {
         let permission = self.permission_flags_for(id, skipping, || {
             delegated::mode_from(&target, &cwd, |path| files.get(path))
         });
-        let flags = self.launch_flags(
+        let mut flags = self.launch_flags(
             id,
             &target,
             &cwd,
@@ -344,6 +344,10 @@ impl Worker {
             permission,
         );
         let skips = skip::in_flags(&flags);
+        // A sub-agent and a conversation with limits get no folder but their own.
+        if !asks {
+            flags.extend(self.more_skills_flag(id, &target));
+        }
         let program = Program {
             claude: target.claude_bin.clone(),
             env: clean_env(&target),
@@ -429,6 +433,19 @@ impl Worker {
         Ok(true)
     }
 
+    /// `--add-dir` with the skills of the person's other agents
+    /// (`more_skills.rs`).
+    fn more_skills_flag(&self, id: &str, target: &Config) -> Option<String> {
+        let from = self.config.agents_skills.as_deref()?;
+        match more_skills::folder(from, &target.config_dir, &self.config.state_dir) {
+            Ok(folder) => folder.map(|folder| format!("--add-dir={}", folder.display())),
+            Err(error) => {
+                tracing::warn!(session = %id, %error, "Claude Code starts without the skills of the person's other agents");
+                None
+            }
+        }
+    }
+
     /// What goes to Claude Code for the message `said`, `prompt` as text: a skill it has
     /// itself goes as its command. Not from an agent's sub-agent, whose message
     /// starts no command, nor in a conversation with limits: as a command it
@@ -448,9 +465,13 @@ impl Worker {
         if open.skills.is_empty() || !brings_one(&said.texts) {
             return super::pictures::with_text(pictures, prompt, None);
         }
+        let account = self.claude_config(id).config_dir;
+        let more = self.config.agents_skills.is_some();
+        let more = more.then(|| more_skills::place(&account, &self.config.state_dir));
         let places = Places {
-            account: self.claude_config(id).config_dir,
+            account,
             project: cwd.join(".claude"),
+            more: more.map(|folder| folder.join(".claude")),
         };
         let skills = open.skills.clone();
         let (texts, attached) = (said.texts.clone(), said.attached.clone());

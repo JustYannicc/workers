@@ -33,6 +33,7 @@ pub mod limited;
 pub mod link;
 pub mod message;
 pub mod mirror;
+pub(crate) mod more_skills;
 pub mod named;
 pub mod needs;
 pub mod off;

@@ -51,6 +51,9 @@ pub struct HarnessFile {
     /// Whether sessions get the engine's address (`III_URL`) and a note on
     /// calling iii functions with `iii call` (on unless `false`).
     pub iii_cli: Option<bool>,
+    /// Whether Claude Code gets the skills of `~/.agents/skills` too (off
+    /// unless `true`: one can have hooks that only Claude Code runs).
+    pub agents_skills: Option<bool>,
     /// How permission cards read requests.
     pub permissions: Option<PermissionsFile>,
     /// How Claude Code runs a conversation (`link/way.rs`): `background`, the
@@ -120,6 +123,9 @@ pub struct Config {
     pub engine_url: Option<String>,
     /// How Claude Code runs a conversation.
     pub connection: Way,
+    /// The folder of the person's other agents, whose skills Claude Code gets
+    /// too (`more_skills.rs`).
+    pub agents_skills: Option<PathBuf>,
 }
 
 /// `~/…` against `home`; anything else as it is.
@@ -166,6 +172,7 @@ impl Config {
                 .unwrap_or_else(|| OTHERS_CONTENT.iter().map(|p| p.to_string()).collect()),
             engine_url: None,
             connection: file.connection.unwrap_or_default(),
+            agents_skills: (file.agents_skills == Some(true)).then(|| home.join(".agents/skills")),
         }))
     }
 
@@ -320,6 +327,8 @@ mod tests {
         assert!(config.config_dir.ends_with(".claude"));
         assert!(config.config_dir_env.is_none());
         assert_eq!(config.connection, Way::Background);
+        // A skill kept for another agent can have hooks only Claude Code runs.
+        assert!(config.agents_skills.is_none());
         assert!(
             config
                 .state_dir
@@ -330,7 +339,7 @@ mod tests {
     #[test]
     fn the_harness_block_sets_its_keys_and_other_keys_are_kept_apart() {
         let file = FileConfig::parse(
-            "api_url: https://example.com\nharness:\n  claude: ~/bin/claude\n  claude_args: [\"--permission-mode\", \"manual\"]\n  state_dir: /tmp/cc\n  proxy_port: 47400\n  stream: false\n  compact: false\n",
+            "api_url: https://example.com\nharness:\n  claude: ~/bin/claude\n  claude_args: [\"--permission-mode\", \"manual\"]\n  state_dir: /tmp/cc\n  proxy_port: 47400\n  stream: false\n  compact: false\n  agents_skills: true\n",
         )
         .unwrap();
         assert!(file.other.contains_key("api_url"));
@@ -342,6 +351,7 @@ mod tests {
         assert_eq!(config.claude_args, ["--permission-mode", "manual"]);
         assert_eq!(config.state_dir, PathBuf::from("/tmp/cc"));
         assert_eq!(config.proxy_port, 47400);
+        assert!(config.agents_skills.unwrap().ends_with(".agents/skills"));
         assert!(!config.stream);
         assert!(!config.compact);
     }

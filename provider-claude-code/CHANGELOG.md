@@ -74,6 +74,10 @@
   of Claude Code's own. A message no person wrote is never a command of Claude
   Code's there, nor the answer to a card, and a Claude Code that nothing would hold
   (hooks off, an unknown version, no engine address) doesn't start. The description declares `limits`, while the hooks are on.
+- **Claude Code can have the skills you keep for your other agents.** With
+  `harness.agents_skills: true` (off by default) those of `~/.agents/skills` that
+  `~/.claude/skills` lacks come with each start over the stream, in a folder of links the
+  worker keeps.
 - **`claude-code::harness::describe` says that a file's name in the sentence is
   read** (`capabilities.attachment_mentions`), so an app can write
   `@attachment(id="…")` where the person put the file.
