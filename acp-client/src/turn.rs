@@ -21,6 +21,7 @@ use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
 use crate::config::{AgentEntry, AutoAllow};
 use crate::descriptors::EFFORT;
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
+use crate::gateway::grok;
 use crate::gateway::profile::{Access, Kind as Profile, Selection};
 use crate::habits::{self, AsksBy, Begun, Habits, Modes};
 use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
@@ -990,6 +991,9 @@ impl Turn {
             }
             once_only = true;
         }
+        if self.profile_model.is_some() && grok::matches(&self.entry) {
+            grok::disable_search(&mut args);
+        }
         if let Some(fixed) = gateway.as_ref().and_then(|g| g.fixed.as_ref()) {
             args.extend_from_slice(&fixed.args);
         }
@@ -1027,6 +1031,9 @@ impl Turn {
                 cwd: start,
                 also: &[],
             };
+            if self.profile_model.is_some() && grok::matches(entry) {
+                grok::check_version(&spec).await.map_err(Failure::Other)?;
+            }
             let resume = self.row.acp_session_id.as_deref().filter(|_| {
                 self.row.fingerprint == entry.fingerprint()
                     && self.row.home.as_deref() == self.placed.folder()
@@ -1207,6 +1214,10 @@ impl Turn {
         let params = wire::initialize_params(offer);
         let init = self.call(process, "initialize", params).await?;
         values.absorb_initialize(&init);
+        if self.profile_model.is_some() && grok::matches(&self.entry) {
+            let params = grok::auth(&values).map_err(Failure::Other)?;
+            self.call(process, "authenticate", params).await?;
+        }
         let v2 = process.rpc.wire() == Wire::V2;
         if !direct || self.manager.app_server_of(&self.entry).is_some() {
             self.learn(true, |c| {

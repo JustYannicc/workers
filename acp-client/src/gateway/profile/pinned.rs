@@ -10,13 +10,17 @@ impl Kind {
 
     pub(crate) fn fingerprint(&self, entry: &str, id: &str) -> String {
         let value = format!("{}-gateway:{entry}", self.name);
-        // A resumed card would restore the previous model, even if a
-        // different card is now the default.
-        if self.supplies_card() {
+        // A restored card or Grok session can select the previous model,
+        // even when the new profile names a different default.
+        if self.single_at_launch() {
             format!("{value}:{:x}", Sha256::digest(id.as_bytes()))
         } else {
             value
         }
+    }
+
+    pub(super) fn single_at_launch(&self) -> bool {
+        self.supplies_card() || self.name == super::super::grok::START.kind.name
     }
 
     // A missing default can prevent an ordinary ACP startup. The card

@@ -14,6 +14,9 @@ pub(super) fn entry(agent: &str) -> Option<Value> {
         "copilot" => json!({"command":"copilot","args":["--acp"]}),
         "omp" => json!({"command":"omp","args":["acp"]}),
         "fast-agent" => json!({"command":"fast-agent-acp","args":["-x"]}),
+        "grok" => json!({"command":"grok","args":["agent","stdio"], "env":{
+            "GROK_DISABLE_AUTOUPDATER":"1","GROK_XAI_API_BASE_URL":"http://127.0.0.1:9/v1"
+        }}),
         _ => return None,
     })
 }
@@ -80,9 +83,20 @@ async fn gateway_profile() {
             );
         }
     }
+    if agent == "grok" {
+        for id in ["chat", "responses", "messages", "pictures/one"] {
+            assert_eq!(row(id)["reasoning_efforts"], json!([]));
+            assert!(
+                row(id)["display_name"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Full only")
+            );
+        }
+    }
     let gemini = agent == "gemini";
     let vision = agent != "cline";
-    if matches!(agent.as_str(), "copilot" | "omp" | "fast-agent") {
+    if matches!(agent.as_str(), "copilot" | "omp" | "fast-agent" | "grok") {
         assert!(
             row("chat")["reasoning_efforts"]
                 .as_array()

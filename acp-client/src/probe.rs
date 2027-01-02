@@ -17,6 +17,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 use crate::cache::{AgentCache, ProbeStatus};
 use crate::config::AgentEntry;
 use crate::elicitation;
+use crate::gateway::grok;
 use crate::model_lists::open_models;
 use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
 use crate::route::Route;
@@ -149,6 +150,11 @@ async fn run(
     if let Some(missing) = route.blocked() {
         return install(missing);
     }
+    if grok::probing(entry, &spec)
+        && let Err(why) = grok::check_version(&spec).await
+    {
+        return install(&why);
+    }
     // The probe always offers what the entry wants: it is how a refusal clears.
     let mut offer = wire::offer(entry.protocol, false);
     loop {
@@ -241,6 +247,10 @@ async fn talk(
     let params = wire::initialize_params(offer);
     let init = call(agent, "initialize", params, timings.initialize).await?;
     cache.absorb_initialize(&init);
+    if grok::probing(entry, spec) {
+        let params = grok::auth(cache).map_err(Failure::Other)?;
+        call(agent, "authenticate", params, timings.auth_status).await?;
+    }
     let asked = cache.caps.auth_status;
     if asked {
         // Not through `call`: its `-32000` is sign-in, which this method must
