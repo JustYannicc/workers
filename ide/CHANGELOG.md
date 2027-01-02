@@ -562,6 +562,16 @@
   bring a file of the name of one that git ignores, git puts theirs in its place
   and keeps no copy. The IDE looks first now, refuses and names the file. Force
   Checkout still replaces it, after its dialog named it.
+- **Drop, Pop and Apply act on the stash you see.** They went by its number,
+  `stash@{0}`, which counts from the newest, and every worktree of a repository
+  shares one list: when an agent stashed something while you decided, or the IDE
+  went to another folder, another stash was dropped. They go by the stash itself
+  now, and refuse one that is gone. Clear refuses when the stashes are no longer
+  those you were asked about, and Smart Checkout brings back your changes, not the newest
+  stash.
+- **Refresh in Source Control stops spinning when its read failed**, also when a
+  newer one followed. Stash and History no longer show the list of the folder
+  before until the new one is read.
 - **No branch switch under a chat that is working.** Checkout, rebase, merge,
   pull, update and removing a worktree only looked at the chat beside the
   IDE, and Revert commit and Unstash to a new branch at none. Another chat at
