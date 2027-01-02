@@ -1,5 +1,7 @@
-import { Button as ButtonPrimitive } from '@base-ui/react/button'
+import { Button as ButtonPrimitive } from '@ui-sdk/react/button'
+import { renderElement } from '@ui-sdk/react/primitive'
 import { cva, type VariantProps } from 'class-variance-authority'
+import type { StyledPart } from '@/lib/popup'
 import { cn } from '@/lib/utils'
 
 /*
@@ -86,15 +88,42 @@ const buttonVariants = cva(
   },
 )
 
+type ButtonProps = Omit<StyledPart<typeof ButtonPrimitive>, 'onClick'> &
+  VariantProps<typeof buttonVariants> & {
+    nativeButton?: boolean
+    onClick?: React.MouseEventHandler<HTMLButtonElement>
+    'data-slot'?: string
+  }
+
 function Button({
   className,
   variant = 'default',
   size = 'default',
+  nativeButton: _nativeButton,
+  focusableWhenDisabled = false,
+  onClick,
+  render,
+  'data-slot': slot,
   ...props
-}: ButtonPrimitive.Props & VariantProps<typeof buttonVariants>) {
+}: ButtonProps) {
   return (
     <ButtonPrimitive
-      data-slot="button"
+      focusableWhenDisabled={focusableWhenDisabled}
+      render={
+        slot
+          ? (attrs, state) =>
+              renderElement(
+                'button',
+                { ...attrs, 'data-slot': slot },
+                render,
+                state,
+              )
+          : render
+      }
+      onClick={(event) => {
+        // Only the caller decides when another press is allowed.
+        onClick?.(event as React.MouseEvent<HTMLButtonElement>)
+      }}
       className={cn(buttonVariants({ variant, size, className }))}
       {...props}
     />

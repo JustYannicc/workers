@@ -1,0 +1,51 @@
+// @vitest-environment jsdom
+
+import { act, type ReactNode } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, expect, it, vi } from 'vitest'
+import { Button } from './button'
+
+;(
+  globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
+).IS_REACT_ACT_ENVIRONMENT = true
+
+const cleanups: Array<() => void> = []
+afterEach(() => {
+  for (const cleanup of cleanups.splice(0)) cleanup()
+})
+
+function mount(node: ReactNode) {
+  const container = document.createElement('div')
+  document.body.appendChild(container)
+  const root = createRoot(container)
+  act(() => root.render(node))
+  cleanups.push(() => {
+    act(() => root.unmount())
+    container.remove()
+  })
+  return container
+}
+
+it('allows another press while the first click is still pending', () => {
+  const onClick = vi.fn(() => new Promise<void>(() => {}))
+  const container = mount(<Button onClick={onClick}>Run</Button>)
+  const button = container.querySelector('button')!
+  act(() => button.click())
+  expect(button.hasAttribute('aria-busy')).toBe(false)
+  act(() => button.click())
+  expect(onClick).toHaveBeenCalledTimes(2)
+})
+
+it('keeps only explicitly focusable disabled actions in the tab order', () => {
+  const container = mount(
+    <>
+      <Button disabled>Skip</Button>
+      <Button disabled focusableWhenDisabled>Explain</Button>
+    </>,
+  )
+  const [skip, explain] = container.querySelectorAll('button')
+  expect(skip.disabled).toBe(true)
+  expect(explain.disabled).toBe(false)
+  expect(explain.getAttribute('aria-disabled')).toBe('true')
+  expect(explain.tabIndex).toBe(0)
+})
