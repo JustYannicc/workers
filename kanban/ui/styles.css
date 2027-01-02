@@ -482,7 +482,7 @@
 
 [data-iii-ui="kanban"] .kb-picker__head {
   padding: 8px 12px;
-  border-bottom: 1px solid var(--color-edge);
+  border-bottom: 1px solid var(--color-row-line, var(--color-edge));
 }
 
 [data-iii-ui="kanban"] .kb-picker__list {
@@ -588,7 +588,7 @@
   justify-content: space-between;
   height: 36px;
   padding: 0 8px 0 12px;
-  border-top: 1px solid var(--color-edge);
+  border-top: 1px solid var(--color-row-line, var(--color-edge));
   color: var(--color-ink-faint);
   font-size: 12px;
 }
@@ -615,7 +615,7 @@
 [data-iii-ui="kanban"] .kb-picker__note {
   margin: 0;
   padding: 8px 12px;
-  border-top: 1px solid var(--color-edge);
+  border-top: 1px solid var(--color-row-line, var(--color-edge));
   color: var(--color-ink-faint);
   font-size: 12px;
 }
@@ -729,7 +729,7 @@
   min-width: 0;
   min-height: 52px;
   padding: 0 var(--kb-gutter);
-  border-bottom: 1px solid var(--kb-hairline);
+  border-bottom: 1px solid var(--color-row-line, var(--kb-hairline));
 }
 
 [data-iii-ui="kanban"] .kb-views__tabs {
@@ -760,7 +760,8 @@
 
 [data-iii-ui="kanban"] .kb-views__tabs [role="tab"][aria-selected="true"] {
   border-color: transparent;
-  color: var(--color-ink);
+  color: var(--selected-ink, var(--color-ink));
+  font-weight: var(--selected-weight, var(--font-weight-medium));
   background: var(--kb-chip);
 }
 
@@ -879,7 +880,7 @@
   grid-column: 1 / -1;
   margin-top: 20px;
   padding: 0 0 8px;
-  border-top: 1px solid var(--kb-hairline);
+  border-top: 1px solid var(--color-row-line, var(--kb-hairline));
   padding-top: 12px;
 }
 
@@ -1226,7 +1227,7 @@
   align-items: center;
   gap: 8px;
   padding: 12px 14px 12px 20px;
-  border-top: 1px solid var(--kb-hairline);
+  border-top: 1px solid var(--color-row-line, var(--kb-hairline));
 }
 
 [data-iii-ui="kanban"] .kb-new-ticket__more {
@@ -1352,7 +1353,7 @@
 
 /* shadcn's dialog footer rule falls back to currentColor inside a worker scope. */
 [data-iii-ui="kanban"] [data-slot="dialog-footer"] {
-  border-top-color: var(--color-edge);
+  border-top-color: var(--color-row-line, var(--color-edge));
 }
 
 /* Menus and pickers portal outside .kb: in dark they sit on the dialogs' raised surface and edge. */
@@ -1364,7 +1365,7 @@
 
 /* The shared page header sits on the board's ground, with the edge rule. */
 [data-iii-ui="kanban"] .kb:is([data-theme="dark"] *) > header {
-  border-bottom: 1px solid var(--kb-hairline);
+  border-bottom: 1px solid var(--color-row-line, var(--kb-hairline));
   background: var(--kb-ground);
 }
 
@@ -1384,7 +1385,7 @@
   align-items: center;
   gap: 8px;
   padding: 6px 16px;
-  border-bottom: 1px solid var(--color-edge);
+  border-bottom: 1px solid var(--color-row-line, var(--color-edge));
   color: var(--color-ink-faint);
   font-size: 13px;
   line-height: 18px;
@@ -1494,9 +1495,9 @@
 [data-iii-ui="kanban"] .kb-team-made {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: max(8px, var(--spacing-group-gap, 0px));
   padding: 12px;
-  border: 1px solid var(--color-edge);
+  border: 1px solid var(--color-card-frame, var(--color-edge));
   border-radius: var(--radius-lg);
 }
 [data-iii-ui="kanban"] .kb-team-foot {
@@ -1566,7 +1567,7 @@
 }
 [data-iii-ui="kanban"] .kb-inbox__foot {
   margin: 0;
-  border-top: 1px solid var(--color-edge);
+  border-top: 1px solid var(--color-row-line, var(--color-edge));
 }
 [data-iii-ui="kanban"] .kb-inbox__title {
   margin: 0;
@@ -1594,7 +1595,7 @@
   width: 100%;
   padding: 10px 14px;
   border: 0;
-  border-top: 1px solid var(--color-edge);
+  border-top: 1px solid var(--color-row-line, var(--color-edge));
   color: var(--color-ink-faint);
   background: transparent;
   font: inherit;

@@ -106,7 +106,7 @@
   gap: var(--kb-space-2);
   height: var(--kb-control);
   padding: 0 var(--kb-space-2);
-  border-bottom: 1px solid var(--kb-hairline);
+  border-bottom: 1px solid var(--color-row-line, var(--kb-hairline));
 }
 
 [data-iii-ui="kanban"] .kb-plan-group__title {
@@ -138,7 +138,7 @@
   height: var(--kb-row);
   padding: 0 var(--kb-space-2);
   border: 0;
-  border-bottom: 1px solid var(--kb-hairline);
+  border-bottom: 1px solid var(--color-row-line, var(--kb-hairline));
   border-radius: 0;
   color: var(--color-ink);
   background: transparent;
@@ -521,7 +521,7 @@
 [data-iii-ui="kanban"] .kb-plan-detail__aside {
   display: flex;
   flex-direction: column;
-  gap: var(--kb-space-4);
+  gap: max(var(--kb-space-4), var(--spacing-group-gap, 0px));
   min-width: 0;
 }
 
@@ -578,7 +578,7 @@
 [data-iii-ui="kanban"] .kb-plan-tiles {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
-  gap: var(--kb-space-2);
+  gap: max(var(--kb-space-2), var(--spacing-group-gap, 0px));
   margin-top: var(--kb-space-1);
 }
 
@@ -589,7 +589,7 @@
   gap: var(--kb-space-2);
   height: var(--kb-row);
   padding: 0 var(--kb-space-3);
-  border: 1px solid var(--kb-hairline);
+  border: 1px solid var(--color-card-frame, var(--kb-hairline));
   border-radius: var(--radius-lg);
   background: var(--kb-card);
 }
@@ -623,7 +623,7 @@
 [data-iii-ui="kanban"] .kb-plan-section {
   gap: 0;
   padding: 0;
-  border: 1px solid var(--kb-hairline);
+  border: 1px solid var(--color-card-frame, var(--kb-hairline));
   border-radius: var(--radius-lg);
   background: var(--kb-card);
   box-shadow: none;
@@ -834,7 +834,7 @@
   height: var(--kb-row);
   padding: 0 var(--kb-space-3);
   border: 0;
-  border-top: 1px solid var(--kb-hairline);
+  border-top: 1px solid var(--color-row-line, var(--kb-hairline));
   color: var(--color-ink);
   background: transparent;
   font: inherit;
@@ -897,7 +897,7 @@
 [data-iii-ui="kanban"] .kb-plan-trows__more {
   width: 100%;
   height: var(--kb-row);
-  border-top: 1px solid var(--kb-hairline);
+  border-top: 1px solid var(--color-row-line, var(--kb-hairline));
   border-radius: 0;
   color: var(--color-ink-faint);
   font-size: var(--kb-text-sm);
@@ -1162,9 +1162,9 @@
 [data-iii-ui="kanban"] .kb-plan-batch {
   display: flex;
   flex-direction: column;
-  gap: var(--kb-space-2);
+  gap: max(var(--kb-space-2), var(--spacing-group-gap, 0px));
   padding: var(--kb-space-3);
-  border: 1px solid var(--kb-hairline);
+  border: 1px solid var(--color-card-frame, var(--kb-hairline));
   border-radius: var(--radius-lg);
   background: var(--kb-card);
 }
@@ -1197,7 +1197,7 @@
   align-items: center;
   gap: var(--kb-space-2);
   height: 32px;
-  border-top: 1px solid var(--kb-hairline);
+  border-top: 1px solid var(--color-row-line, var(--kb-hairline));
   font-size: var(--kb-text);
 }
 

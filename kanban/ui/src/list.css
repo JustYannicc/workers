@@ -110,7 +110,12 @@
 }
 
 [data-iii-ui="kanban"] .kb-lrow[data-selected="true"] {
-  background: var(--color-surface-selected);
+  background: var(--color-selected, var(--color-surface-selected));
+}
+
+[data-iii-ui="kanban"] .kb-lrow[data-selected="true"] .kb-lrow__title {
+  color: var(--selected-ink, var(--color-ink));
+  font-weight: var(--selected-weight, var(--font-weight-medium));
 }
 
 [data-iii-ui="kanban"] .kb-lrow:focus-within {
@@ -167,7 +172,7 @@
   padding: 0;
   overflow: hidden;
   border: 0;
-  color: var(--color-ink);
+  color: var(--row-ink, var(--color-ink));
   background: transparent;
   font: inherit;
   font-size: 14px;
@@ -327,7 +332,7 @@
   width: 1px;
   height: 20px;
   margin: 0 4px;
-  background: var(--color-edge);
+  background: var(--color-row-line, var(--color-edge));
 }
 
 [data-iii-ui="kanban"] .kb-bulk__action,
@@ -351,9 +356,9 @@
 }
 
 [data-iii-ui="kanban"] .kb-chat-card {
-  gap: 8px;
+  gap: max(8px, var(--spacing-group-gap, 0px));
   padding: 12px 14px;
-  border: 1px solid var(--color-edge);
+  border: 1px solid var(--color-card-frame, var(--color-edge));
   border-radius: var(--radius-xl);
   color: var(--color-ink);
   background: var(--color-panel-raised);
@@ -506,7 +511,7 @@
 
 [data-iii-ui="kanban"] .kb-chat-table {
   overflow-x: auto;
-  border: 1px solid var(--color-edge);
+  border: 1px solid var(--color-card-frame, var(--color-edge));
   border-radius: var(--radius-lg);
   font-size: 13px;
 }
