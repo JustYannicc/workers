@@ -13,6 +13,7 @@ import {
   TabsList as BaseTabsList,
   TabsTrigger as BaseTabsTrigger,
 } from '@/components/shadcn/tabs'
+import { revealListItem } from '@/lib/list-scroll'
 import { cn } from '@/lib/utils'
 import { TabIconSlot } from './TabIcon'
 
@@ -49,6 +50,7 @@ export function TabsTrigger({
   icon,
   value,
   children,
+  onFocus,
   ref,
   ...props
 }: TabsTriggerProps) {
@@ -71,7 +73,7 @@ export function TabsTrigger({
     if (!list || list.scrollWidth <= list.clientWidth) return
     const sync = () => {
       if (!node.hasAttribute('data-active')) return
-      node.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      node.scrollIntoView(revealListItem)
     }
     sync()
     const observer = new MutationObserver(sync)
@@ -85,6 +87,15 @@ export function TabsTrigger({
   return (
     <BaseTabsTrigger
       ref={setRefs}
+      onFocus={(event) => {
+        onFocus?.(event)
+        // Dialog focus uses preventScroll. Reveal a clipped tab within its strip.
+        const tab = event.currentTarget
+        const strip = tab.parentElement
+        if (strip && tab.offsetHeight > strip.clientHeight) {
+          tab.scrollIntoView(revealListItem)
+        }
+      }}
       value={value}
       className={cn(uiClasses.tab, className)}
       {...props}
