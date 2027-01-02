@@ -185,7 +185,7 @@ fn messages(stream: bool) -> String {
 pub(super) fn gemini(
     path: &str,
     body: &Value,
-    marker_dir: Option<&std::path::Path>,
+    marker: Option<&mut super::antigravity::Marker>,
 ) -> (&'static str, String) {
     let (model, action) = path
         .strip_prefix("/v1beta/models/")
@@ -203,11 +203,9 @@ pub(super) fn gemini(
             && m["parts"].to_string().contains("run the marker")
             && !m.to_string().contains("functionResponse")
     });
-    let part = if let Some(dir) =
-        marker_dir.filter(|_| model == super::antigravity::MAIN && call && has_tools(body))
-    {
-        super::antigravity::command(body, dir)
-    } else if marker_dir.is_none() && call && has_tools(body) {
+    let part = if let Some(marker) = marker {
+        marker.part(model, body)
+    } else if call && has_tools(body) {
         let name = body["tools"]
             .as_array()
             .unwrap()

@@ -34,7 +34,7 @@ struct Gateway {
     lists: Vec<String>,
     posts: Vec<(String, Value)>,
     spent: bool,
-    marker_dir: Option<PathBuf>,
+    marker: Option<antigravity::Marker>,
 }
 type Shared = Arc<Mutex<Gateway>>;
 
@@ -122,7 +122,7 @@ async fn reply(state: Shared, req: Request<Incoming>) -> Result<Response<Body>, 
             .unwrap());
     }
     let (mime, answer) = if path.starts_with("/v1beta/models/") {
-        streams::gemini(path, &request, state.marker_dir.as_deref())
+        streams::gemini(path, &request, state.marker.as_mut())
     } else {
         streams::answer(path, &request)
     };
