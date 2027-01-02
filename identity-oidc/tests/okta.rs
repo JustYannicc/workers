@@ -9,6 +9,7 @@ use identity_oidc::error::codes;
 use identity_oidc::functions::{Account, verify};
 use identity_oidc::provider::Provider;
 use identity_oidc::ties::Ties;
+use identity_oidc::token;
 use serde_json::{Value, json};
 use support::okta::{LASTS, MOST_GROUPS, Okta, Server, sign};
 use support::{CLIENT, SERVER, machine, now, shown};
@@ -67,7 +68,11 @@ async fn both_issuers_let_a_person_in_for_the_whole_hour_and_after_renewals() {
             let ada = team.come(id(&first), id(&first)).await.unwrap();
             // Their login there is an email address.
             assert_eq!((&*ada.subject, &*ada.handle), ("00uADA", "ada"));
-            let ends: chrono::DateTime<chrono::Utc> = ada.expires_at.parse().unwrap();
+            // What a machine shows counts for minutes. The token behind it has
+            // the whole hour: the default of `max_token_age_s` cuts nothing off.
+            let (keys, _) = team.keys.keys(&team.rules.issuer, false).await.unwrap();
+            let checked = token::check(id(&first), &keys, &team.rules, &machine().1);
+            let ends = checked.ok().unwrap().expires_at;
             assert!(ends.timestamp() as u64 >= before + LASTS, "cut short");
 
             let mut newest = first.clone();
