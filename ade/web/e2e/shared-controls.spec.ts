@@ -222,6 +222,29 @@ test('tabs: arrows only move, Enter shows the panel', async ({ page }) => {
   expect(await said(page)).toBe('')
 })
 
+test('disabled focus, radio navigation and range fields survive a keyboard submit', async ({
+  page,
+}) => {
+  await open(page, 'choices')
+  await press(page, 'Tab')
+  await expect(page.getByRole('button', { name: 'Explain' })).toBeFocused()
+  await press(page, 'Tab')
+  await expect(page.getByRole('radio', { name: 'Free' })).toBeFocused()
+  await press(page, 'ArrowRight')
+  const pro = page.getByRole('radio', { name: 'Pro' })
+  await expect(pro).toBeFocused()
+  await expect(pro).toBeChecked()
+  await press(page, 'Enter')
+  expect(await said(page)).toBe('')
+  await press(page, 'Tab')
+  const thumbs = page.getByRole('slider', { name: 'Hours' })
+  await expect(thumbs.first()).toBeFocused()
+  await press(page, 'ArrowRight', 'Tab')
+  await expect(thumbs.last()).toBeFocused()
+  await press(page, 'ArrowLeft', 'Tab', 'Enter')
+  expect(await said(page)).toBe('submit pro+3+7')
+})
+
 test('a switch and a checkbox: Space, Enter and the form', async ({ page }) => {
   await open(page, 'form')
   await press(page, 'Tab')

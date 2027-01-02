@@ -8,11 +8,16 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from '../src/components/shadcn/alert-dialog'
+import { Button as Action } from '../src/components/shadcn/button'
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from '../src/components/shadcn/popover'
+import {
+  RadioGroup,
+  RadioGroupItem,
+} from '../src/components/shadcn/radio-group'
 import {
   SelectContent,
   SelectItem,
@@ -26,6 +31,7 @@ import {
   SheetTitle,
   SheetTrigger,
 } from '../src/components/shadcn/sheet'
+import { Slider } from '../src/components/shadcn/slider'
 import {
   Tooltip,
   TooltipContent,
@@ -303,6 +309,27 @@ const CONTROLS: Record<string, ReactNode> = {
       <TabsContent value="chat">The chat</TabsContent>
       <TabsContent value="traces">The traces</TabsContent>
     </Tabs>
+  ),
+  choices: (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault()
+        const sent = new FormData(event.currentTarget)
+        say('submit')([...sent.values()].join('+'))
+      }}
+    >
+      <Action disabled>Skip</Action>
+      <Action disabled focusableWhenDisabled>
+        Explain
+      </Action>
+      <RadioGroup aria-label="Plan" name="plan" defaultValue="free">
+        <RadioGroupItem value="free" aria-label="Free" />
+        <RadioGroupItem value="team" aria-label="Team" disabled />
+        <RadioGroupItem value="pro" aria-label="Pro" />
+      </RadioGroup>
+      <Slider aria-label="Hours" name="hours" defaultValue={[2, 8]} />
+      <Action type="submit">Send</Action>
+    </form>
   ),
   form: (
     <form

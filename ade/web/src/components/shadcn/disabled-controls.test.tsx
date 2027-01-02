@@ -4,8 +4,7 @@ import { Checkbox } from './checkbox'
 import { RadioGroup, RadioGroupItem } from './radio-group'
 import { Switch } from './switch'
 
-// Base UI draws these as a `span`, which CSS never counts as `:disabled`: it
-// marks them with `data-disabled` instead.
+// Group-disabled controls also need the data attribute for their styling.
 it.each([
   ['switch', <Switch key="s" disabled />],
   ['checkbox', <Checkbox key="c" disabled />],
@@ -20,7 +19,7 @@ it.each([
     renderToStaticMarkup(control).match(
       new RegExp(`<\\w+[^>]*role="${role}"[^>]*>`),
     ) ?? []
-  expect(tag).toMatch(/^<span/)
+  expect(tag).toMatch(/^<button/)
   expect(tag).toContain('data-disabled=""')
   expect(tag).toMatch(/[" ]data-disabled:opacity-50[" ]/)
   expect(tag).not.toMatch(/[" ]disabled:/)

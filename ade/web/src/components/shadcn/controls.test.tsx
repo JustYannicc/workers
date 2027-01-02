@@ -18,6 +18,8 @@ import { TickSlider } from '../ui/TickSlider'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from './tabs'
 import { Toggle } from './toggle'
 import { ToggleGroup, ToggleGroupItem } from './toggle-group'
+import { RadioGroup, RadioGroupItem } from './radio-group'
+import { createRef } from 'react'
 import { Separator } from './separator'
 
 ;(
@@ -208,4 +210,26 @@ it('keeps toggle groups list-valued and lets the selected item be released', () 
   expect(changed.mock.calls[0][0]).toEqual(['two'])
   act(() => items[1].click())
   expect(changed.mock.calls[1][0]).toEqual([])
+})
+
+it('submits only a checked, enabled radio and forwards the native input', () => {
+  const group = createRef<HTMLInputElement>()
+  const second = createRef<HTMLInputElement>()
+  const container = mount(
+    <form>
+      <RadioGroup name="mode" aria-label="Mode" defaultValue="a" inputRef={group}>
+        <RadioGroupItem value="a" aria-label="First" />
+        <RadioGroupItem value="b" aria-label="Second" inputRef={second} />
+      </RadioGroup>
+      <RadioGroup aria-label="Off" disabled name="skip" value="off">
+        <RadioGroupItem value="off" aria-label="Off" />
+      </RadioGroup>
+    </form>,
+  )
+  const form = container.querySelector('form')!
+  expect([...new FormData(form)]).toEqual([['mode', 'a']])
+  act(() => container.querySelectorAll<HTMLElement>('[role="radio"]')[1].click())
+  expect([...new FormData(form)]).toEqual([['mode', 'b']])
+  expect(group.current).toBe(second.current)
+  expect(second.current?.checked).toBe(true)
 })
