@@ -4,6 +4,7 @@ import { act, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import { Button } from './button'
+import { Separator } from './separator'
 
 ;(
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -48,4 +49,9 @@ it('keeps only explicitly focusable disabled actions in the tab order', () => {
   expect(explain.disabled).toBe(false)
   expect(explain.getAttribute('aria-disabled')).toBe('true')
   expect(explain.tabIndex).toBe(0)
+})
+
+it('keeps custom slots and the vertical separator styling hook', () => {
+  const container = mount(<Separator data-slot="item-separator" orientation="vertical" />)
+  expect(container.querySelector('[data-slot="item-separator"][data-vertical][aria-orientation="vertical"]')).toBeTruthy()
 })
