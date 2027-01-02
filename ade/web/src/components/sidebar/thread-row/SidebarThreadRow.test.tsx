@@ -336,8 +336,12 @@ describe('the status', () => {
         )),
       ),
     )
+    // Development builds check each trigger's accessible name on the next
+    // task. At rest only the shared clock may remain, even after it ticks.
+    pass(0)
     expect(vi.getTimerCount()).toBe(1)
     pass(MIN)
+    expect(vi.getTimerCount()).toBe(1)
     expect(host.querySelector('[data-row-time]')?.textContent).toBe('6m')
     act(() => root.render(null))
     expect(vi.getTimerCount()).toBe(0)
