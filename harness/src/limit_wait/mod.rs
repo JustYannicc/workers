@@ -9,6 +9,7 @@
 //!   store: every rule is tested there.
 //! - [`turns`] hears from every turn that starts or ends.
 //! - [`run`](mod@run) starts what is due, as `harness::retry` does.
+//! - [`queue`] keeps the chat's queue back meanwhile.
 //! - [`tell`] says so to the conversation that started the chat as a sub-agent.
 //! - [`control`] is what a person does about a wait.
 //! - [`check`](mod@check) says whether a chat could run now.
@@ -21,10 +22,12 @@ mod account;
 mod check;
 mod control;
 mod decide;
+pub(crate) mod queue;
 mod run;
 mod store;
 mod tell;
 mod turns;
+mod usage;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -48,7 +51,8 @@ pub use run::run;
 pub use store::SCOPE;
 pub use turns::recover;
 pub(crate) use turns::{
-    consults, foreign_turn_ended, forget, holds_report, is_sign_in, may_wait, starting, turn_ended,
+    consults, foreign_turn_ended, forget, holds_report, is_sign_in, may_wait, never_started,
+    starting, turn_ended,
 };
 
 pub const LIST_ID: &str = "harness::usage-limits::list";
@@ -212,6 +216,9 @@ struct Wait {
     /// It looks before its time because of that: what it goes back to.
     #[serde(default)]
     early: Option<Early>,
+    /// How often a reading of its account's usage had it look early, for this limit.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    early_tries: u32,
     /// The rule moved it to [`Wait::picked`], and it hasn't started there yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     moved: Option<Moved>,
@@ -330,6 +337,8 @@ struct Ended {
     why: Option<String>,
     /// It got real work done before it ended ([`decide::WORKED_MS`]).
     worked: bool,
+    /// By a Stop: its wait counts as over from then on, noted or not.
+    stopped: bool,
     /// The provider was not asked, because the limit was known ([`known_limit`]):
     /// when it was met.
     known_since: Option<i64>,
@@ -380,6 +389,7 @@ pub struct LimitWaits {
     /// that ends while the harness boots) is met by the write's
     /// compare-and-set, or when it is due.
     known: Arc<Mutex<Known>>,
+    readings: Arc<Mutex<usage::Readings>>,
     /// They could not be read at boot: any chat may have one until they are.
     unread: Arc<AtomicBool>,
     changed: Arc<tokio::sync::Notify>,

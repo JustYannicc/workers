@@ -20,7 +20,9 @@
 //! - [`events`] — the six private event functions this worker hosts
 //!   (`session::on-created`, `session::on-message-added`,
 //!   `session::on-message-updated`, `session::on-status-changed`,
-//!   `session::on-meta-updated`, `session::on-deleted`), the `Emitter`
+//!   `session::on-meta-updated`, `session::on-deleted`) and the two the
+//!   `Emitter` derives (`session::on-message-streamed`,
+//!   `session::on-result-brief`), the `Emitter`
 //!   that calls them while they are observed, and the cross-instance
 //!   propagation plumbing (`EventEnvelope`, `session::store::on-events`,
 //!   `RemotePublisher`, `attach_bridge_relay`): the main instance is the
@@ -39,16 +41,19 @@
 //!   functions after an adapter swap so observers stay real-time.
 
 pub mod archive;
+pub mod brief;
 pub mod config;
 pub mod configuration;
 pub mod error;
 pub mod events;
 pub mod functions;
+pub mod linked_branches;
 pub mod manifest;
 pub mod memory;
 pub mod names;
 pub mod observed;
 pub mod pagination;
+pub mod reader;
 pub mod reading;
 pub mod resync;
 pub mod runtime;

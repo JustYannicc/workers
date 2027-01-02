@@ -14,7 +14,7 @@ use crate::fs::error::FsError;
 
 /// What most disks give a file at least.
 const BLOCK: u64 = 4096;
-const MB: u64 = 1 << 20;
+pub const MB: u64 = 1 << 20;
 const GB: u64 = 1 << 30;
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -124,13 +124,13 @@ fn no_room(free: u64, need: Option<u64>, keep: u64) -> Option<String> {
     };
     Some(format!(
         "There is no room for another worktree: {needs}, {} are free, and {} have to stay free \
-         (setting worktrees.keep_free_mb).",
+         (worktrees.keep_free_mb). Change Keep free (MB) under Worktrees in the IDE settings.",
         size(free),
         size(keep)
     ))
 }
 
-fn size(bytes: u64) -> String {
+pub fn size(bytes: u64) -> String {
     if bytes >= GB {
         format!("{:.1} GB", bytes as f64 / GB as f64)
     } else {

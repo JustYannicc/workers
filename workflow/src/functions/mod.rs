@@ -12,6 +12,7 @@ pub mod control;
 pub mod inject_guidance;
 pub mod inject_result_contract;
 pub mod list;
+pub mod list_all;
 pub mod node_result;
 pub mod objective;
 pub mod stamp_reply;
@@ -265,7 +266,8 @@ pub fn register_start(iii: &Arc<IIIClient>, deps: &Deps, gate: StartGate) {
              omits `model` to run on your model. To get the result make the `harness::observe` \
              call that `next` gives and END YOUR TURN — it arrives as a `[notification]` when the \
              run ends; workers pass `notify`. Never poll workflow::status in a loop.",
-        ),
+        )
+        .metadata(serde_json::json!({ "needs_human": true })),
     );
     let d = deps.clone();
     iii.register_function(
@@ -292,6 +294,17 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
             async move { tick::handle(&d, req).await.map_err(Error::from) }
         })
         .description("Internal durable workflow step.")
+        .metadata(serde_json::json!({ "internal": true })),
+    );
+    let d = deps.clone();
+    iii.register_function(
+        list_all::ID,
+        RegisterFunction::new_async(move |req: list_all::PageRequest| {
+            let d = d.clone();
+            async move { list_all::handle(&d, req).await.map_err(Error::from) }
+        })
+        .description(list_all::DESCRIPTION)
+        .observable(false)
         .metadata(serde_json::json!({ "internal": true })),
     );
     let d = deps.clone();
@@ -381,7 +394,8 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
             let d = d.clone();
             async move { objective::handle(&d, req).await }
         })
-        .description(objective::RAISE_DESC),
+        .description(objective::RAISE_DESC)
+        .metadata(serde_json::json!({ "needs_human": true })),
     );
     let d = deps.clone();
     iii.register_function(
@@ -452,6 +466,7 @@ pub fn register_all(iii: &Arc<IIIClient>, deps: &Deps) {
         .metadata(serde_json::json!({ "internal": true })),
     );
 
+    crate::events::register_run_changed(iii);
     crate::events::register_run_completed(iii, deps);
 
     iii.register_function(

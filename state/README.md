@@ -50,7 +50,7 @@ exact declarations to `worker-compose.yaml`, and reconciles the Compose project.
 | `state::delete` | `{ scope, key }` | the deleted value, or `null` | `state:deleted` (even when the key did not exist) |
 | `state::update` | `{ scope, key, ops }` — ordered atomic ops: `set`, `merge`, `increment`, `decrement`, `append`, `remove` | `{ old_value, new_value, errors }` | `state:created` or `state:updated` |
 | `state::compare-and-set` | `{ scope, key, expected?, value, create? }` — writes `value` only when the stored value equals `expected`; without `expected`, only when the key is absent or holds `null`; with `create: true` (and no `expected`), only when the key is not there at all | `{ swapped, current? }` — `current` is the stored value when the swap did not happen | `state:created` or `state:updated` when it swaps |
-| `state::barrier` | `{ event, condition_config: { id, expect, key_from?, carry? } }` — records one arrival at the barrier `id`: `expect` is a count or the list of arrival keys, `key_from` a JSON pointer to the arrival key in `event` (default `/key`), `carry` a JSON pointer to the value to keep (default: the whole event) | `{ decision: "allow", payload, reason }` exactly once, on the arrival that completes the set (`payload` carries every arrival's value); `{ decision: "skip", reason }` otherwise | — |
+| `state::barrier` | `{ event, condition_config: { id, expect, key_from?, carry? } }` — records one arrival at the barrier `id`: `expect` is a count or the list of arrival keys, `key_from` a JSON pointer to the arrival key in `event` (default `/key`), `carry` a JSON pointer to the value to keep (default: the whole event) | `{ decision: "allow", payload, reason }` exactly once, on the arrival that completes the set (`payload` carries every arrival's value); `{ decision: "skip", reason, progress? }` otherwise, `progress` being `{ have, of }` once an arrival counted | — |
 | `state::claim-namespace` | `{ functions_prefix, scopes }` — `functions_prefix` must equal the calling worker's name | `{ claimed, scopes, functions, durable }` — the scopes leave the public `state::*` functions and `state::on-changed`; `claimed` is `false` when the worker already owned them all; `functions` names its accessors (next row); it answers once the reservation is saved, with `durable: false` when the adapter keeps everything in memory | — |
 | `<prefix>::state::get`, `<prefix>::state::list`, `<prefix>::state::compare-and-set` | as `state::get`, `state::list` and `state::compare-and-set`, limited to the scopes the worker `<prefix>` claimed; `compare-and-set` also takes `durable`, and a `null` value removes the key (see [Install](#install)) | as their public counterparts; `compare-and-set` adds `durable` and `volatile?` | — (internal: registered by the first `state::claim-namespace` of `<prefix>`, and at every boot for each namespace claimed before) |
 | `state::list` | `{ scope }` | flat array of every value in the scope | — |
@@ -161,15 +161,11 @@ one module each under `ui/src/`:
 `ui/page.tsx` is the esbuild entry: a thin `setup(host)` composing the three
 registrations plus the shared scoped stylesheet (`ui/src/lib/styles.ts`).
 
-The page is **live**: it observes `state::on-changed` once per tab (no
-filters = every scope/key, `capture: ['output']`, the console host handing
-the handler the event) with a per-tab handler as
-the target (`iii::state-ui::events::<browserId>`), and applies the
-created/updated/deleted events in place — new scopes and keys appear as
-they are written, an open item editor updates in place when clean, and
-unsaved edits are never clobbered (a "changed on the server" notice offers
-the incoming value instead). The observer is disposed with the page; the
-`iii::` prefix keeps the per-event invocations out of the trace feed.
+The page observes `state::on-changed` for the scope list and watches the
+selected scope for changes to its keys and the open editor. Only scope names
+are remembered between visits. Returning to the workspace keeps the selection
+and draft while the page reads again. If a value changed during editing, the
+editor offers the incoming value without replacing the draft.
 
 - Build: esbuild over `ui/page.tsx` and `ui/styles.css` (`cd ui && pnpm
   build`; `build.rs` does this automatically) with `react` and

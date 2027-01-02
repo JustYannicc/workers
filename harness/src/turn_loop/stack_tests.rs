@@ -443,12 +443,33 @@ async fn a_redelivered_step_with_a_dispatched_call_closes_it_and_does_not_regene
     assert_eq!(result.next_step, Some(2));
     assert!(
         calls.iter().any(|(f, data)| f == "session::append"
-            && data.to_string().contains("call_hold")
-            && data.to_string().contains("\"interrupted\"")),
+            && data["message"]["function_call_id"] == "call_hold"
+            && data["message"]["details"]["error"] == "interrupted"
+            && data["message"]["details"]["effect_unknown"] == true),
         "the call closes with interrupted_result: {calls:?}"
     );
     assert_eq!(turn["calls"]["call_hold"]["state"], "done");
     assert_eq!(turn["turn_count"], 2, "no new generation is counted");
+}
+
+/// A spawn that makes a git worktree is stored as dispatched before it does:
+/// a restart in between closes it, and makes neither a second worktree nor a
+/// second sub-agent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_redelivered_spawn_with_a_worktree_makes_no_second_one() {
+    let mut reply = hold_reply();
+    reply["message"]["content"][0]["arguments"] = json!({"function": "harness::spawn",
+        "payload": {"task": "fix it", "options": {"isolation": "worktree"}}});
+    let (result, calls, turn) = redeliver(
+        json!({"call_hold": {"state": "dispatched", "function_id": "harness::spawn"}}),
+        json!([reply]),
+    )
+    .await;
+    assert_eq!(result.unwrap().next_step, Some(2));
+    assert!(interrupted(&calls, "call_hold"), "{calls:?}");
+    let ran = |id: &str| calls.iter().any(|(f, _)| f == id);
+    assert!(!ran("shell::worktree::create") && !ran("session::create"));
+    assert_eq!(turn["calls"]["call_hold"]["state"], "done");
 }
 
 /// With no dispatched call (none checkpointed yet, or all done) the
@@ -1322,6 +1343,88 @@ async fn a_send_that_joins_during_generation_stays_known() {
     assert_eq!(turn["sends"][0]["entry_id"], "e_idem_k");
 }
 
+/// Prevents: a schedule whose message waited for the turn before it going by
+/// the chat's day, or by that turn's when another schedule started it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_that_waited_brings_its_zone_to_the_turn_it_opens() {
+    let (paris, tokyo) = (Some("Europe/Paris"), Some("Asia/Tokyo"));
+    let direct = Some(crate::functions::send::DeliveryChannel::Direct);
+    let schedule = (direct, None, tokyo);
+    let (person, card_answer) = ((direct, Some(2), None), (direct, None, None));
+    let notice = (None, None, None);
+    for (waiting, zone) in [
+        (vec![schedule], tokyo),
+        (vec![schedule, notice], tokyo),
+        (vec![notice], None),
+        (vec![schedule, person], None),
+        (vec![person, schedule], None),
+        (vec![schedule, card_answer], None),
+    ] {
+        let case = format!("{waiting:?}");
+        let (next, _, _) =
+            run_on_fake_engine(json!({}), json!([]), None, json!({}), |deps| async move {
+                let stored = || crate::state::get_turn_unhydrated(&deps.iii, "s", 2_000);
+                let mut record = stored().await.unwrap().unwrap();
+                record.options.time_zone = paris.map(str::to_string);
+                record.options.run_time_zone = Some("America/New_York".into());
+                for (n, (channel, written_at, time_zone)) in waiting.into_iter().enumerate() {
+                    let row = crate::state::QueuedMessage {
+                        id: format!("q_{n}"),
+                        session_id: "s".into(),
+                        message: AgentMessage::user_text("Which day is it?"),
+                        entry_id: format!("e_{n}"),
+                        origin: None,
+                        channel,
+                        written_at,
+                        turn_opts: None,
+                        voice: None,
+                        sender: None,
+                        time_zone: time_zone.map(str::to_string),
+                        by_person: written_at.is_some(),
+                        at_most: None,
+                        hold_on_restart: false,
+                        held: false,
+                        held_for: None,
+                        editors: Vec::new(),
+                        alone: None,
+                        after_turn: false,
+                        model_follows: false,
+                        picks: None,
+                        carry_on: false,
+                        carry_on_at: None,
+                        queued_at: n as i64,
+                    };
+                    let queued = crate::state::enqueue_message(&deps.iii, &row, 2_000);
+                    queued.await.unwrap();
+                }
+                let ending = deps.clone();
+                let end = tokio::spawn(async move {
+                    let session = ending.session().await;
+                    finalize_completed(&ending, &session, &mut record, None).await
+                });
+                end.await.expect("the end of the turn").unwrap();
+                stored().await.unwrap().unwrap()
+            })
+            .await;
+        assert_ne!(next.turn_id, "t1", "{case}");
+        assert_eq!(next.options.time_zone.as_deref(), paris, "{case}");
+        assert_eq!(next.options.run_time_zone.as_deref(), zone, "{case}");
+    }
+}
+
+/// A person who has travelled writes while the model answers: the turn's own
+/// writes keep their new time zone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_time_zone_that_comes_during_generation_stays() {
+    let (result, _, turn) = generate_observed(
+        text_reply(0.25)["message"].clone(),
+        json!({ "during_generate": { "options.time_zone": "America/New_York" } }),
+    )
+    .await;
+    assert_eq!(result.unwrap().status, TurnStatus::Completed);
+    assert_eq!(turn["options"]["time_zone"], "America/New_York");
+}
+
 /// A live phase written after the terminal projection would leave a finished
 /// session `working`: nothing writes its status again until the next turn.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1433,7 +1536,13 @@ async fn the_provider_is_told_who_sent_a_message_and_the_hooks_are_not() {
     let last = |function: &str, at: &str| {
         let (_, data) = calls.iter().find(|(f, _)| f == function).expect(function);
         let messages = data.pointer(at).and_then(Value::as_array).unwrap();
-        messages.last().unwrap()["content"].clone()
+        // The day's note stands behind it.
+        let is_note = |content: &Value| {
+            let text = content[0]["text"].as_str();
+            text.is_some_and(|text| text.starts_with("NOTE: today is "))
+        };
+        let mut contents = messages.iter().rev().map(|message| &message["content"]);
+        contents.find(|content| !is_note(content)).unwrap().clone()
     };
     let told = json!([text(line), text("do it")]);
     assert_eq!(last("context::assemble", "/messages"), told);
@@ -2275,6 +2384,39 @@ fn call_reply(function: &str) -> Value {
     reply
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_recorded_error_keeps_the_dispatch_outcome() {
+    for (code, unknown) in [
+        ("timeout", true),
+        ("invocation_stopped", true),
+        ("invocation_failed", false),
+    ] {
+        let (result, calls, _) = run_on_engine_refusing_with(
+            json!({}),
+            json!([]),
+            Some(call_reply("test::hold")),
+            json!({}),
+            |function, _| function == "test::hold",
+            |_, _| false,
+            json!({"code": code, "message": "invocation timed out"}),
+            None,
+            step_one,
+        )
+        .await;
+        assert_eq!(result.unwrap().next_step, Some(2));
+        let (_, data) = calls
+            .iter()
+            .find(|(f, data)| {
+                f == "session::append" && data["message"]["role"] == "function_result"
+            })
+            .unwrap();
+        let details = &data["message"]["details"];
+        assert_eq!(data["message"]["is_error"], true);
+        let marker = details.get("effect_unknown").cloned();
+        assert_eq!(marker, unknown.then_some(json!(true)), "{code}");
+    }
+}
+
 /// A pre_call hook that holds every call, and the engine's answer to
 /// `engine::functions::info` (`null`: no answer the harness can read).
 fn holding_hook(info: Value) -> Value {
@@ -2347,6 +2489,7 @@ async fn an_unregistered_function_is_refused_before_any_pre_call_hook() {
         .map(|(_, data)| &data["message"])
         .expect("the refusal is written");
     assert_eq!(refusal["is_error"], true, "{refusal}");
+    assert!(refusal["details"].get("effect_unknown").is_none());
     let text = refusal["content"][0]["text"].as_str().unwrap();
     assert!(
         text.starts_with("harness__agent__extend: no function with this id is registered"),
@@ -2691,7 +2834,8 @@ async fn resolves_after_a_stop_keep_its_stopping_ack() {
 }
 
 // Prevents: a person's message held behind a usage limit because news came with it, and
-// news sent into one because a person wrote earlier, and had their answer.
+// news sent into one because a person wrote earlier, and had their answer. Nor does
+// that news start a turn that the person began.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_turn_after_the_last_one_knows_who_asks_for_it() {
     for person in [false, true] {
@@ -2713,11 +2857,22 @@ async fn the_turn_after_the_last_one_knows_who_asks_for_it() {
                         channel: Some(channel),
                         sender: None,
                         written_at,
+                        by_person: written_at.is_some(),
                         turn_opts: None,
                         voice: None,
+                        at_most: None,
+                        time_zone: None,
                         carry_on: false,
                         carry_on_at: None,
                         queued_at: n,
+                        hold_on_restart: false,
+                        held: false,
+                        held_for: None,
+                        editors: Vec::new(),
+                        alone: None,
+                        after_turn: false,
+                        model_follows: false,
+                        picks: None,
                     };
                     crate::state::enqueue_message(&deps.iii, &row, timeout)
                         .await
@@ -2728,12 +2883,14 @@ async fn the_turn_after_the_last_one_knows_who_asks_for_it() {
                     .unwrap()
                     .unwrap();
                 (record.asked_now, record.written_at) = (true, Some(5));
+                record.begun_by_person = true;
                 finalize_completed(&deps, &deps.session().await, &mut record, None).await
             })
             .await;
         assert_eq!(result.unwrap().status, TurnStatus::Completed);
         assert_ne!(turn["turn_id"], "t1", "{turn}");
         assert_eq!(turn["asked_now"] == true, person, "{turn}");
+        assert_eq!(turn["begun_by_person"] == true, person, "{turn}");
         assert_eq!(turn["options"]["carry_on"] == true, !person, "{turn}");
     }
 }
@@ -2755,11 +2912,22 @@ async fn a_message_after_a_stop_is_carried_on_by_its_own_word() {
                     channel: None,
                     sender: None,
                     written_at: Some(9),
+                    by_person: false,
                     turn_opts: None,
                     voice: None,
+                    at_most: None,
+                    time_zone: None,
                     carry_on: next_one,
                     carry_on_at: None,
                     queued_at: 9,
+                    hold_on_restart: false,
+                    held: false,
+                    held_for: None,
+                    editors: Vec::new(),
+                    alone: None,
+                    after_turn: false,
+                    model_follows: false,
+                    picks: None,
                 };
                 crate::state::enqueue_message(&deps.iii, &row, timeout)
                     .await
@@ -2789,6 +2957,10 @@ async fn a_finalize_that_drains_a_notification_reports_the_turn_as_continuing() 
         run_on_fake_engine(json!({}), json!([]), None, hooks, |deps| async move {
             let cfg = deps.cfg().await;
             let notice = crate::state::QueuedMessage {
+                alone: None,
+                after_turn: false,
+                model_follows: false,
+                picks: None,
                 id: "q_notice".into(),
                 session_id: "s".into(),
                 message: AgentMessage::user_text("[notification] fired"),
@@ -2797,11 +2969,18 @@ async fn a_finalize_that_drains_a_notification_reports_the_turn_as_continuing() 
                 sender: None,
                 channel: None,
                 written_at: None,
+                by_person: false,
                 turn_opts: None,
                 voice: None,
+                at_most: Some(crate::types::turn::AtMost::Ask),
+                time_zone: None,
                 carry_on: false,
                 carry_on_at: None,
                 queued_at: 1,
+                hold_on_restart: false,
+                held: false,
+                held_for: None,
+                editors: Vec::new(),
             };
             crate::state::enqueue_message(&deps.iii, &notice, cfg.session_timeout_ms)
                 .await
@@ -2824,13 +3003,15 @@ async fn a_finalize_that_drains_a_notification_reports_the_turn_as_continuing() 
     assert_eq!(completed[0]["turn_id"], "t1");
     assert_eq!(completed[0]["terminal"], false);
     // `harness::status` reads `continues` on every write of the finished turn,
-    // so it reports `observing` until the reseed replaces the record.
+    // so it reports `observing` until the reseed replaces the record. The one
+    // write before that notes what the notification limits.
     let finished: Vec<&Value> = calls
         .iter()
         .filter(|(function, data)| {
             function == "state::set"
                 && data["scope"] == "harness_turn"
                 && data["value"]["turn_id"] == "t1"
+                && data["value"]["status"] != "running"
         })
         .map(|(_, data)| &data["value"])
         .collect();
@@ -2845,6 +3026,10 @@ async fn a_finalize_that_drains_a_notification_reports_the_turn_as_continuing() 
     assert_ne!(
         turn["turn_id"], "t1",
         "the drained notification reseeds the session"
+    );
+    assert_eq!(
+        turn["at_most"], "ask",
+        "and the new turn is held as it says"
     );
     assert!(turn.get("continues").is_none(), "{turn}");
 }
@@ -3145,6 +3330,64 @@ async fn a_step_drain_failing_after_a_notification_still_notes_it() {
     assert_eq!(queued, ["e_user_2"]);
 }
 
+/// Prevents: a chat that does not show which messages joined a running turn, or marks the one
+/// that started it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_that_joins_the_turn_is_told_from_one_that_started_it() {
+    let ((), calls, _) = run_on_faulty_engine(
+        json!({}),
+        json!([]),
+        None,
+        json!({}),
+        |_, _| false,
+        |deps| async move {
+            queue_notification_then_message(&deps).await;
+            let cfg = deps.cfg().await;
+            let rows = crate::state::list_queued(&deps.iii, "s", cfg.session_timeout_ms)
+                .await
+                .unwrap();
+            let mut before = rows[1].clone();
+            before.id = "q_0".into();
+            before.entry_id = "e_user_0".into();
+            before.queued_at = 0;
+            // Written while the turn was being made, queued once it ran.
+            let mut early = rows[1].clone();
+            early.id = "q_3".into();
+            early.entry_id = "e_user_3".into();
+            early.written_at = Some(0);
+            early.queued_at = 3;
+            let mut rule = rows[0].clone();
+            rule.id = "q_4".into();
+            rule.entry_id = "e_fire_rule_1".into();
+            rule.origin = Some(json!({ "notification": true, "binding": "rule", "rule": true }));
+            rule.queued_at = 4;
+            for row in [before, early, rule] {
+                crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms)
+                    .await
+                    .unwrap();
+            }
+            step_one(deps.clone()).await.ok();
+            assert!(queued_entries(&deps).await.is_empty());
+        },
+    )
+    .await;
+    let noted: Vec<_> = calls
+        .iter()
+        .filter(|(function, data)| {
+            function == "harness::state::compare-and-set" && data["scope"] == crate::steered::SCOPE
+        })
+        .map(|(_, data)| data["value"].clone())
+        .collect();
+    assert_eq!(
+        noted,
+        [json!([
+            { "entry_id": "e_user_2", "turn_id": "t1", "read": true },
+            { "entry_id": "e_user_3", "turn_id": "t1", "read": true },
+            { "entry_id": "e_fire_rule_1", "turn_id": "t1", "read": true },
+        ])]
+    );
+}
+
 /// A stuck delete must start a turn for the delivered message, but must
 /// not keep starting new turns if the reseeded step fails on that same row.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3258,7 +3501,8 @@ async fn a_finalize_drain_failing_after_a_notification_still_reseeds() {
                     .unwrap()
                     .unwrap();
             let session = deps.session().await;
-            let reseeds = drain_queued_best_effort(&deps, &session, &mut record, None).await;
+            let reseeds =
+                drain_queued_best_effort(&deps, &session, &mut record, None, Sweep::First).await;
             (record.fired_observers, reseeds, queued_entries(&deps).await)
         },
     )
@@ -3337,6 +3581,10 @@ async fn queue_three_messages(deps: &Deps) {
     let cfg = deps.cfg().await;
     for queued_at in 1..=3 {
         let row = crate::state::QueuedMessage {
+            alone: None,
+            after_turn: false,
+            model_follows: false,
+            picks: None,
             id: format!("q_{queued_at}"),
             session_id: "s".into(),
             message: AgentMessage::user_text("hi"),
@@ -3345,11 +3593,18 @@ async fn queue_three_messages(deps: &Deps) {
             sender: None,
             channel: None,
             written_at: None,
+            by_person: false,
             turn_opts: None,
             voice: None,
+            at_most: None,
+            time_zone: None,
             carry_on: false,
             carry_on_at: None,
             queued_at,
+            hold_on_restart: false,
+            held: false,
+            held_for: None,
+            editors: Vec::new(),
         };
         crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms)
             .await
@@ -3431,6 +3686,10 @@ async fn queue_notification_then_message(deps: &Deps) {
     ];
     for (queued_at, (id, entry_id, origin)) in (1..).zip(rows) {
         let row = crate::state::QueuedMessage {
+            alone: None,
+            after_turn: false,
+            model_follows: false,
+            picks: None,
             id: id.into(),
             session_id: "s".into(),
             message: AgentMessage::user_text(entry_id),
@@ -3439,11 +3698,18 @@ async fn queue_notification_then_message(deps: &Deps) {
             sender: None,
             channel: None,
             written_at: None,
+            by_person: false,
             turn_opts: None,
             voice: None,
+            at_most: None,
+            time_zone: None,
             carry_on: false,
             carry_on_at: None,
             queued_at,
+            hold_on_restart: false,
+            held: false,
+            held_for: None,
+            editors: Vec::new(),
         };
         crate::state::enqueue_message(&deps.iii, &row, cfg.session_timeout_ms)
             .await
@@ -4327,6 +4593,10 @@ async fn finalize_t1_after_queueing_a_notification(
 ) -> Result<TurnStepResult, HarnessError> {
     let cfg = deps.cfg().await;
     let notice = crate::state::QueuedMessage {
+        alone: None,
+        after_turn: false,
+        model_follows: false,
+        picks: None,
         id: "q_notice".into(),
         session_id: "s".into(),
         message: AgentMessage::user_text("[notification] fired"),
@@ -4334,12 +4604,19 @@ async fn finalize_t1_after_queueing_a_notification(
         origin: Some(json!({ "notification": true, "binding": "sub" })),
         sender: None,
         voice: None,
+        at_most: None,
+        time_zone: None,
         carry_on: false,
         carry_on_at: None,
         queued_at: 1,
         channel: None,
         written_at: None,
+        by_person: false,
         turn_opts: None,
+        hold_on_restart: false,
+        held: false,
+        held_for: None,
+        editors: Vec::new(),
     };
     crate::state::enqueue_message(&deps.iii, &notice, cfg.session_timeout_ms)
         .await
@@ -4774,6 +5051,12 @@ async fn a_worktree_the_ide_reports_moves_the_session() {
             turn["options"]["metadata"]["fs_scope"],
             json!({"root": "/repo.feat"})
         );
+        // The reply was written before the move: its paths are about `/repo`.
+        let (_, reply) = calls
+            .iter()
+            .find(|(f, data)| f == "session::append" && data["origin"]["build"].is_string())
+            .unwrap();
+        assert_eq!(reply["origin"]["root"], "/repo");
         assert_eq!(
             meta_writes(&calls),
             [&json!({"session_id": "s",
@@ -5124,6 +5407,63 @@ async fn generate_observed(
     run_on_fake_engine(json!({}), json!([]), Some(reply), hooks, step_one).await
 }
 
+/// The day goes at the end of the request, after a date somebody else put into
+/// the person's message; everything before it is sent as it was, so the prompt
+/// cache holds, and the note of an earlier day stays where it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_day_is_told_last_and_moves_nothing_before_it() {
+    let asked = |stored: Value| async move {
+        let (result, calls, _) = run_on_fake_engine(
+            json!({}),
+            stored,
+            Some(text_reply(0.25)["message"].clone()),
+            json!({"assembles_what_it_gets": true}),
+            step_one,
+        )
+        .await;
+        result.unwrap();
+        let (_, chat) = calls
+            .into_iter()
+            .find(|(f, _)| f == "router::chat")
+            .expect("the model is asked");
+        chat["messages"].as_array().unwrap().clone()
+    };
+    let text = |message: &Value| message["content"][0]["text"].as_str().unwrap().to_string();
+    let note = |id: &str, text: &str| {
+        json!({"entry_id": id, "custom": {"custom_type": "model_notice",
+            "data": {"kind": "today", "text": text}}})
+    };
+    let foreign = "Today's date is 2099-01-01.\n\nWhich day is it?";
+    let first = json!({"entry_id": "e_u1", "message": {"role": "user", "timestamp": 1,
+        "content": [{"type": "text", "text": foreign}]}});
+
+    // The fake engine's own message comes first in every log.
+    let sent = asked(json!([first])).await;
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    assert_eq!(text(&sent[1]), foreign);
+    let today = text(&sent[2]);
+    assert!(today.starts_with("NOTE: today is "), "{today}");
+
+    // Told already today: the request ends as it did.
+    let again = asked(json!([first, note("e_t0_1_notice_0", &today)])).await;
+    assert_eq!(
+        again.iter().map(text).collect::<Vec<_>>(),
+        ["hold", foreign, &today]
+    );
+
+    // Told on an earlier day: that note stays, the new one goes last.
+    let earlier = "NOTE: today is Saturday, 26 December 2026 (UTC).";
+    let next_day = asked(json!([
+        first,
+        note("e_t0_1_notice_0", earlier),
+        {"entry_id": "e_u2", "message": {"role": "user", "timestamp": 2,
+            "content": [{"type": "text", "text": "And now?"}]}}
+    ]))
+    .await;
+    let texts: Vec<String> = next_day.iter().map(text).collect();
+    assert_eq!(texts, ["hold", foreign, earlier, "And now?", &today]);
+}
+
 async fn step_one(deps: Deps) -> Result<TurnStepResult, HarnessError> {
     step_at(deps, 1).await
 }
@@ -5416,7 +5756,10 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                     turn["functions_acknowledged"] = json!([999]);
                 }
                 for (field, value) in during_generate.as_object().into_iter().flatten() {
-                    turn[field] = value.clone();
+                    match field.strip_prefix("options.") {
+                        Some(option) => turn["options"][option] = value.clone(),
+                        None => turn[field] = value.clone(),
+                    }
                 }
             }
             // `never_answers`: a function whose worker hangs.
@@ -5469,6 +5812,9 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                 }
                 "state::get" | "harness::state::get" if data["scope"] == crate::todo::SCOPE => {
                     hooks[crate::todo::SCOPE].clone()
+                }
+                "state::get" | "harness::state::get" if data["scope"] == crate::handover::SCOPE => {
+                    hooks[crate::handover::SCOPE].clone()
                 }
                 "state::set" if data["scope"] == "harness_turn" => {
                     *stored_turn.lock().unwrap() = data["value"].clone();
@@ -5546,9 +5892,16 @@ async fn run_on_engine_refusing_with<T, F: std::future::Future<Output = T>>(
                     "timestamp": 2, "revision": 7,
                     "message": text_reply(0.25)["message"]}}),
                 "session::update-message" => json!({"updated": true, "revision": 8}),
+                // The day's note is in nearly every request, and a request
+                // with a new notice is counted again.
+                "context::count-tokens" => json!({"tokens": 12}),
                 "context::assemble" => json!({
-                    "messages": [{"role": "user", "timestamp": 1,
-                        "content": [{"type": "text", "text": "hold"}]}],
+                    "messages": if hooks["assembles_what_it_gets"] == true {
+                        data["messages"].clone()
+                    } else {
+                        json!([{"role": "user", "timestamp": 1,
+                            "content": [{"type": "text", "text": "hold"}]}])
+                    },
                     "token_count": 10, "usable": 1000, "effective_max_output_tokens": 100
                 }),
                 "session::set-status" => json!({"ok": true}),
@@ -5668,6 +6021,48 @@ fn todo_results(calls: &[(String, Value)]) -> Vec<&Value> {
         .collect()
 }
 
+/// Prevents: a turn that asks first asking a question whose answer starts one
+/// that does not. The question itself needs no yes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_marked_turns_question_says_what_its_turn_is_held_to() {
+    let reply = json!({"role": "assistant", "stop_reason": "function_call",
+        "model": "fake", "provider": "fake", "timestamp": 2, "usage": {"input": 10, "output": 2},
+        "content": [{"type": "function_call", "id": "call_ask", "function_id": "harness::ask",
+            "arguments": {"questions": [{"header": "Builds", "question": "How?",
+                "options": [{"label": "Isolate"}, {"label": "Allow-list"}]}]}}]});
+    for marked in [true, false] {
+        let (_, calls, turn) = run_on_fake_engine(
+            json!({}),
+            json!([]),
+            Some(reply.clone()),
+            json!({}),
+            |deps| async move {
+                let mut turn = crate::state::get_turn_unhydrated(&deps.iii, "s", 1000)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                turn.at_most = marked.then_some(crate::types::turn::AtMost::Ask);
+                crate::state::put_turn(&deps.iii, &turn, 1000)
+                    .await
+                    .unwrap();
+                step_one(deps).await
+            },
+        )
+        .await;
+        let card = calls.iter().find(|(function, data)| {
+            function == "harness::state::compare-and-set" && data["scope"] == "harness_ask"
+        });
+        let card = card.expect("the card is stored").1.to_string();
+        let under = if marked {
+            r#""asked_under":{"at_most":"ask"}"#
+        } else {
+            r#""asked_under":{}"#
+        };
+        assert!(card.contains(under), "{card}");
+        assert_eq!(turn["asked_marked"] == true, marked, "{turn}");
+    }
+}
+
 /// The reply is appended marked `streaming`, so a reader never takes its
 /// placeholder `end` for a finished reply, and the final write records the
 /// real stop reason, which ends the stream in the session store.
@@ -5698,6 +6093,44 @@ fn queues_a_step(calls: &[(String, Value)]) -> bool {
     calls
         .iter()
         .any(|(function, _)| function == "harness::turn")
+}
+
+/// Prevents: a chat that came to iii "handing over" for good, and called failed
+/// by a later turn, when its first turn failed and a compaction then put the
+/// line of the move out of the steps' sight.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_after_a_compaction_ends_the_line_of_the_move() {
+    let details = json!({"message": "failed", "from": "acp-codex", "to": "iii",
+        "state": "failed", "now": "iii", "old_agent": {"name": "Codex"},
+        "new_agent": {"name": "iii"}, "reason": "boom.", "earlier": {"messages": 2,
+            "calls": 1, "left_out": 0, "before_entry_id": "e_switch_1"}});
+    let user = |id: &str| {
+        json!({"entry_id": id, "message": {"role": "user", "timestamp": 1,
+            "content": [{"type": "text", "text": id}]}})
+    };
+    let custom = |id: &str, custom_type: &str, data: Value| json!({"entry_id": id, "custom": {"custom_type": custom_type, "data": data}});
+    let path = json!([
+        {"entry_id": "e_switch_1", "message": {"role": "custom", "timestamp": 1,
+            "custom_type": "harness_switch", "details": details.clone(),
+            "content": [{"type": "text", "text": "failed"}]}},
+        user("u2"),
+        custom("text", "model_notice", json!({"kind": "earlier_conversation", "text": "before"})),
+        custom("k", "compaction", json!({"summary": "S", "tail_start_entry_id": null})),
+        user("u3"),
+    ]);
+    let hooks = json!({"serves_start_at": true, (crate::handover::SCOPE): {
+        "entry_id": "e_switch_1", "details": details, "written": true, "shown": true}});
+    let reply = text_reply(0.25)["message"].clone();
+    let (_, calls, _) = run_on_fake_engine(json!({}), path, Some(reply), hooks, step_one).await;
+    let line = calls
+        .iter()
+        .find(|(function, data)| {
+            function == "session::update-message" && data["entry_id"] == "e_switch_1"
+        })
+        .map(|(_, data)| &data["details"])
+        .expect("the line is brought up to date");
+    assert_eq!(line["state"], "done", "{line}");
+    assert_eq!(line["earlier"]["messages"], 2, "{line}");
 }
 
 fn empty_reply() -> Value {
@@ -6283,6 +6716,28 @@ fn tool_names(tools: &[Value]) -> Vec<&str> {
         .iter()
         .filter_map(|tool| tool["name"].as_str())
         .collect()
+}
+
+/// Every request of an agent without a profile carries this prompt, one of any agent
+/// these tools, and a model reads them all each time.
+/// A text that grew on purpose raises its number here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_every_agent_is_sent_does_not_grow_unseen() {
+    const PROMPT: usize = 27_040;
+    const TOOLS: usize = 2_980;
+    let functions = json!({"allow": ["*"], "deny": [], "expose": "agent_call"});
+    let tools = offered_tools(functions).await;
+    let sizes: Vec<(&str, usize)> = tool_names(&tools)
+        .into_iter()
+        .zip(tools.iter().map(|tool| tool.to_string().len()))
+        .collect();
+    let all: usize = sizes.iter().map(|(_, bytes)| bytes).sum();
+    let prompt = crate::prompt::DEFAULT.len();
+    assert!(
+        prompt <= PROMPT && all <= TOOLS,
+        "the prompt has {prompt} bytes of at most {PROMPT}, the tools have {all} of at most \
+         {TOOLS}: {sizes:?}. Say it shorter, or raise the number on purpose."
+    );
 }
 
 /// Every turn that may call something is offered the list tool, once, in

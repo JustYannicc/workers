@@ -14,8 +14,9 @@ use crate::functions::ext_turn::ExtTurnRecord;
 use crate::functions::observer_deliver::{
     self, DeliverResult, NOTIFICATION_TEXT_MAX, truncate_chars,
 };
+use crate::spawn_worktree::SpawnWorktree;
 use crate::types::message::AgentMessage;
-use crate::types::turn::{ParentLink, TurnRecord, TurnStatus};
+use crate::types::turn::{AtMost, ParentLink, TurnRecord, TurnStatus};
 use iii_sdk::{CallAction, CallRequest, IIIClient, ObserveRejection, Observer};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -26,6 +27,8 @@ use std::time::Duration;
 pub const SOURCE_ID: &str = "harness::child-report";
 pub const EXPIRY_MS: i64 = 6 * 60 * 60 * 1000;
 const MODE_KEY: &str = "report";
+/// The child's own git worktree, when it has one.
+const WORKTREE_KEY: &str = "worktree";
 /// A child's error is a single header field, so it stays short.
 const ERROR_MAX: usize = 300;
 
@@ -45,15 +48,16 @@ pub fn mode(b: &Binding) -> Option<Mode> {
 }
 
 /// Observers of the parent's other work: none of them can carry a child's result.
-const UNRELATED_OBSERVERS: [&str; 4] = [
+const UNRELATED_OBSERVERS: [&str; 5] = [
     crate::timer::ON_TIMER_FN,
+    crate::finished::ON_SESSION_FINISHED_FN,
     "cron::on-tick",
     "workflow::on-run-completed",
     "shell::on-job-finished",
 ];
 
 /// An observer the parent created on the child's work; a deadline timer, a cron tick,
-/// a workflow run's end and a shell job's end are not one.
+/// another session's end, a workflow run's end and a shell job's end are not one.
 pub(crate) fn is_own_observer(b: &Binding) -> bool {
     mode(b).is_none()
         && b.source
@@ -134,7 +138,7 @@ impl ChildTurn {
     }
 
     /// The turn's terminal write: the `ended_at` its report event carries.
-    fn ended_at(&self) -> Option<i64> {
+    pub(crate) fn ended_at(&self) -> Option<i64> {
         match self {
             ChildTurn::Iii(r) => Some(r.updated_at),
             ChildTurn::Foreign(r) => r.ended_at,
@@ -143,7 +147,7 @@ impl ChildTurn {
 
     /// Ended, and nothing continues it. A foreign turn's failure held for
     /// a retry is continued by the retry.
-    fn ended_for_good(&self) -> bool {
+    pub(crate) fn ended_for_good(&self) -> bool {
         match self {
             ChildTurn::Iii(r) => r.status.is_terminal() && !r.continues,
             ChildTurn::Foreign(r) => {
@@ -166,6 +170,12 @@ impl ChildTurn {
         }
     }
 
+    /// When it started, and when it ended if nothing continues it.
+    pub(crate) fn times(&self) -> (i64, Option<i64>) {
+        let ended_at = self.ended_at().filter(|_| self.ended_for_good());
+        (self.started_at(), ended_at)
+    }
+
     fn event(&self) -> Option<ChildEnded> {
         match self {
             ChildTurn::Iii(r) => ended(r, true),
@@ -175,10 +185,19 @@ impl ChildTurn {
 
     /// How it ended. A foreign turn's reply is read from its transcript; a
     /// failed read is an error, so the delivery retries.
-    async fn ending(&self, deps: &Deps) -> Result<Ending, HarnessError> {
+    pub(crate) async fn ending(&self, deps: &Deps) -> Result<Ending, HarnessError> {
         match self {
             ChildTurn::Iii(r) => Ok(Ending::of(r)),
             ChildTurn::Foreign(r) => Ok(Ending::foreign(r, foreign_reply(deps, r).await?)),
+        }
+    }
+
+    /// The turn's result as it was given: a value when it was asked for JSON.
+    /// A foreign turn has only the text of its reply.
+    pub(crate) fn result_value(&self, ending: &Ending) -> Option<Value> {
+        match self {
+            ChildTurn::Iii(r) => r.result.clone(),
+            ChildTurn::Foreign(_) => ending.reply.clone().map(Value::String),
         }
     }
 }
@@ -308,8 +327,20 @@ impl Ending {
         }
     }
 
-    fn cancelled(&self) -> bool {
+    pub(crate) fn cancelled(&self) -> bool {
         self.status == "cancelled"
+    }
+
+    /// Why it did not complete.
+    pub(crate) fn reason(&self) -> Option<String> {
+        self.error
+            .clone()
+            .or_else(|| self.stop_reason.clone().filter(|_| self.failure()))
+    }
+
+    /// Whether a foreign turn's reply was cut when it was read.
+    pub(crate) fn shortened(&self) -> bool {
+        self.foreign && self.shortened
     }
 
     pub fn failure(&self) -> bool {
@@ -472,6 +503,10 @@ pub fn text(b: &Binding, child: &str, e: &Ending) -> String {
         Some(reply) if e.failure() => out.push_str(&format!(" Its last reply:\n{reply}")),
         Some(reply) => out.push_str(&format!(" Its final reply:\n{reply}")),
         None => out.push_str(&format!(" {name} left no reply.")),
+    }
+    let worktree = args.and_then(|a| SpawnWorktree::deserialize(a.get(WORKTREE_KEY)?).ok());
+    if let Some(worktree) = worktree {
+        out.push_str(&worktree.report_text());
     }
     if e.failure() && mode(b) == Some(Mode::Failures) {
         out.push_str("\nIf an observer of yours observes its work, read that destination now: its result is there, or it ended without writing it.");
@@ -653,6 +688,7 @@ pub(crate) fn register(iii: &Arc<IIIClient>, deps: &Deps) {
             "session_id": { "type": "string" },
             "name": { "type": "string" },
             MODE_KEY: { "type": "string", "enum": ["all", "failures"] },
+            WORKTREE_KEY: { "type": "object" },
         },
         "required": ["session_id"],
     });
@@ -672,7 +708,12 @@ pub(crate) fn on_completed(
     terminal: bool,
     _status: &'static str,
 ) {
+    observer_deliver::turn_ended(deps, &record.session_id);
     use iii_helpers::observability::opentelemetry::{Context, trace::FutureExt as _};
+    crate::finished::look(deps, &record.session_id);
+    if let Some(parent) = report_parent(record) {
+        crate::finished::look(deps, parent);
+    }
     let Some(event) = ended(record, terminal) else {
         return;
     };
@@ -683,6 +724,10 @@ pub(crate) fn on_completed(
 /// its terminal write, which holds the child's lock.
 pub(crate) fn on_foreign_completed(deps: &Deps, record: &ExtTurnRecord, terminal: bool) {
     use iii_helpers::observability::opentelemetry::{Context, trace::FutureExt as _};
+    crate::finished::look(deps, &record.session_id);
+    if let Some(parent) = record.parent_session_id.as_deref() {
+        crate::finished::look(deps, parent);
+    }
     let Some(event) = foreign_ended(record, terminal) else {
         return;
     };
@@ -876,7 +921,7 @@ pub(crate) async fn owed(
 }
 
 /// The child a report watches.
-fn child_of(b: &Binding) -> Option<&str> {
+pub(crate) fn child_of(b: &Binding) -> Option<&str> {
     b.source.as_ref()?.args.as_ref()?["session_id"].as_str()
 }
 
@@ -1272,7 +1317,30 @@ pub(crate) async fn read_child(
         return Ok(iii.map(|r| ChildTurn::Iii(Box::new(r))));
     }
     let foreign = read_ext(deps, child).await?;
-    Ok(match (iii, foreign) {
+    Ok(pick_turn(iii, foreign, turn_id))
+}
+
+/// [`read_child`] for a view, which goes without an answer rather than wait
+/// for one: each record is read once, and an error is not tried again.
+pub(crate) async fn read_child_once(
+    deps: &Deps,
+    child: &str,
+) -> Result<Option<ChildTurn>, HarnessError> {
+    let timeout = deps.cfg().await.session_timeout_ms;
+    let (iii, foreign) = tokio::join!(
+        crate::state::get_turn_unhydrated(&deps.iii, child, timeout),
+        crate::functions::ext_turn::get_record(deps, child),
+    );
+    Ok(pick_turn(iii?, foreign?, None))
+}
+
+/// The turn numbered `turn_id` when given, else the newer one.
+fn pick_turn(
+    iii: Option<TurnRecord>,
+    foreign: Option<ExtTurnRecord>,
+    turn_id: Option<&str>,
+) -> Option<ChildTurn> {
+    match (iii, foreign) {
         (Some(iii), Some(foreign)) => {
             let foreign_wins = match turn_id {
                 Some(want) => foreign.turn_id == want,
@@ -1287,7 +1355,7 @@ pub(crate) async fn read_child(
         (Some(iii), None) => Some(ChildTurn::Iii(Box::new(iii))),
         (None, Some(foreign)) => Some(ChildTurn::Foreign(Box::new(foreign))),
         (None, None) => None,
-    })
+    }
 }
 
 /// A deleted child sends no completion when it was parked: release whoever waits on it.
@@ -1360,6 +1428,7 @@ pub(crate) async fn add_report(
     parent: Option<&TurnRecord>,
     child: &str,
     name: &str,
+    worktree: Option<&SpawnWorktree>,
 ) -> Result<AddedReport, HarnessError> {
     let store = deps.bindings().await;
     let report = match parent {
@@ -1373,11 +1442,15 @@ pub(crate) async fn add_report(
             }
         },
     };
+    let mut source = source(child, &link.session_id, name, report);
+    if let (Some(args), Some(worktree)) = (source.args.as_mut(), worktree) {
+        args[WORKTREE_KEY] = json!(worktree);
+    }
     let now = AgentMessage::now_ms();
     let binding = Binding {
         id: crate::ids::child_report_binding_id(&link.turn_id, &link.function_call_id),
         observer_id: None,
-        source: Some(source(child, &link.session_id, name, report)),
+        source: Some(source),
         owner: OwnerScope {
             session_id: link.session_id.clone(),
             root_session_id: None,
@@ -1401,6 +1474,10 @@ pub(crate) async fn add_report(
         ),
         fires: 0,
         claimed_at: None,
+        brake: None,
+        progress: None,
+        made_by: None,
+        at_most: parent.and_then(|parent| parent.at_most),
         created_at: now,
     };
     match store.reserve(&binding).await {
@@ -1452,13 +1529,17 @@ pub(crate) async fn add_report(
 /// unfired report on it (an unfired one still reports the retried end). Best
 /// effort: `None` when nothing was added. The caller holds the child's lock;
 /// the parent's is not taken.
-pub(crate) async fn observe_again_for_retry(deps: &Deps, child: &TurnRecord) -> Option<Binding> {
-    let owner = report_parent(child)?;
+pub(crate) async fn observe_again_for_retry(deps: &Deps, child: &ChildTurn) -> Option<Binding> {
+    let owner = child.report_parent()?;
+    let (child_id, turn_id, spawned_by) = match child {
+        ChildTurn::Iii(turn) => (&turn.session_id, &turn.turn_id, turn.parent.as_ref()),
+        ChildTurn::Foreign(turn) => (&turn.session_id, &turn.turn_id, None),
+    };
     crate::functions::delete_session_tree::ensure_live(deps, owner)
         .await
         .ok()?;
     // A direct spawn's parent has no spawning turn: its report brings everything.
-    let parent = match &child.parent {
+    let parent = match spawned_by {
         Some(link) => {
             let timeout = deps.cfg().await.session_timeout_ms;
             match crate::state::get_turn_unhydrated(&deps.iii, &link.session_id, timeout).await {
@@ -1473,22 +1554,31 @@ pub(crate) async fn observe_again_for_retry(deps: &Deps, child: &TurnRecord) -> 
         None => None,
     };
     match deps.bindings().await.list_for_owner(owner).await {
-        Ok(owned) if owned.iter().any(|b| is_report_on(b, &child.session_id)) => return None,
+        Ok(owned) if owned.iter().any(|b| is_report_on(b, child_id)) => return None,
         Ok(_) => {}
         Err(error) => {
             tracing::warn!(parent = %owner, %error, "retry: could not read the parent's reports");
             return None;
         }
     }
-    let name = child_name(deps, &child.session_id).await;
+    let (name, worktree) = child_name_and_worktree(deps, child_id).await;
     let retry_link = ParentLink {
         session_id: owner.to_string(),
         turn_id: parent
             .as_ref()
-            .map_or_else(|| child.session_id.clone(), |p| p.turn_id.clone()),
-        function_call_id: format!("retry_{}", child.turn_id),
+            .map_or_else(|| child_id.clone(), |p| p.turn_id.clone()),
+        function_call_id: format!("retry_{turn_id}"),
     };
-    match add_report(deps, &retry_link, parent.as_ref(), &child.session_id, &name).await {
+    let added = add_report(
+        deps,
+        &retry_link,
+        parent.as_ref(),
+        child_id,
+        &name,
+        worktree.as_ref(),
+    )
+    .await;
+    match added {
         Ok(AddedReport::Created(b)) => Some(b),
         Ok(AddedReport::Standing(_) | AddedReport::Capacity) => None,
         Err(error) => {
@@ -1498,13 +1588,16 @@ pub(crate) async fn observe_again_for_retry(deps: &Deps, child: &TurnRecord) -> 
     }
 }
 
-/// A sub-agent's name in its parent's report, else its id.
-async fn child_name(deps: &Deps, child: &str) -> String {
+/// A sub-agent's name in its parent's report, else its id, and the git
+/// worktree it has of its own.
+async fn child_name_and_worktree(deps: &Deps, child: &str) -> (String, Option<SpawnWorktree>) {
     let summary = deps.session().await.summary(child).await.ok().flatten();
-    summary
-        .as_ref()
-        .and_then(|s| s.subagent_name())
-        .unwrap_or_else(|| child.to_string())
+    let name = summary.as_ref().and_then(|s| s.subagent_name());
+    let metadata = summary.as_ref().and_then(|s| s.metadata.as_ref());
+    (
+        name.unwrap_or_else(|| child.to_string()),
+        metadata.and_then(SpawnWorktree::of),
+    )
 }
 
 /// The longest `reply_first_line` of a notification's `child_report`.
@@ -1577,6 +1670,22 @@ pub(crate) async fn read_origin_report(deps: &Deps, b: &Binding) -> Option<Value
         }
     };
     serde_json::to_value(report).ok()
+}
+
+/// What `ended`, the turn a report tells of, was held to: a rule of the
+/// sub-agent's own may have notified it. `None` for any other binding, and for a
+/// turn of another harness. It asks when that turn can no longer be read: the
+/// person may have started the next one since.
+pub(crate) async fn mark(deps: &Deps, b: &Binding, ended: Option<&str>) -> Option<AtMost> {
+    mode(b)?;
+    let Some(child) = child_of(b) else {
+        return Some(AtMost::Ask);
+    };
+    match read_child(deps, child, ended).await {
+        Ok(Some(ChildTurn::Iii(turn))) if Some(turn.turn_id.as_str()) == ended => turn.at_most,
+        Ok(Some(ChildTurn::Foreign(_))) => None,
+        _ => Some(AtMost::Ask),
+    }
 }
 
 /// What a report on `child` for `owner` observes: the report event of that child for that owner.
@@ -1681,6 +1790,10 @@ pub(crate) mod tests {
             dedup_key: Some(json!({ "label": "child Reader", "action": "child Reader ends" })),
             fires: 0,
             claimed_at: None,
+            brake: None,
+            progress: None,
+            made_by: None,
+            at_most: None,
             created_at: 1000,
         }
     }
@@ -1839,6 +1952,32 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_turn_that_goes_on_has_no_end() {
+        let mut r = finished(None, None, None);
+        (r.created_at, r.updated_at) = (40, 77);
+        let times = |r: &TurnRecord| ChildTurn::Iii(Box::new(r.clone())).times();
+        assert_eq!(times(&r), (40, Some(77)));
+        r.continues = true;
+        assert_eq!(times(&r), (40, None));
+        r.continues = false;
+        r.status = TurnStatus::Running;
+        assert_eq!(times(&r), (40, None));
+
+        let foreign = |status: &str, ended_at: Option<i64>| {
+            let record: ExtTurnRecord = serde_json::from_value(serde_json::json!({
+                "session_id": "s_c", "turn_id": "t_1", "harness": "claude-code",
+                "namespace": "claude-code", "name": "Claude Code",
+                "worker": "provider-claude-code",
+                "status": status, "started_at": 40, "ended_at": ended_at,
+            }))
+            .unwrap();
+            ChildTurn::Foreign(Box::new(record)).times()
+        };
+        assert_eq!(foreign("completed", Some(77)), (40, Some(77)));
+        assert_eq!(foreign("running", None), (40, None));
+    }
+
+    #[test]
     fn ended_follows_the_display_parent() {
         let mut r = finished(None, None, None);
         r.parent = None;
@@ -1934,6 +2073,7 @@ pub(crate) mod tests {
         // Literal ids: the workers that own these events register them under these names.
         for unrelated in [
             "harness::on-timer",
+            "harness::on-session-finished",
             "cron::on-tick",
             "workflow::on-run-completed",
             "shell::on-job-finished",
@@ -2079,6 +2219,10 @@ pub(crate) mod tests {
             plain,
             json!({ "notification": true, "binding": "cr_t_p1_c_spawn" })
         );
+        let mut rule = b;
+        rule.dedup_key = Some(json!({ "rule": { "text": "Tell me when the build is done" } }));
+        let origin = crate::functions::observer_deliver::notification_origin(&rule, None);
+        assert_eq!(origin["rule"], true);
     }
 
     // Prevents: a Claude Code turn that did not fail read as one that failed

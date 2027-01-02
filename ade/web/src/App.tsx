@@ -2,8 +2,10 @@ import { AppWindow } from '@iii-workers/icons'
 import {
   type CSSProperties,
   Fragment,
+  lazy,
   type MutableRefObject,
-  type DragEvent as ReactDragEvent,
+  Suspense,
+  type ReactNode,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -22,25 +24,34 @@ import { EmailPrompt } from '@/components/EmailPrompt'
 import { EngineDisconnectOverlay } from '@/components/EngineDisconnectOverlay'
 import { ExtOverlays } from '@/components/ExtOverlays'
 import { EngineHost } from '@/components/engine/EngineHost'
-import { OnboardingWizardHost } from '@/components/onboarding/OnboardingWizard'
+import { ItemOpener } from '@/components/ItemOpener'
 import { PaletteHost, type PaletteWorkspace } from '@/components/PaletteHost'
 import { ShortcutsDialog } from '@/components/ShortcutsDialog'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-} from '@/components/shadcn/dialog'
 import { TitleNotice } from '@/components/TitleNotice'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { Sheet } from '@/components/ui/Sheet'
 import { EmptyPane } from '@/components/workspace/EmptyPane'
-import { PaneTabStrip } from '@/components/workspace/PaneTabStrip'
+import {
+  answerForPopups,
+  KeptWorkspace,
+  useKeptWorkspaces,
+} from '@/components/workspace/kept-workspaces'
+import {
+  SettingsScreen,
+  SetupWizard,
+  TracesScreen,
+  WorkersScreen,
+} from '@/components/workspace/late-screens'
+import {
+  type PaneTabControls,
+  PaneTabStrip,
+} from '@/components/workspace/PaneTabStrip'
 import {
   EdgeAddZone,
   PanelDragHandle,
   ResizeHandle,
 } from '@/components/workspace/pane-controls'
+import { paneGrid, previewArea } from '@/components/workspace/pane-grid'
 import {
   enqueuePanelCommand,
   type PendingPanelCommand,
@@ -50,6 +61,8 @@ import {
   type PanelMotionDirection,
   panelMotionDirection,
 } from '@/components/workspace/panel-motion'
+import { RowDivider, useRowResize } from '@/components/workspace/RowDivider'
+import { usePanelDrag } from '@/components/workspace/use-panel-drag'
 import {
   type ScreenOption,
   useScreenOptions,
@@ -61,18 +74,19 @@ import {
   useHashRoute,
 } from '@/hooks/use-hash-route'
 import { useKeybindings } from '@/hooks/use-keybindings'
-import { REDUCED_MOTION_QUERY, useMediaQuery } from '@/hooks/use-media-query'
+import { useMediaQuery } from '@/hooks/use-media-query'
+import { useOpenedFor } from '@/hooks/use-opened-for'
+import { usePanelsAtOnce } from '@/hooks/use-panels-at-once'
+import { usePaletteWindow } from '@/hooks/use-palette-window'
 import { useTabLimit } from '@/hooks/use-tab-limit'
-import {
-  type ThemePreference,
-  useTheme,
-  useThemePreference,
-} from '@/hooks/use-theme'
+import { useTheme, useThemePreference } from '@/hooks/use-theme'
 import {
   type SplitTarget,
   type UseWorkspaceTabsReturn,
   useWorkspaceTabs,
 } from '@/hooks/use-workspace-tabs'
+import { isBroadcasting, setBroadcasting } from '@/lib/broadcast/store'
+import { MAX_PANEL_MS } from '@/lib/appearance-prefs'
 import { chatPaneKey } from '@/lib/chat-pane-selection'
 import { requestChatDialog } from '@/lib/chat-requests'
 import { armCompletionBell } from '@/lib/completion-bell'
@@ -81,8 +95,9 @@ import {
   type InjectableUiRuntime,
   useConversationsCtx,
 } from '@/lib/conversations-context'
+import { newChatKeys } from '@/lib/new-chat-keys'
 import { registerPageCommands } from '@/lib/page-commands'
-import { onPaletteOpenRequest } from '@/lib/palette/open-request'
+import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { PaneActionsProvider } from '@/lib/pane-actions'
 import {
   focusPane,
@@ -91,12 +106,22 @@ import {
   takePaneFocusRequest,
   usePaneFocus,
 } from '@/lib/pane-focus'
-import { paneTabIds, paneTabsOf } from '@/lib/pane-tabs'
+import {
+  canDropPaneTab,
+  type PaneTabSource,
+  type PaneTabTarget,
+  paneTabMoves,
+} from '@/lib/pane-tab-drop'
+import { findPaneTab, paneTabIds, paneTabsOf } from '@/lib/pane-tabs'
+import { equalWidths, paneGrow, resizeWidths, setPaneWidths } from '@/lib/pane-widths'
 import { subscribePanelOpen, subscribeScreenOpen } from '@/lib/panel-context'
+import { loadSharedIn } from '@/lib/shared-in'
+import { preloadScreen, settingsCode } from '@/lib/screen-code'
 import { onShortcutsDialogRequest } from '@/lib/shortcuts-request'
 import { loadEdgeAddDiscovered, saveEdgeAddDiscovered } from '@/lib/storage'
 import { createTabOrNotice } from '@/lib/tab-limit'
 import { trackScreens } from '@/lib/telemetry'
+import { useExtPages } from '@/lib/ui-slots'
 import { shortcutUndo } from '@/lib/undo-offers'
 import { cn } from '@/lib/utils'
 import {
@@ -104,6 +129,7 @@ import {
   dirtyReasonsForPane,
   dirtyReasonsForTab,
   pruneDirty,
+  reportPaneDirty,
   setPaneDirty,
   useDirtyEntries,
 } from '@/lib/workspace-guards'
@@ -118,7 +144,6 @@ import {
   extPageIdForScreen,
   isChatScreen,
   MAX_COLUMNS,
-  MIN_COLUMN_FRACTION,
   type ScreenPlacement,
   screenLabel,
   sessionIdForChatScreen,
@@ -130,21 +155,23 @@ import {
   type WorkspaceTab,
   withPaneSplit,
 } from '@/lib/workspace-tabs'
-import { Configuration } from '@/pages/Configuration'
 import { useUnsavedGuard } from '@/pages/Configuration/tabs/WorkersTab/useUnsavedGuard'
 import { ExtPage } from '@/pages/Ext'
-import { TracesV2 } from '@/pages/TracesV2'
-import { Workers } from '@/pages/Workers'
 import type { PageCommandsApi, PanelSide } from '@/types/injectable-ui'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
 // phone-vs-desktop presentation (touch sizes, 16px text, sheet vs popover),
 // not pane layout; see viewport-breakpoint-conformance.test.ts.
 
+// Loads with the first look at either page: a start pays nothing for them.
+const ItemsPage = lazy(() => import('@/pages/Items'))
+
 function firstPartyPageTitle(screen: TabScreen): string {
   if (isChatScreen(screen)) return 'Chat'
   if (screen === 'workers') return 'Workers'
   if (screen === 'traces') return 'Traces'
+  if (screen === 'pull-requests') return 'Pull requests'
+  if (screen === 'issues') return 'Issues'
   return screen
 }
 
@@ -203,15 +230,9 @@ export function usePaneCommandsApi(
   return api
 }
 
-/** Every key unsaved work may be registered under: each pane, and each of
- *  its tabs (`lib/pane-tabs.ts`). */
+// A page can move away from the frame whose id it originally shared.
 function paneIdsByTab(tabs: WorkspaceTab[]): Map<string, Set<string>> {
-  return new Map(
-    tabs.map((tab) => [
-      tab.id,
-      new Set([...tabPaneIds(tab), ...paneTabIds(tab)]),
-    ]),
-  )
+  return new Map(tabs.map((tab) => [tab.id, new Set(paneTabIds(tab))]))
 }
 
 interface WorkspacePanelCommands {
@@ -247,16 +268,7 @@ export function App({
   useEffect(() => onShortcutsDialogRequest(() => setShortcutsOpen(true)), [])
   // Held here, not in `PaletteHost`: ⌘K is one way in and the phone header's
   // search affordance is the other, so the state has to sit above both.
-  const [paletteOpen, setPaletteOpen] = useState(false)
-  const [paletteQuery, setPaletteQuery] = useState('')
-  useEffect(
-    () =>
-      onPaletteOpenRequest((request) => {
-        setPaletteQuery(request.query ?? '')
-        setPaletteOpen(true)
-      }),
-    [],
-  )
+  const palette = usePaletteWindow()
   const tabLimit = useTabLimit()
   const workspace = useWorkspaceTabs({ tabLimit })
   const { activeTabId, layoutSource } = workspace
@@ -274,6 +286,15 @@ export function App({
     if (layoutSource === 'pending') return
     trackScreens(JSON.parse(activeScreens)[1])
   }, [activeScreens, layoutSource])
+  // The code of screens one step away: those in the other workspaces, and
+  // every one while an empty pane or the palette lists them all.
+  useEffect(() => {
+    const screens = workspace.tabs.flatMap((tab) => tab.screens)
+    const listed = paletteOpen || screens.includes(null)
+    for (const screen of listed ? ['workers', 'traces'] : screens)
+      preloadScreen(screen)
+    if (paletteOpen) void settingsCode.preload()
+  }, [workspace.tabs, paletteOpen])
   const workspaceRef = useRef(workspace)
   workspaceRef.current = workspace
   // Per-workspace phone panel, derived so a tab switch renders its own panel first.
@@ -314,6 +335,7 @@ export function App({
   const dirtyEntries = useDirtyEntries()
   const [discardPrompt, setDiscardPrompt] = useState<{
     title: string
+    confirmLabel?: string
     proceed: () => void
   } | null>(null)
   const discardPromptRef = useRef(discardPrompt)
@@ -348,12 +370,10 @@ export function App({
   const requestClosePanes = useCallback(
     (tabId: string, paneIds: readonly string[], close: () => void) => {
       if (discardPromptRef.current) return
-      // A pane's unsaved work is its own and every tab's it holds.
       const tab = workspaceRef.current.tabs.find((entry) => entry.id === tabId)
-      const keys = paneIds.flatMap((paneId) => [
-        paneId,
-        ...(tab ? paneTabsOf(tab, paneId).map((entry) => entry.id) : []),
-      ])
+      const keys = paneIds.flatMap((paneId) =>
+        tab ? paneTabsOf(tab, paneId).map((entry) => entry.id) : [],
+      )
       const reasons = [...new Set(keys)].flatMap((key) =>
         dirtyReasonsForPane(tabId, key),
       )
@@ -377,7 +397,7 @@ export function App({
   )
   /** Close one of a pane's tabs, asking first when it holds unsaved work. */
   const requestClosePaneTab = useCallback(
-    (tabId: string, paneTabId: string, close: () => void) => {
+    (tabId: string, paneTabId: string, close: () => void, moving = false) => {
       if (discardPromptRef.current) return
       const proceed = () => {
         setPaneDirty(tabId, paneTabId, false)
@@ -387,7 +407,15 @@ export function App({
         proceed()
         return
       }
-      setDiscardPrompt({ title: 'Close this tab?', proceed })
+      setDiscardPrompt(
+        moving
+          ? {
+              title: 'Move this tab?',
+              confirmLabel: 'Move and discard',
+              proceed,
+            }
+          : { title: 'Close this tab?', proceed },
+      )
     },
     [],
   )
@@ -424,6 +452,12 @@ export function App({
           if (!paneId)
             throw new Error('The calling workspace pane is unavailable.')
           return { tabId: tab.id, paneId }
+        },
+        hasColumn(id) {
+          const screen = chatSessionScreen(id)
+          return workspaceRef.current.tabs.some(
+            (tab) => findPaneTab(tab, screen) !== null,
+          )
         },
         open(id, caller) {
           const current = workspaceRef.current
@@ -513,15 +547,15 @@ export function App({
           // closing it does.
           const tab = workspaceRef.current.activeTab
           const swap = swappedPlacement(tab, screen, placement)
+          const replaced = swap ? paneTabsOf(tab, swap.replacedPaneId) : []
           if (
-            swap &&
-            dirtyReasonsForPane(tab.id, swap.replacedPaneId).length > 0
+            replaced.some(({ id }) => dirtyReasonsForPane(tab.id, id).length)
           ) {
             if (discardPromptRef.current) return
             setDiscardPrompt({
               title: 'Replace this panel?',
               proceed: () => {
-                setPaneDirty(tab.id, swap.replacedPaneId, false)
+                for (const { id } of replaced) setPaneDirty(tab.id, id, false)
                 open()
               },
             })
@@ -549,7 +583,7 @@ export function App({
     else openSettings()
   }, [view, openSettings, requestCloseSettings])
   // ── Deep links ──
-  // `#/workers` (and `#/chat` / `#/traces-v2`, legacy aliases of traces) are
+  // `#/workers` (and the old `#/chat` and `#/traces-v2`) are
   // one-shot commands, never state: open the screen with the same placement
   // as an agent's ade::workspace::open and a worker's panel-open (reuse
   // the tab showing it, else beside chat, else a fresh tab), then drop the
@@ -564,12 +598,12 @@ export function App({
       const screen = deepLinkScreen(window.location.hash)
       if (screen === null) return
       replaceHash('#/')
-      workspaceRef.current.openScreen(screen)
+      openWorkspaceScreen(screen)
     }
     consume()
     window.addEventListener('hashchange', consume)
     return () => window.removeEventListener('hashchange', consume)
-  }, [layoutSource])
+  }, [layoutSource, openWorkspaceScreen])
 
   const paletteWorkspace = useMemo(
     (): PaletteWorkspace => ({
@@ -593,17 +627,23 @@ export function App({
     ],
   )
 
+  // What another app shared waits above the message box (`SharedInStrip`).
+  // The service worker loads the page anew for a share, so one look is enough.
+  useEffect(() => {
+    loadSharedIn().catch((error: unknown) => {
+      console.error('[iii-pwa] could not read what was shared', error)
+    })
+  }, [])
+
   /* Every global shortcut the console has, dispatched from the registry.
  Which keys reach here while the caret is in a field, and which stand
  down, is the registry's call — not this component's. */
   useKeybindings({
-    'palette.toggle': () => {
-      setPaletteQuery('')
-      setPaletteOpen((current) => !current)
-    },
+    'palette.toggle': palette.toggle,
     'app.settings': toggleSettings,
     'app.shortcuts': () => setShortcutsOpen((current) => !current),
-    // Both open the chat pane first: the dialogs live in it.
+    'app.broadcast': () => setBroadcasting(!isBroadcasting()),
+    // It opens the chat pane first: the dialog lives in it.
     'chat.new': () => {
       openWorkspaceScreen(CHAT_SCREEN)
       requestChatDialog('new-chat')
@@ -612,10 +652,12 @@ export function App({
     get 'chat.undo'() {
       return shortcutUndo(document.activeElement)
     },
-    'project.add': () => {
-      openWorkspaceScreen(CHAT_SCREEN)
-      requestChatDialog('add-project')
-    },
+    ...newChatKeys({
+      closePalette: palette.close,
+      openChat: () => openWorkspaceScreen(CHAT_SCREEN),
+      covered: view === 'configuration',
+    }),
+    'project.add': () => requestPaletteOpen({ page: 'add-project' }),
     'page.chat': () => openWorkspaceScreen(CHAT_SCREEN),
     'page.workers': () => openWorkspaceScreen('workers'),
     'page.traces': () => openWorkspaceScreen('traces'),
@@ -636,6 +678,13 @@ export function App({
     },
   })
 
+  useOpenedFor(layoutSource, {
+    chat: () => openWorkspaceScreen(CHAT_SCREEN),
+    newChat: () => requestChatDialog('new-chat'),
+    // `@` lists the chats alone.
+    search: () => requestPaletteOpen({ query: '@' }),
+  })
+
   return (
     <ConversationsProvider
       injectableUiRuntime={injectableUiRuntime}
@@ -647,32 +696,31 @@ export function App({
       }}
     >
       <Sheet>
-        <WorkspaceHeader
-          workspace={workspace}
-          mobilePanelIndex={mobilePanelIndex}
-          onMobilePanelIndexChange={setMobilePanelIndex}
-          onCloseTab={requestCloseTab}
-          settingsOpen={view === 'configuration'}
-          onToggleSettings={toggleSettings}
-          onOpenPalette={() => {
-            setPaletteQuery('')
-            setPaletteOpen(true)
-          }}
-          theme={themePreference}
-          onThemeChange={setThemePreference}
-        />
-        <ConnectionNotice />
-        <WorkspacePanes
-          workspace={workspace}
-          commandsRef={panelCommandsRef}
-          mobilePanelIndex={mobilePanelIndex}
-          onMobilePanelIndexChange={setMobilePanelIndex}
-          onRequestClosePanes={requestClosePanes}
-          onRequestClosePaneTab={requestClosePaneTab}
-          onPaneInteraction={(paneId) => {
-            decisionCaller.current = { tabId: activeTabId, paneId }
-          }}
-        />
+        <BehindSettings covered={view === 'configuration'}>
+          <WorkspaceHeader
+            workspace={workspace}
+            mobilePanelIndex={mobilePanelIndex}
+            onMobilePanelIndexChange={setMobilePanelIndex}
+            onCloseTab={requestCloseTab}
+            settingsOpen={view === 'configuration'}
+            onToggleSettings={toggleSettings}
+            onOpenPalette={() => requestPaletteOpen()}
+            theme={themePreference}
+            onThemeChange={setThemePreference}
+          />
+          <ConnectionNotice />
+          <WorkspacePanes
+            workspace={workspace}
+            commandsRef={panelCommandsRef}
+            mobilePanelIndex={mobilePanelIndex}
+            onMobilePanelIndexChange={setMobilePanelIndex}
+            onRequestClosePanes={requestClosePanes}
+            onRequestClosePaneTab={requestClosePaneTab}
+            onPaneInteraction={(paneId) => {
+              decisionCaller.current = { tabId: activeTabId, paneId }
+            }}
+          />
+        </BehindSettings>
         <TitleNotice />
         <ExtOverlays />
         <EngineDisconnectOverlay />
@@ -684,12 +732,12 @@ export function App({
           }}
           title={discardPrompt?.title ?? ''}
           description="Unsaved work in it will be lost."
-          confirmLabel="Close and discard"
+          confirmLabel={discardPrompt?.confirmLabel ?? 'Close and discard'}
           cancelLabel="Keep working"
           onConfirm={() => discardPrompt?.proceed()}
         />
         {view === 'configuration' ? (
-          <ConfigurationOverlay
+          <SettingsScreen
             hasWorkspace
             theme={themePreference}
             onThemeChange={setThemePreference}
@@ -700,20 +748,37 @@ export function App({
         ) : null}
         <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
         <EmailPrompt />
-        <OnboardingWizardHost />
+        <SetupWizard />
+        <ItemOpener />
         <PaletteHost
-          open={paletteOpen}
-          onOpenChange={setPaletteOpen}
+          open={palette.open}
+          onOpenChange={palette.setOpen}
           openScreen={openWorkspaceScreen}
           workspace={paletteWorkspace}
           onOpenSettings={openSettings}
           onOpenShortcuts={() => setShortcutsOpen(true)}
           theme={theme}
           onThemeChange={setThemePreference}
-          initialQuery={paletteQuery}
+          initialQuery={palette.query}
+          page={palette.page}
+          onPageChange={palette.setPage}
         />
       </Sheet>
     </ConversationsProvider>
+  )
+}
+
+/** What Settings covers. Out of sight it keeps its layout, its state and its
+ *  scroll, but is not painted. */
+function BehindSettings({
+  covered,
+  children,
+}: {
+  covered: boolean
+  children: ReactNode
+}) {
+  return (
+    <div className={cn('contents', covered && 'invisible')}>{children}</div>
   )
 }
 
@@ -734,6 +799,7 @@ interface WorkspacePanesProps {
     tabId: string,
     paneTabId: string,
     close: () => void,
+    moving?: boolean,
   ) => void
 }
 
@@ -755,14 +821,10 @@ interface PendingPanelRemoval {
   paneId: string
 }
 
-interface PanelDragState {
-  paneId: string
-  overPaneId: string
-}
-
 const DESKTOP_PANEL_MOTION_QUERY = '(min-width: 640px)'
-/** Conservative safety net if CSS animation events are interrupted. */
-const PANEL_MOTION_FALLBACK_MS = 400
+/** Safety net if CSS animation events are interrupted: well past the slowest
+ *  panel animation a person can choose. */
+const PANEL_MOTION_FALLBACK_MS = MAX_PANEL_MS + 200
 
 /**
  * The active tab's columns, each a floating panel over the canvas. An
@@ -785,8 +847,17 @@ export function WorkspacePanes({
 }: WorkspacePanesProps) {
   const { screenOptions, extPageTitles } = useScreenOptions()
   const { activeTab } = workspace
+  // Until the stored layout has arrived the tab is only the default one, chat
+  // beside traces. Its panes would open for a moment, and the engine would go
+  // through its traces for a screen nobody asked for: the frames stay empty.
+  const layoutPending = workspace.layoutSource === 'pending'
   const columns = tabColumns(activeTab)
   const containerRef = useRef<HTMLElement>(null)
+  const openTabIds = useMemo(
+    () => workspace.tabs.map((tab) => tab.id),
+    [workspace.tabs],
+  )
+  const kept = useKeptWorkspaces(activeTab.id, openTabIds, containerRef)
   useEffect(() => {
     const frame = window.requestAnimationFrame(() =>
       focusRequestedPane(activeTab),
@@ -796,9 +867,18 @@ export function WorkspacePanes({
   // Match Tailwind's sm breakpoint even with a custom browser font size.
   const singleColumn = useMediaQuery('(width < 40rem)')
   const desktopPanelMotion = useMediaQuery(DESKTOP_PANEL_MOTION_QUERY)
-  const reducedMotion = useMediaQuery(REDUCED_MOTION_QUERY)
+  const rowResize = useRowResize(activeTab, workspace.resizeRows)
+  const layout = useMemo(
+    () => paneGrid(rowResize.tab, singleColumn),
+    [rowResize.tab, singleColumn],
+  )
+  const reducedMotion = usePanelsAtOnce() || layout.stacked
   const paneIds = useMemo(() => tabPaneIds(activeTab), [activeTab])
-  const layoutSignature = JSON.stringify([activeTab.id, ...paneIds])
+  const layoutSignature = JSON.stringify([
+    activeTab.id,
+    paneIds,
+    layout.columns.map((c) => c.rows.map((r) => r.paneId)),
+  ])
   const shownMobilePanel = Math.max(0, Math.min(columns - 1, mobilePanelIndex))
   usePaneFocus(
     workspace.layoutSource === 'pending' ? null : paneIds[shownMobilePanel],
@@ -1033,7 +1113,11 @@ export function WorkspacePanes({
     workspace.layoutSource,
   ])
 
-  // Fractions while a divider drag is live. Committing does NOT clear
+  // While a divider is dragged its widths go straight to the panes' elements:
+  // a render per mouse move would draw every page again. They become state
+  // once, when the drag is committed.
+  //
+  // Fractions of a committed drag. Committing does NOT clear
   // them: the store notifies through useSyncExternalStore, which doesn't
   // batch with our setState — clearing here would render one frame of
   // the OLD stored sizes (a visible blink) before the write lands. The
@@ -1046,38 +1130,13 @@ export function WorkspacePanes({
   const commitPendingRef = useRef(false)
   const [isResizing, setIsResizing] = useState(false)
   const isResizingRef = useRef(false)
-  const [panelDrag, setPanelDrag] = useState<PanelDragState | null>(null)
-  const panelDragRef = useRef<PanelDragState | null>(null)
-  const clearPanelDrag = useCallback(() => {
-    panelDragRef.current = null
-    setPanelDrag(null)
-  }, [])
-  const startPanelDrag = useCallback(
-    (paneId: string, event: ReactDragEvent<HTMLButtonElement>) => {
-      const next = { paneId, overPaneId: paneId }
-      panelDragRef.current = next
-      setPanelDrag(next)
-      event.dataTransfer.effectAllowed = 'move'
-      event.dataTransfer.setData('text/plain', paneId)
-
-      const panel = paneRoot(paneId)
-      if (!panel) return
-      const rect = panel.getBoundingClientRect()
-      event.dataTransfer.setDragImage(
-        panel,
-        Math.max(0, Math.min(rect.width, event.clientX - rect.left)),
-        Math.max(0, Math.min(rect.height, event.clientY - rect.top)),
-      )
-    },
-    [],
-  )
-  const targetPanelDrag = useCallback((paneId: string) => {
-    const current = panelDragRef.current
-    if (!current || current.overPaneId === paneId) return
-    const next = { ...current, overPaneId: paneId }
-    panelDragRef.current = next
-    setPanelDrag(next)
-  }, [])
+  const {
+    panelDrag,
+    panelDragRef,
+    clearPanelDrag,
+    startPanelDrag,
+    panelDropEvents,
+  } = usePanelDrag(activeTab)
   const startResize = useCallback(() => {
     isResizingRef.current = true
     setIsResizing(true)
@@ -1092,16 +1151,21 @@ export function WorkspacePanes({
     isResizingRef.current = false
     setIsResizing(false)
   }, [activeTab.id, clearPanelDrag])
-  const sizesKey = `${activeTab.id}:${columns}`
-  const prevSizesKeyRef = useRef(sizesKey)
-  if (prevSizesKeyRef.current !== sizesKey) {
-    prevSizesKeyRef.current = sizesKey
+  const prevSizesKeyRef = useRef(layoutSignature)
+  if (prevSizesKeyRef.current !== layoutSignature) {
+    prevSizesKeyRef.current = layoutSignature
     dragSizesRef.current = null
     commitPendingRef.current = false
     if (dragSizes !== null) setDragSizes(null)
   }
 
   const storedSizes = tabSizes(activeTab)
+  // An agent opened or closed a column during a drag. Widths the drag had set
+  // are not React's, so a pane whose stored width stayed the same keeps them.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only when the columns change, never over a running drag.
+  useLayoutEffect(() => {
+    setPaneWidths(tabPaneIds(activeTab), storedSizes)
+  }, [layoutSignature])
   if (
     dragSizes !== null &&
     commitPendingRef.current &&
@@ -1115,25 +1179,17 @@ export function WorkspacePanes({
     setDragSizes(null)
   }
   const sizes = dragSizes ?? storedSizes
+  const grid = dragSizes ? paneGrid(activeTab, singleColumn, dragSizes) : layout
 
   const resizePair = (index: number, delta: number) => {
     if (enteringPanel || exitingPanelRef.current) return
     const current = dragSizesRef.current ?? tabSizes(activeTab)
-    // With many horizontally scrollable panels, an equal share can be below
-    // the normal split minimum. Scale the floor with the panel count so the
-    // resize math remains valid instead of forcing a pair in one direction.
-    const minFraction = Math.min(MIN_COLUMN_FRACTION, 1 / (columns * 2))
-    const bounded = Math.max(
-      -(current[index] - minFraction),
-      Math.min(current[index + 1] - minFraction, delta),
-    )
-    if (bounded === 0) return
-    const next = [...current]
-    next[index] += bounded
-    next[index + 1] -= bounded
+    const next = resizeWidths(activeTab, current, index, delta)
+    if (next === current) return
     commitPendingRef.current = false
     dragSizesRef.current = next
-    setDragSizes(next)
+    if (layout.stacked) setDragSizes(next)
+    else setPaneWidths(tabPaneIds(activeTab), next)
   }
 
   const commitResize = () => {
@@ -1147,9 +1203,11 @@ export function WorkspacePanes({
       commitPendingRef.current = false
       dragSizesRef.current = null
       setDragSizes(null)
+      setPaneWidths(tabPaneIds(activeTab), storedSizes)
       return
     }
     commitPendingRef.current = true
+    setDragSizes(next)
     setPanelCommandInFlight(workspaceSignatureRef.current)
     workspace.resizeColumns(activeTab.id, next)
   }
@@ -1203,16 +1261,10 @@ export function WorkspacePanes({
         return
       }
 
-      const panel = containerRef.current?.querySelector<HTMLElement>(
-        `[data-workspace-panel="${column}"]`,
-      )
-      if (panel?.contains(document.activeElement)) {
-        const neighborColumn = column < columns - 1 ? column + 1 : column - 1
-        containerRef.current
-          ?.querySelector<HTMLElement>(
-            `[data-workspace-panel="${neighborColumn}"]`,
-          )
-          ?.focus({ preventScroll: true })
+      if (paneRoot(paneId)?.contains(document.activeElement)) {
+        const at = layout.order.indexOf(column)
+        const neighborColumn = layout.order[at + 1] ?? layout.order[at - 1]
+        paneRoot(paneIds[neighborColumn])?.focus({ preventScroll: true })
       }
 
       if (reducedMotion) {
@@ -1234,6 +1286,8 @@ export function WorkspacePanes({
       activeTab.id,
       columns,
       enteringPanel,
+      layout.order,
+      panelDragRef,
       paneIds,
       reducedMotion,
       setPanelCommandInFlight,
@@ -1452,7 +1506,7 @@ export function WorkspacePanes({
 
       startPanelCommand(command)
     },
-    [startPanelCommand],
+    [panelDragRef, startPanelCommand],
   )
 
   useLayoutEffect(() => {
@@ -1551,10 +1605,9 @@ export function WorkspacePanes({
 
   const resetSizes = () => {
     if (enteringPanel || exitingPanelRef.current) return
-    const equal = Array.from({ length: columns }, () => 1 / columns)
+    const equal = equalWidths(activeTab)
     commitPendingRef.current = false
     dragSizesRef.current = equal
-    setDragSizes(equal)
     commitResize()
   }
 
@@ -1582,14 +1635,302 @@ export function WorkspacePanes({
     [activeTab.id],
   )
 
-  const dropPanel = useCallback(
-    (targetPaneId: string) => {
-      const sourcePaneId = panelDragRef.current?.paneId
-      clearPanelDrag()
-      if (sourcePaneId) requestPanelReorder(sourcePaneId, targetPaneId)
-    },
-    [clearPanelDrag, requestPanelReorder],
-  )
+  const transferTab = (source: PaneTabSource, target: PaneTabTarget) => {
+    if (panelInteractionDisabled || !canDropPaneTab(activeTab, source, target))
+      return
+    const tabs = paneTabsOf(activeTab, source.paneId)
+    const move = () => {
+      const entry = tabs.find((t) => t.id === source.tabId)
+      if (singleColumn && entry) pendingMobileScreenRef.current = entry.screen
+      workspace.dropPaneTab(activeTab.id, source, target)
+    }
+    // Crossing React parents remounts the page. A reorder or a frame
+    // travelling with its one tab keeps the mounted page.
+    const remount =
+      target.kind === 'into' ? source.paneId !== target.paneId : tabs.length > 1
+    if (remount && dirtyReasonsForPane(activeTab.id, source.tabId).length)
+      onRequestClosePaneTab(activeTab.id, source.tabId, move, true)
+    else move()
+  }
+
+  const panes = grid.cells.map((cell, visualIndex) => {
+    const column = cell.row.index
+    const screen = activeTab.screens[column] ?? null
+    const paneId = paneIds[column]
+    const selectedOnMobile = column === shownMobilePanel
+    const isDragged = panelDrag?.fromGrip && panelDrag.paneId === paneId
+    const target =
+      panelDrag?.target?.paneId === paneId ? panelDrag.target : null
+    const isDropTarget = target?.kind === 'reorder'
+    const tabTarget = target?.kind === 'reorder' ? null : target
+    const gap = tabTarget?.kind === 'into' ? tabTarget.gap : undefined
+    const isExiting =
+      exitingPanel?.tabId === activeTab.id &&
+      exitingPanel.paneId === paneId
+    const isEntering =
+      !isExiting &&
+      enteringPanel?.tabId === activeTab.id &&
+      enteringPanel.paneId === paneId
+    const motionDirection = isExiting
+      ? exitingPanel.direction
+      : isEntering
+        ? enteringPanel.direction
+        : undefined
+    // 'right' only for the rightmost column of a multi-column tab —
+    // a full-width single column keeps the default 'left' orientation.
+    const panelSide: PanelSide =
+      grid.columns.length > 1 && cell.column === grid.columns.length - 1
+        ? 'right'
+        : 'left'
+    // The header ✕ on every screen: in a split the column goes; the
+    // last column detaches its screen instead (back to the attach
+    // affordance) — a tab never loses its final pane.
+    const closePane = () =>
+      onRequestClosePanes(activeTab.id, [paneId], () =>
+        columns > 1
+          ? requestPanelRemoval(column)
+          : workspace.detachScreen(activeTab.id, column),
+      )
+    const pane = (
+      <section
+        key="panel"
+        // ×1000: flex-grow sums below 1 only distribute that fraction
+        // of the free space — scaling keeps the ratios AND fills the row.
+        style={
+          {
+            '--panel-grow': paneGrow(sizes[column]),
+            ...cell.style,
+          } as CSSProperties
+        }
+        className={cn(
+          'group/panel relative flex min-h-0 min-w-full basis-full shrink-0 flex-col overflow-hidden',
+          // A phone shows one panel at a time, picked with the header
+          // dots; no sideways swiping.
+          !selectedOnMobile && 'max-sm:hidden',
+          'focus-visible:ring-inset focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50',
+          'sm:min-w-[17.5rem] sm:basis-0 sm:shrink sm:grow-[var(--panel-grow)]',
+          isDragged && 'opacity-60',
+          panelDrag && '[&_iframe]:pointer-events-none',
+          isDropTarget &&
+            'z-10 ring-3 outline-none ring-inset ring-ring/50',
+          isEntering &&
+            (motionDirection === 'left'
+              ? 'workspace-panel-enter-left'
+              : 'workspace-panel-enter-right'),
+          isExiting &&
+            (motionDirection === 'left'
+              ? 'workspace-panel-exit-left pointer-events-none'
+              : 'workspace-panel-exit-right pointer-events-none'),
+        )}
+        data-workspace-panel={column}
+        data-workspace-pane-id={paneId}
+        data-workspace-id={activeTab.id}
+        {...answerForPopups}
+        onPointerDownCapture={() => onPaneInteraction(paneId)}
+        onFocusCapture={() => onPaneInteraction(paneId)}
+        data-panel-drag-state={
+          isDragged ? 'dragging' : isDropTarget ? 'target' : undefined
+        }
+        data-motion-state={
+          isEntering ? 'entering' : isExiting ? 'exiting' : 'idle'
+        }
+        inert={isExiting || undefined}
+        aria-hidden={isExiting || undefined}
+        aria-label={`panel ${visualIndex + 1} of ${columns}`}
+        tabIndex={-1}
+        {...panelDropEvents(paneId, requestPanelReorder, transferTab)}
+        onAnimationEnd={(event) => {
+          const rootGeometryFinished =
+            event.target === event.currentTarget &&
+            (event.animationName === 'workspace-panel-expand' ||
+              event.animationName === 'workspace-panel-collapse')
+          const mobileSurfaceFinished =
+            !desktopPanelMotion &&
+            event.target !== event.currentTarget &&
+            event.animationName.startsWith('workspace-panel-surface-')
+          if (
+            isEntering &&
+            enteringPanel &&
+            (rootGeometryFinished || mobileSurfaceFinished)
+          ) {
+            clearPanelEntry(enteringPanel.token)
+          }
+          if (
+            isExiting &&
+            exitingPanel &&
+            (rootGeometryFinished || mobileSurfaceFinished)
+          ) {
+            finalizePanelExit(exitingPanel.token)
+          }
+        }}
+      >
+        {tabTarget && gap === undefined ? (
+          <div
+            aria-hidden
+            data-tab-drop={tabTarget.kind}
+            className={cn(
+              'pointer-events-none absolute z-40 bg-ring/15 ring-3 ring-inset ring-ring/50',
+              previewArea[tabTarget.kind],
+            )}
+          />
+        ) : null}
+        {columns > 1 ? (
+          <PanelDragHandle
+            index={visualIndex}
+            count={columns}
+            disabled={panelInteractionDisabled}
+            dragging={isDragged}
+            onDragStart={(event) => startPanelDrag(paneId, event)}
+            onDragEnd={clearPanelDrag}
+            onMove={(nextIndex) => {
+              const targetPaneId = paneIds[grid.order[nextIndex]]
+              if (targetPaneId) requestPanelReorder(paneId, targetPaneId)
+            }}
+          />
+        ) : null}
+        {/* On desktop the header's foot hairline is the pane's top
+            edge: the active tab paints over it to open into the pane.
+            A top border of the pane's own would run under that tab as
+            a second line, so the surface draws its sides and foot.
+            A phone draws none: the pane fills the screen and its own
+            header's hairline is the only line under the app bar. */}
+        <div className="workspace-panel-surface flex min-h-0 min-w-full flex-1 flex-col overflow-hidden border-edge bg-panel sm:min-w-[17.5rem] sm:rounded-b-sm sm:border sm:border-t-0">
+          {layoutPending ? null : screen === null ? (
+            <EmptyPane
+              screenOptions={emptyPaneOptions}
+              onAttach={(next) =>
+                workspace.attachScreen(activeTab.id, column, next)
+              }
+              onRemove={
+                columns > 1
+                  ? () =>
+                      onRequestClosePanes(activeTab.id, [paneId], () =>
+                        requestPanelRemoval(column),
+                      )
+                  : undefined
+              }
+            />
+          ) : (
+            <PaneActionsProvider
+              actions={
+                desktopPanelMotion
+                  ? {
+                      split: (side, next) =>
+                        dispatchPanelCommand({
+                          type: 'add',
+                          tabId: activeTab.id,
+                          side,
+                          beside: { paneId, screen: next },
+                        }),
+                      closeOthers:
+                        columns > 1
+                          ? () => requestOnlyPane(paneId)
+                          : undefined,
+                      openScreens: openScreens,
+                      busy: panelInteractionDisabled,
+                    }
+                  : undefined
+              }
+            >
+              <PaneScreens
+                tab={activeTab}
+                controls={{
+                  gap,
+                  onDragStart: panelInteractionDisabled
+                    ? undefined
+                    : (id, event) => startPanelDrag(paneId, event, id),
+                  onDragEnd: clearPanelDrag,
+                  onTransfer: panelInteractionDisabled
+                    ? undefined
+                    : (tabId, target) =>
+                        transferTab({ paneId, tabId }, target),
+                }}
+                paneVisible={
+                  !isExiting && (!singleColumn || selectedOnMobile)
+                }
+                paneId={paneId}
+                screen={screen}
+                panelSide={panelSide}
+                screenOptions={screenOptions}
+                extPageTitles={extPageTitles}
+                onClosePane={closePane}
+                onActivate={(paneTabId) =>
+                  workspace.activatePaneTab(
+                    activeTab.id,
+                    paneId,
+                    paneTabId,
+                  )
+                }
+                onCloseTab={(paneTabId) =>
+                  onRequestClosePaneTab(activeTab.id, paneTabId, () =>
+                    workspace.closePaneTab(
+                      activeTab.id,
+                      paneId,
+                      paneTabId,
+                    ),
+                  )
+                }
+                onMove={(from, to) =>
+                  workspace.movePaneTab(activeTab.id, paneId, from, to)
+                }
+              />
+            </PaneActionsProvider>
+          )}
+        </div>
+      </section>
+    )
+    const divider =
+      cell.column > 0 && cell.position === 0 ? (
+        <ResizeHandle
+          key="divider"
+          value={grid.columns[cell.column - 1].width * 100}
+          disabled={panelInteractionDisabled || panelDrag !== null}
+          motionState={
+            column === exitingDivider
+              ? 'exiting'
+              : column === enteringDivider
+                ? 'entering'
+                : undefined
+          }
+          onResize={(delta) => resizePair(cell.column - 1, delta)}
+          onCommit={commitResize}
+          onReset={resetSizes}
+          onResizeStart={startResize}
+          onResizeEnd={endResize}
+          containerWidth={() =>
+            containerRef.current?.getBoundingClientRect().width ?? 0
+          }
+        />
+      ) : null
+    return (
+      <Fragment key={`${activeTab.id}:${paneId}`}>
+        {cell.divider ? (
+          <div
+            key="divider"
+            className="workspace-width-divider"
+            style={{ '--pane-track': cell.column * 2 } as CSSProperties}
+          >
+            {divider}
+          </div>
+        ) : (
+          divider
+        )}
+        {cell.style && cell.position > 0 ? (
+          <RowDivider
+            key={layoutSignature}
+            style={cell.style}
+            track={cell.track}
+            position={cell.position}
+            resize={rowResize}
+            disabled={panelInteractionDisabled || panelDrag !== null}
+            onStart={startResize}
+            onEnd={endResize}
+          />
+        ) : null}
+        {pane}
+      </Fragment>
+    )
+  })
 
   return (
     // The edge add zones are absolutely positioned siblings of the scroller,
@@ -1599,256 +1940,37 @@ export function WorkspacePanes({
     <div className="relative flex min-h-0 flex-1">
       <section
         ref={containerRef}
-        className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden pb-0 sm:overflow-x-auto sm:overflow-y-hidden sm:px-1 sm:pb-1.5"
+        className={cn(
+          'relative flex min-h-0 min-w-0 flex-1 overflow-hidden pb-0 sm:overflow-x-auto sm:overflow-y-hidden sm:px-1 sm:pb-1.5',
+          grid.stacked && 'workspace-pane-grid',
+        )}
+        style={
+          {
+            '--pane-tracks': grid.style?.['--pane-tracks'],
+            '--pane-min-height': grid.style?.['--pane-min-height'],
+          } as CSSProperties
+        }
         aria-label="workspace panels"
       >
-        {Array.from({ length: columns }, (_, column) => {
-          const screen = activeTab.screens[column] ?? null
-          const paneId = paneIds[column]
-          const selectedOnMobile = column === shownMobilePanel
-          const isDragged = panelDrag?.paneId === paneId
-          const isDropTarget =
-            panelDrag?.overPaneId === paneId && panelDrag.paneId !== paneId
-          const isExiting =
-            exitingPanel?.tabId === activeTab.id &&
-            exitingPanel.paneId === paneId
-          const isEntering =
-            !isExiting &&
-            enteringPanel?.tabId === activeTab.id &&
-            enteringPanel.paneId === paneId
-          const motionDirection = isExiting
-            ? exitingPanel.direction
-            : isEntering
-              ? enteringPanel.direction
-              : undefined
-          // 'right' only for the rightmost column of a multi-column tab —
-          // a full-width single column keeps the default 'left' orientation.
-          const panelSide: PanelSide =
-            columns > 1 && column === columns - 1 ? 'right' : 'left'
-          // The header ✕ on every screen: in a split the column goes; the
-          // last column detaches its screen instead (back to the attach
-          // affordance) — a tab never loses its final pane.
-          const closePane = () =>
-            onRequestClosePanes(activeTab.id, [paneId], () =>
-              columns > 1
-                ? requestPanelRemoval(column)
-                : workspace.detachScreen(activeTab.id, column),
-            )
-          const pane = (
-            <section
-              key="panel"
-              // ×1000: flex-grow sums below 1 only distribute that fraction
-              // of the free space — scaling keeps the ratios AND fills the row.
-              style={
-                {
-                  '--panel-grow': sizes[column] * 1000,
-                } as CSSProperties
-              }
-              className={cn(
-                'group/panel relative flex min-h-0 min-w-full basis-full shrink-0 flex-col overflow-hidden',
-                // A phone shows one panel at a time, picked with the header
-                // dots; no sideways swiping.
-                !selectedOnMobile && 'max-sm:hidden',
-                'focus-visible:ring-inset focus-visible:ring-3 focus-visible:outline-none focus-visible:ring-ring/50',
-                'sm:min-w-[17.5rem] sm:basis-0 sm:shrink sm:grow-[var(--panel-grow)]',
-                isDragged && 'opacity-60',
-                isDropTarget &&
-                  'z-10 ring-3 outline-none ring-inset ring-ring/50',
-                isEntering &&
-                  (motionDirection === 'left'
-                    ? 'workspace-panel-enter-left'
-                    : 'workspace-panel-enter-right'),
-                isExiting &&
-                  (motionDirection === 'left'
-                    ? 'workspace-panel-exit-left pointer-events-none'
-                    : 'workspace-panel-exit-right pointer-events-none'),
-              )}
-              data-workspace-panel={column}
-              data-workspace-pane-id={paneId}
-              onPointerDownCapture={() => onPaneInteraction(paneId)}
-              onFocusCapture={() => onPaneInteraction(paneId)}
-              data-panel-drag-state={
-                isDragged ? 'dragging' : isDropTarget ? 'target' : undefined
-              }
-              data-motion-state={
-                isEntering ? 'entering' : isExiting ? 'exiting' : 'idle'
-              }
-              inert={isExiting || undefined}
-              aria-hidden={isExiting || undefined}
-              aria-label={`panel ${column + 1} of ${columns}`}
-              tabIndex={-1}
-              onDragOver={(event) => {
-                if (!panelDragRef.current) return
-                event.preventDefault()
-                event.dataTransfer.dropEffect = 'move'
-                targetPanelDrag(paneId)
-              }}
-              onDrop={(event) => {
-                if (!panelDragRef.current) return
-                event.preventDefault()
-                dropPanel(paneId)
-              }}
-              onAnimationEnd={(event) => {
-                const rootGeometryFinished =
-                  event.target === event.currentTarget &&
-                  (event.animationName === 'workspace-panel-expand' ||
-                    event.animationName === 'workspace-panel-collapse')
-                const mobileSurfaceFinished =
-                  !desktopPanelMotion &&
-                  event.target !== event.currentTarget &&
-                  event.animationName.startsWith('workspace-panel-surface-')
-                if (
-                  isEntering &&
-                  enteringPanel &&
-                  (rootGeometryFinished || mobileSurfaceFinished)
-                ) {
-                  clearPanelEntry(enteringPanel.token)
-                }
-                if (
-                  isExiting &&
-                  exitingPanel &&
-                  (rootGeometryFinished || mobileSurfaceFinished)
-                ) {
-                  finalizePanelExit(exitingPanel.token)
-                }
-              }}
-            >
-              {columns > 1 ? (
-                <PanelDragHandle
-                  index={column}
-                  count={columns}
-                  disabled={panelInteractionDisabled}
-                  dragging={isDragged}
-                  onDragStart={(event) => startPanelDrag(paneId, event)}
-                  onDragEnd={clearPanelDrag}
-                  onMove={(nextIndex) => {
-                    const targetPaneId = paneIds[nextIndex]
-                    if (targetPaneId) requestPanelReorder(paneId, targetPaneId)
-                  }}
-                />
-              ) : null}
-              {/* On desktop the header's foot hairline is the pane's top
-                  edge: the active tab paints over it to open into the pane.
-                  A top border of the pane's own would run under that tab as
-                  a second line, so the surface draws its sides and foot.
-                  A phone draws none: the pane fills the screen and its own
-                  header's hairline is the only line under the app bar. */}
-              <div className="workspace-panel-surface flex min-h-0 min-w-full flex-1 flex-col overflow-hidden border-edge bg-panel sm:min-w-[17.5rem] sm:rounded-b-sm sm:border sm:border-t-0">
-                {screen === null ? (
-                  <EmptyPane
-                    screenOptions={emptyPaneOptions}
-                    onAttach={(next) =>
-                      workspace.attachScreen(activeTab.id, column, next)
-                    }
-                    onRemove={
-                      columns > 1
-                        ? () =>
-                            onRequestClosePanes(activeTab.id, [paneId], () =>
-                              requestPanelRemoval(column),
-                            )
-                        : undefined
-                    }
-                  />
-                ) : (
-                  <PaneActionsProvider
-                    actions={
-                      desktopPanelMotion
-                        ? {
-                            split: (side, next) =>
-                              dispatchPanelCommand({
-                                type: 'add',
-                                tabId: activeTab.id,
-                                side,
-                                beside: { paneId, screen: next },
-                              }),
-                            closeOthers:
-                              columns > 1
-                                ? () => requestOnlyPane(paneId)
-                                : undefined,
-                            openScreens: openScreens,
-                            busy: panelInteractionDisabled,
-                          }
-                        : undefined
-                    }
-                  >
-                    <PaneScreens
-                      tab={activeTab}
-                      paneVisible={
-                        !isExiting && (!singleColumn || selectedOnMobile)
-                      }
-                      paneId={paneId}
-                      screen={screen}
-                      panelSide={panelSide}
-                      screenOptions={screenOptions}
-                      extPageTitles={extPageTitles}
-                      onClosePane={closePane}
-                      onActivate={(paneTabId) =>
-                        workspace.activatePaneTab(
-                          activeTab.id,
-                          paneId,
-                          paneTabId,
-                        )
-                      }
-                      onCloseTab={(paneTabId) =>
-                        onRequestClosePaneTab(activeTab.id, paneTabId, () =>
-                          workspace.closePaneTab(
-                            activeTab.id,
-                            paneId,
-                            paneTabId,
-                          ),
-                        )
-                      }
-                      onMove={(from, to) =>
-                        workspace.movePaneTab(activeTab.id, paneId, from, to)
-                      }
-                    />
-                  </PaneActionsProvider>
-                )}
-              </div>
-            </section>
-          )
-          return (
-            <Fragment key={`${activeTab.id}:${paneId}`}>
-              {column > 0 ? (
-                <ResizeHandle
-                  key="divider"
-                  value={sizes[column - 1] * 100}
-                  disabled={panelInteractionDisabled || panelDrag !== null}
-                  motionState={
-                    column === exitingDivider
-                      ? 'exiting'
-                      : column === enteringDivider
-                        ? 'entering'
-                        : undefined
-                  }
-                  onResize={(delta) => resizePair(column - 1, delta)}
-                  onCommit={commitResize}
-                  onReset={resetSizes}
-                  onResizeStart={startResize}
-                  onResizeEnd={endResize}
-                  containerWidth={() =>
-                    containerRef.current?.getBoundingClientRect().width ?? 0
-                  }
-                />
-              ) : null}
-              {pane}
-            </Fragment>
-          )
-        })}
+        {kept.map((id) => (
+          <KeptWorkspace key={id} shown={id === activeTab.id}>
+            {id === activeTab.id ? panes : null}
+          </KeptWorkspace>
+        ))}
       </section>
 
       {columns < MAX_COLUMNS ? (
         <>
           <EdgeAddZone
             side="left"
-            columns={columns}
+            columns={grid.columns.length}
             disabled={panelInteractionDisabled || panelDrag !== null}
             nudge={edgeNudge}
             onAdd={() => addEdgeColumn('left')}
           />
           <EdgeAddZone
             side="right"
-            columns={columns}
+            columns={grid.columns.length}
             disabled={panelInteractionDisabled || panelDrag !== null}
             nudge={edgeNudge}
             onAdd={() => addEdgeColumn('right')}
@@ -1892,16 +2014,23 @@ function ScreenBody({
     (conversationRecords ?? conversations).find(
       (row) => row.id === conversationId,
     )?.sessionMetadata?.side_chat_question
+  const extId = extPageIdForScreen(screen)
+  const extPages = useExtPages()
+  // A page that starts over is unmounted: what it says then is final.
+  const startsOver =
+    extId !== null &&
+    ![...extPages].reverse().find((page) => page.id === extId)?.resumable
   const setDirty = useCallback(
-    (dirty: boolean | string) =>
-      setPaneDirty(
+    (dirty: boolean | string) => {
+      const report = startsOver ? setPaneDirty : reportPaneDirty
+      report(
         tabId,
         paneId,
         dirty === false ? false : dirty === true ? 'Unsaved changes' : dirty,
-      ),
-    [tabId, paneId],
+      )
+    },
+    [tabId, paneId, startsOver],
   )
-  const extId = extPageIdForScreen(screen)
   const commands = usePaneCommandsApi(
     extId ?? screen,
     extId === null ? firstPartyPageTitle(screen) : undefined,
@@ -1919,6 +2048,7 @@ function ScreenBody({
         onRequestClose={onClose}
         conversationId={conversationId ?? undefined}
         paneKey={chatPaneKey(tabId, paneId)}
+        visible={visible}
         commands={commands}
       />
     )
@@ -1941,7 +2071,7 @@ function ScreenBody({
   }
   if (screen === 'workers')
     return (
-      <Workers
+      <WorkersScreen
         onRequestClose={onClose}
         commands={commands}
         panelSide={panelSide}
@@ -1950,10 +2080,24 @@ function ScreenBody({
         setDirty={setDirty}
       />
     )
-  return <TracesV2 onRequestClose={onClose} commands={commands} />
+  if (screen === 'pull-requests' || screen === 'issues')
+    return (
+      <Suspense fallback={null}>
+        <ItemsPage
+          kind={screen === 'issues' ? 'issue' : 'pull_request'}
+          visible={visible}
+          paneId={paneId}
+          onRequestClose={onClose}
+        />
+      </Suspense>
+    )
+  return (
+    <TracesScreen onRequestClose={onClose} commands={commands} visible={visible} />
+  )
 }
 
 interface PaneScreensProps {
+  controls: PaneTabControls
   tab: WorkspaceTab
   paneVisible: boolean
   paneId: string
@@ -1978,6 +2122,7 @@ interface PaneScreensProps {
  * root for focus and keyboard commands, with its own unsaved-work key.
  */
 function PaneScreens({
+  controls,
   tab,
   paneVisible,
   paneId,
@@ -1998,12 +2143,14 @@ function PaneScreens({
     <>
       {several && active ? (
         <PaneTabStrip
+          {...controls}
           tabs={entries.map((entry) => {
             const option = screenOptions.find(
               (candidate) => candidate.value === entry.screen,
             )
             return {
               id: entry.id,
+              moves: paneTabMoves(tab, { paneId, tabId: entry.id }),
               label: option?.label ?? screenLabel(entry.screen, extPageTitles),
               icon: option?.icon ?? AppWindow,
             }
@@ -2027,8 +2174,11 @@ function PaneScreens({
               className={cn(
                 'flex min-h-0 min-w-0 flex-1 flex-col',
                 // Behind: laid out at full size (so its scroll and layout
-                // hold), never painted or reachable.
-                !shown && 'invisible absolute inset-0',
+                // hold), never painted or reachable. `invisible` is only
+                // inherited, so whatever sets itself to `visible` in there
+                // (the traces' time labels) would show through: opacity
+                // takes the whole page.
+                !shown && 'invisible absolute inset-0 opacity-0',
               )}
             >
               <ScreenBody
@@ -2045,64 +2195,5 @@ function PaneScreens({
         })}
       </div>
     </>
-  )
-}
-
-interface ConfigurationOverlayProps {
-  hasWorkspace?: boolean
-  theme: ThemePreference
-  onThemeChange: (next: ThemePreference) => void
-  onDirtyChange: (dirty: boolean) => void
-  tryNavigate: (action: () => void) => boolean
-  onClose: () => void
-}
-
-/**
- * Console settings in one modal over the workspace — never a tab screen (the
- * tab model rejects it; `screenForView` maps the route to null). The workspace
- * stays mounted underneath, so closing restores the panes exactly as they
- * were. Deep-linkable via `#/configuration` and its worker sub-routes.
- */
-export function ConfigurationOverlay({
-  hasWorkspace,
-  theme,
-  onThemeChange,
-  onDirtyChange,
-  tryNavigate,
-  onClose,
-}: ConfigurationOverlayProps) {
-  return (
-    <Dialog
-      open
-      // A full-page sheet has no "outside": a press on a worker form's
-      // portaled popup (a select's list, a menu) must not close settings.
-      // Back and Escape are the ways out.
-      disablePointerDismissal
-      onOpenChange={(open) => {
-        if (!open) onClose()
-      }}
-    >
-      <DialogContent
-        showCloseButton={false}
-        initialFocus={() =>
-          document.querySelector<HTMLElement>('[data-settings-focus-root]') ??
-          true
-        }
-        className="fixed inset-0 top-0 left-0 flex h-dvh max-h-none w-screen max-w-none translate-x-0 translate-y-0 flex-col gap-0 rounded-none bg-card p-0 ring-0 sm:max-w-none data-open:animate-none data-closed:animate-none"
-      >
-        <DialogTitle className="sr-only">Settings</DialogTitle>
-        <DialogDescription className="sr-only">
-          Configure the ADE and registered workers.
-        </DialogDescription>
-        <Configuration
-          hasWorkspace={hasWorkspace}
-          theme={theme}
-          onThemeChange={onThemeChange}
-          onDirtyChange={onDirtyChange}
-          tryNavigate={tryNavigate}
-          onClose={onClose}
-        />
-      </DialogContent>
-    </Dialog>
   )
 }

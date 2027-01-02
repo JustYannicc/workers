@@ -10,10 +10,12 @@ import {
   FileText,
   MessageSquareQuote,
   MessagesSquare,
+  Share,
   Sparkles,
   Trash2,
 } from '@iii-workers/icons'
 import {
+  type ReactNode,
   type RefObject,
   useContext,
   useEffect,
@@ -23,6 +25,7 @@ import {
   useState,
 } from 'react'
 import { FunctionCallCard } from '@/components/function-call/FunctionCallCard'
+import { HeldCallCard } from '@/components/function-call/HeldCallCard'
 import type { ObserverRegistration } from '@/components/observer-activity/model'
 import { ObserverActivityCard } from '@/components/observer-activity/ObserverActivityCard'
 import type { FilesystemAccessAction } from '@/components/permissions/FilesystemAccessPrompt'
@@ -41,6 +44,7 @@ import { Card, CardBody, CardHeader } from '@/components/ui/Surface'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { markChips } from '@/lib/attachments/chip-marks'
 import { isOffset } from '@/lib/attachments/placement'
+import type { HeldCall, HeldCallDecision } from '@/lib/backend/types'
 import {
   AskInSideChatContext,
   isSummaryPrompt,
@@ -49,11 +53,13 @@ import {
   splitQuotedMessage,
 } from '@/lib/chat-aside'
 import { copyTextToClipboard } from '@/lib/clipboard'
-import { FileMessageContext, useOpenMessageFile } from '@/lib/file-navigation'
+import { FileMessageContext } from '@/lib/file-navigation'
 import { BUILT_IN_CATALOG, harnessEntry } from '@/lib/harnesses'
 import { chipsDrawnIn, Markdown } from '@/lib/markdown'
+import { RepliesAsWrittenContext } from '@/lib/math/load'
 import { splitMessageBlocks } from '@/lib/message-blocks'
 import { entryIdOfMessage } from '@/lib/sessions/entry-mapper'
+import { canShareText, shareText } from '@/lib/share-text'
 import { invocationCommand, parseSlashInvocations } from '@/lib/slash-commands'
 import { JsonHighlight } from '@/lib/syntax'
 import {
@@ -62,18 +68,26 @@ import {
   formatTurnDuration,
 } from '@/lib/turn-summary'
 import { useExtMessageBlockRenderers } from '@/lib/ui-slots'
-import {
-  type AssistantMessage as AssistantMessageType,
-  CATALOG_MODEL_KEY_SEP,
-  type Message as MessageType,
-  type SubagentAppearance,
-  type SystemMessage as SystemMessageType,
-  type UserMessage as UserMessageType,
+import { useFileOpening } from '@/lib/use-file-opening'
+import type {
+  AssistantMessage as AssistantMessageType,
+  Message as MessageType,
+  SubagentAppearance,
+  SystemMessage as SystemMessageType,
+  UserMessage as UserMessageType,
 } from '@/types/chat'
 import { SUBAGENT_ICON_COMPONENTS } from './ActiveSubagentChips'
 import { AttachmentChip } from './AttachmentChip'
 import { BackgroundCallAttachment } from './background/BackgroundCallAttachment'
 import { CopyMessageButton, downloadReply } from './CopyMessageButton'
+import { HarnessSwitchLine, type SwitchReplies } from './HarnessSwitchLine'
+import { FreshSessionDivider } from './FreshSession'
+import {
+  SentByChatMessage,
+  SentByUnknownMessage,
+  SentByWorkerMessage,
+} from './chat-name/SentByChatMessage'
+import { TurnStoppedRow } from './chat-name/TurnStoppedRow'
 import { hasMemoryChip, MemoryChip } from './MemoryChip'
 import { ReplyPictures } from './MessagePicture'
 import { ModelDetailsPopover } from './ModelDetailsPopover'
@@ -81,8 +95,14 @@ import { ModelIdentityMeta, modelIdentityTitle } from './ModelIdentity'
 import { ModelMark } from './ModelMark'
 import { formatModelLabel, providerName } from './model-picker-presentation'
 import { PlacedChipsContext } from './PlacedChips'
-import { ReplyHarnessContext } from './reply-harness'
+import { ReplyActions, replyProse } from './ReplyActions'
+import {
+  ReplyHarnessContext,
+  replyModelName,
+  replyProvider,
+} from './reply-harness'
 import { SystemNotice } from './SystemNotice'
+import { SteerMark } from './steer-mark'
 import { ThoughtMessage } from './ThoughtMessage'
 import { UploadStatus } from './UploadStatus'
 import { useSmoothText } from './use-smooth-text'
@@ -111,6 +131,11 @@ interface MessageProps {
     decision: 'allow' | 'deny',
     namespace?: string,
     pendingAt?: number,
+  ) => Promise<void>
+  /** Answers the card of a call the harness holds itself. */
+  onAnswerHeldCall?: (
+    call: HeldCall,
+    decision: HeldCallDecision,
   ) => Promise<void>
   onAlwaysAllow?: (
     sessionId: string,
@@ -164,12 +189,20 @@ interface MessageProps {
   turnDurationMs?: number | null
   /** Files the turn's calls wrote, for the reply footer's chips. */
   changedFiles?: ChangedFile[]
+  /** The replies next to a harness switch, for the models its line names. */
+  switchReplies?: SwitchReplies
   /**
    * The conversation's session id, for chips whose original bytes live in
    * that session's attachment store. Absent on surfaces with no live session
    * (showcase, fixtures), where the chips stay display-only.
    */
   sessionId?: string
+  /** What the reader opened of the messages other chats sent, by id. */
+  messageFolds?: Map<string, boolean>
+  /** The reader is about to open or fold one of them. */
+  onMessageFold?: () => void
+  /** A jump is landing on this message: one that is folded opens. */
+  revealed?: boolean
 }
 
 export interface SpawnTaskContext {
@@ -192,6 +225,7 @@ function MessageBody({
   message,
   onResolveApproval,
   onAlwaysAllow,
+  onAnswerHeldCall,
   onResolveFilesystemAccess,
   onManageFilesystemAccess,
   workingDir,
@@ -201,36 +235,77 @@ function MessageBody({
   onLoadDetails,
   registration,
   observerNotification,
-  sessionId,
+  sessionId: chatId,
   spawnContext,
   agentName,
   showHeader,
   revealOnMount,
   turnDurationMs,
   changedFiles,
+  switchReplies,
+  messageFolds,
+  onMessageFold,
+  revealed,
 }: MessageProps) {
   switch (message.role) {
     case 'user':
       return message.notification ? (
-        <ObserverActivityCard
-          notification={message}
-          registration={registration}
-          defaultOpen={defaultOpenCalls}
-        />
+        <WithRuleMark notice={message}>
+          <ObserverActivityCard
+            notification={message}
+            registration={registration}
+            defaultOpen={defaultOpenCalls}
+          />
+        </WithRuleMark>
       ) : message.reaction ? (
         <ReactionTaskMessage message={message} />
       ) : message.spawn ? (
         <SpawnTaskMessage message={message} context={spawnContext} />
       ) : message.validation ? (
         <ValidationNudgeMessage message={message} />
+      ) : message.sender ? (
+        <>
+          {message.sender.kind === 'session' ? (
+            <SentByChatMessage
+              message={message}
+              sender={message.sender}
+              sessionId={sessionId}
+              folds={messageFolds}
+              onFold={onMessageFold}
+              revealed={revealed}
+            />
+          ) : message.sender.kind === 'unknown' ? (
+            <SentByUnknownMessage
+              message={message}
+              sessionId={sessionId}
+              folds={messageFolds}
+              onFold={onMessageFold}
+              revealed={revealed}
+            />
+          ) : (
+            <SentByWorkerMessage
+              message={message}
+              sender={message.sender}
+              sessionId={sessionId}
+              folds={messageFolds}
+              onFold={onMessageFold}
+              revealed={revealed}
+            />
+          )}
+          <ForkMarks messageId={message.id} />
+        </>
       ) : (
-        <UserMessage message={message} sessionId={sessionId} />
+        // Always there, so a mark that comes later mounts nothing again.
+        <div className="flex flex-col gap-1">
+          <SteerMark messageId={message.id} />
+          <UserMessage message={message} sessionId={chatId} />
+        </div>
       )
     case 'assistant':
       return (
         <AssistantMessage
           message={message}
-          sessionId={sessionId}
+          sessionId={chatId}
           copyText={copyText}
           agentName={agentName}
           showHeader={showHeader}
@@ -242,6 +317,17 @@ function MessageBody({
     case 'thought':
       return <ThoughtMessage message={message} />
     case 'function-call': {
+      const held = message.heldCall
+      if (held && onAnswerHeldCall) {
+        return (
+          <HeldCallCard
+            key={held.questionId}
+            messageId={message.id}
+            call={held}
+            onAnswer={(decision) => onAnswerHeldCall(held, decision)}
+          />
+        )
+      }
       const sessionId = message.sessionId
       const functionCallId = message.functionCallId
       let onApprove: (() => Promise<void>) | undefined
@@ -301,6 +387,7 @@ function MessageBody({
             onResolveFilesystemAccess={onResolveFilesystemAccessHandler}
             onManageFilesystemAccess={onManageFilesystemAccess}
             workingDir={workingDir}
+            askedBy={chatId && sessionId !== chatId ? sessionId : undefined}
           />
           {/* A call that left a shell or a monitor running (acp-agents §3.4, §4). */}
           <BackgroundCallAttachment functionCallId={functionCallId} />
@@ -309,23 +396,48 @@ function MessageBody({
     }
     case 'system':
       return message.kind === 'harness-switch' && message.harnessSwitch ? (
-        <HarnessSwitchDivider
-          from={message.harnessSwitch.from}
-          to={message.harnessSwitch.to}
+        <HarnessSwitchLine
+          {...message.harnessSwitch}
+          replies={switchReplies}
+          sentence={message.content}
+          sessionId={sessionId}
         />
+      ) : message.cleared ? (
+        <FreshSessionDivider />
+      ) : message.turnStopped ? (
+        <TurnStoppedRow by={message.turnStopped.by} sessionId={sessionId} />
       ) : message.kind === 'compaction' ? (
         <CompactionMarker message={message} />
       ) : message.kind === 'observer-fired' ? (
-        <ObserverActivityCard
-          record={message}
-          registration={registration}
-          notification={observerNotification}
-          defaultOpen={defaultOpenCalls}
-        />
+        <WithRuleMark notice={observerNotification}>
+          <ObserverActivityCard
+            record={message}
+            registration={registration}
+            notification={observerNotification}
+            defaultOpen={defaultOpenCalls}
+          />
+        </WithRuleMark>
       ) : (
         <SystemNotice message={message} />
       )
   }
+}
+
+/** The notice of a standing rule that joined the running turn has the mark of a message
+ *  that did. No other notice has one: the harness lists none. */
+function WithRuleMark({
+  notice,
+  children,
+}: {
+  notice: UserMessageType | undefined
+  children: ReactNode
+}) {
+  return (
+    <div className="flex flex-col gap-1">
+      {notice ? <SteerMark messageId={notice.id} side="start" /> : null}
+      {children}
+    </div>
+  )
 }
 
 /**
@@ -386,25 +498,14 @@ function CompactionMarker({ message }: { message: SystemMessageType }) {
   )
 }
 
-/** Where a conversation moved to another harness, named from the catalogue
- * (a harness it lacks reads as its id). */
-function HarnessSwitchDivider({ from, to }: { from: string; to: string }) {
+/** Who wrote a reply, by name. An agent worker puts its id on the message; the
+ * harness's own turns name nobody. */
+function useAuthor(
+  { agent }: AssistantMessageType,
+  agentName?: string,
+): string | undefined {
   const catalog = useContext(ReplyHarnessContext)?.catalog ?? BUILT_IN_CATALOG
-  const label = `Switched from ${harnessEntry(catalog, from).name} to ${harnessEntry(catalog, to).name}`
-  return (
-    // biome-ignore lint/a11y/useSemanticElements lint/a11y/useFocusableInteractive: a static, non-focusable separator that carries its label text, which an <hr> cannot hold
-    <div
-      // biome-ignore lint/a11y/useAriaPropsForRole: aria-valuenow is required of a focusable separator only
-      role="separator"
-      aria-label={label}
-      data-harness-switch=""
-      className="my-2 flex items-center gap-3"
-    >
-      <span className="flex-1 h-px bg-edge" aria-hidden="true" />
-      <span className="text-xs text-ink-faint">{label}</span>
-      <span className="flex-1 h-px bg-edge" aria-hidden="true" />
-    </div>
-  )
+  return agent ? harnessEntry(catalog, agent).name : agentName
 }
 
 export { parseNotification } from '@/components/observer-activity/model'
@@ -690,10 +791,11 @@ function UserMessage({
   if (sideReplies && isSummaryPrompt(message.content)) {
     return (
       <article
-        className="chat-message flex justify-end"
+        className="chat-message relative flex justify-end"
         data-message-role="user"
         data-summary-prompt=""
       >
+        <SpeakerHeading>You</SpeakerHeading>
         <span className="inline-flex items-center gap-1.5 font-sans text-xs text-ink-faint">
           <Sparkles aria-hidden className="size-4 shrink-0" />
           Asked for a summary
@@ -703,9 +805,10 @@ function UserMessage({
   }
   return (
     <article
-      className="chat-message group flex flex-col items-end gap-2"
+      className="chat-message group relative flex flex-col items-end gap-2"
       data-message-role="user"
     >
+      <SpeakerHeading>You</SpeakerHeading>
       {quoted && sideQuotes ? (
         <Pressable
           onClick={() => sideQuotes.jump(quoted.quote)}
@@ -832,6 +935,7 @@ function AssistantMessage({
   revealOnMount?: boolean
   turnDurationMs?: number | null
   changedFiles?: ChangedFile[]
+  switchReplies?: SwitchReplies
 }) {
   const generating = !!message.streaming
   const pictures = message.pictures ?? []
@@ -851,6 +955,7 @@ function AssistantMessage({
   const copySource = copyText ?? (message.content || undefined)
   const quoted = sideChat?.quotedIds.has(message.id) === true
   const replyProviderId = message.provider || replyProvider(message.model)
+  const author = useAuthor(message, agentName)
   // A side chat's summary reply (`side_chat_summaries`): the summary card.
   const sideReplies = useContext(SideChatRepliesContext)
   if (
@@ -861,29 +966,29 @@ function AssistantMessage({
   ) {
     return (
       <SummaryCard
-        text={message.content}
+        message={message}
+        sessionId={sessionId}
         bringBackLabel={sideReplies.bringBackLabel}
         onBringBack={() => sideReplies.bringBack(message.content)}
       />
     )
   }
+  const speaker = message.agent || agentName || 'Agent'
   return (
     <article
-      className="chat-message group flex flex-col gap-2"
+      className="chat-message group relative flex flex-col gap-2"
       data-message-role="assistant"
       data-continuation={showHeader ? undefined : ''}
     >
+      {showHeader ? null : <SpeakerHeading>{speaker}</SpeakerHeading>}
       {showHeader || hasMemoryChip(message.memory) || quoted ? (
         <header className="chat-agent-header flex flex-wrap items-center font-sans">
           {showHeader ? (
             <>
-              {/* An agent worker names itself on the message; the harness's own
- turns do not. Fall back to the session's configured profile
- name, then to the literal "Agent" — a model id is not a name,
- since two agents can run the same model. */}
-              <span className="chat-agent-name">
-                {message.agent || agentName || 'Agent'}
-              </span>
+              {/* Without an agent's name the session's configured profile
+ stands in, then the literal "Agent" — a model id is not a name, since
+ two agents can run the same model. */}
+              <h3 className="chat-agent-name">{author || 'Agent'}</h3>
               {message.model ? (
                 <ReplyModel
                   model={message.model}
@@ -905,7 +1010,10 @@ function AssistantMessage({
         </header>
       ) : null}
       {message.content || !pictures.length ? (
-        <div className="chat-prose min-w-0 pr-1">
+        <div
+          className="chat-prose min-w-0 pr-1"
+          {...replyProse(message.id, message.content)}
+        >
           {message.content ? (
             <StreamingMarkdown
               content={message.content}
@@ -934,6 +1042,7 @@ function AssistantMessage({
           <ReplyFooter
             message={message}
             copySource={copySource}
+            sessionId={sessionId}
             agentName={agentName}
             turnDurationMs={turnDurationMs}
             changedFiles={changedFiles ?? []}
@@ -946,30 +1055,41 @@ function AssistantMessage({
 }
 
 /**
+ * Who speaks, as a heading a screen reader can go through the chat by. Not seen
+ * and not copied; where the name is drawn, that is the heading.
+ */
+function SpeakerHeading({ children }: { children: string }) {
+  return <h3 className="sr-only select-none">{children}</h3>
+}
+
+/**
  * A side chat's summary for its conversation (chat-projects §2.3.2): a card
  * titled "Summary for the main chat", with "Bring back" and "Copy".
  */
 function SummaryCard({
-  text,
+  message,
+  sessionId,
   bringBackLabel,
   onBringBack,
 }: {
-  text: string
+  message: AssistantMessageType
+  sessionId?: string
   bringBackLabel: string
   onBringBack: () => void
 }) {
   const [copied, setCopied] = useState(false)
+  const text = message.content
   return (
     <article
       className="chat-message flex flex-col gap-2 rounded-xl bg-card px-3.5 py-3 ring-1 ring-card-edge"
       data-message-role="assistant"
       data-side-chat-summary=""
     >
-      <header className="flex items-center gap-1.5 font-sans text-xs font-medium text-ink-faint">
+      <h3 className="flex items-center gap-1.5 font-sans text-xs font-medium text-ink-faint">
         <Sparkles aria-hidden className="size-4 shrink-0" />
         Summary for the main chat
-      </header>
-      <div className="chat-prose min-w-0">
+      </h3>
+      <div className="chat-prose min-w-0" {...replyProse(message.id, text)}>
         <Markdown>{text}</Markdown>
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
@@ -1000,6 +1120,9 @@ function SummaryCard({
           )}
           {copied ? 'Copied' : 'Copy'}
         </Button>
+        {sessionId ? (
+          <ReplyActions message={message} sessionId={sessionId} />
+        ) : null}
       </div>
     </article>
   )
@@ -1052,7 +1175,7 @@ function ChangedFileChip({
   onOpen?: (path: string) => void
 }) {
   const Icon =
-    file.kind === 'delete'
+    file.kind === 'delete' && !file.uncertain
       ? Trash2
       : (FILE_CHIP_ICONS.find(([pattern]) => pattern.test(file.name))?.[1] ??
         FileIcon)
@@ -1063,11 +1186,16 @@ function ChangedFileChip({
           <Pressable
             className="chat-reply-chip"
             data-reply-file={file.path}
-            data-kind={file.kind}
+            data-kind={file.uncertain ? undefined : file.kind}
             onClick={() => onOpen?.(file.path)}
           >
             <Icon aria-hidden className="size-4 shrink-0 text-ink-faint" />
             <span className="chat-reply-chip__name">{file.name}</span>
+            {file.uncertain ? (
+              <span className="shrink-0 text-xs text-ink-faint">
+                may have changed
+              </span>
+            ) : null}
             {file.additions > 0 ? (
               <span className="chat-reply-chip__stat" data-sign="plus">
                 +{file.additions}
@@ -1095,12 +1223,14 @@ function ChangedFileChip({
 function ReplyFooter({
   message,
   copySource,
+  sessionId,
   agentName,
   turnDurationMs,
   changedFiles,
 }: {
   message: AssistantMessageType
   copySource?: string | (() => string)
+  sessionId?: string
   agentName?: string
   turnDurationMs: number | null
   changedFiles: ChangedFile[]
@@ -1108,17 +1238,22 @@ function ReplyFooter({
   useDateTimeFormat()
   const sideChat = useContext(AskInSideChatContext)
   const sideReplies = useContext(SideChatRepliesContext)
+  const author = useAuthor(message, agentName)
   const fork = sideChat?.fork
   const forkHere = fork ? () => fork(entryIdOfMessage(message.id)) : undefined
-  const openFile = useOpenMessageFile()
+  const { open: openFile, feedback } = useFileOpening()
   const [showAllFiles, setShowAllFiles] = useState(false)
   const visible = showAllFiles
     ? changedFiles
     : changedFiles.slice(0, VISIBLE_FILE_CHIPS)
   const folded = showAllFiles ? [] : changedFiles.slice(VISIBLE_FILE_CHIPS)
+  const fileLabel = (file: ChangedFile) =>
+    file.uncertain ? `${file.path} (may have changed)` : file.path
   const foldedAdditions = folded.reduce((n, f) => n + f.additions, 0)
   const foldedDeletions = folded.reduce((n, f) => n + f.deletions, 0)
-  const open = openFile ? (path: string) => void openFile({ path }) : undefined
+  const open = openFile
+    ? (path: string) => openFile({ path, inFolder: true })
+    : undefined
   return (
     <footer className="chat-reply-footer" data-reply-footer="">
       <span className="chat-reply-meta" data-reply-meta="">
@@ -1151,6 +1286,9 @@ function ReplyFooter({
           />
           <TooltipContent side="top">Copy reply</TooltipContent>
         </Tooltip>
+      ) : null}
+      {sessionId && message.content ? (
+        <ReplyActions message={message} sessionId={sessionId} />
       ) : null}
       {forkHere ? (
         // Next to Copy on wide screens; in the menu on phones (§2.3.1).
@@ -1208,12 +1346,18 @@ function ReplyFooter({
                 sideChat.ask({
                   messageId: message.id,
                   text: message.content,
-                  agent: message.agent || agentName,
+                  agent: author,
                 })
               }
             >
               <MessageSquareQuote aria-hidden />
               Ask about this in side chat
+            </ChatMenuItem>
+          ) : null}
+          {message.content && canShareText() ? (
+            <ChatMenuItem onClick={() => void shareText(message.content)}>
+              <Share aria-hidden />
+              Share…
             </ChatMenuItem>
           ) : null}
           <ChatMenuItem onClick={() => downloadReply(message)}>
@@ -1255,10 +1399,11 @@ function ReplyFooter({
             }
           />
           <TooltipContent side="top">
-            {folded.map((f) => f.path).join('\n')}
+            {folded.map(fileLabel).join('\n')}
           </TooltipContent>
         </Tooltip>
       ) : null}
+      {feedback}
     </footer>
   )
 }
@@ -1300,6 +1445,7 @@ function StreamingMarkdown({
   onRevealingChange?: (revealing: boolean) => void
 }) {
   const surfaceRef = useRef<HTMLDivElement>(null)
+  const asWritten = useContext(RepliesAsWrittenContext)
   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
   // Tokens arrive in bursts; the reader sees one steady pace instead. A
   // reply that landed whole is written out the same way.
@@ -1398,6 +1544,7 @@ function StreamingMarkdown({
       data-streaming={live || undefined}
     >
       <Markdown
+        formulas={!asWritten}
         streaming={live}
         className="max-sm:[&_ol]:text-base max-sm:[&_p]:text-base max-sm:[&_ul]:text-base"
       >
@@ -1407,11 +1554,6 @@ function StreamingMarkdown({
   )
 }
 
-/**
- * The provider that served a reply, from its model id's first segment
- * (`openrouter/aion-labs/aion-3.5` → `openrouter`), so the reply wears that
- * provider's logo rather than a letter tile. `null` for a bare model id.
- */
 /**
  * Who answered, in the header: the model's name, the provider that served
  * it and how it is paid for; the raw id stays in the tooltip.
@@ -1468,28 +1610,4 @@ function ReplyModel({
       </ModelDetailsPopover>
     </span>
   )
-}
-
-/** The model half of a reply's model id (`openrouter/aion-labs/aion-3.5` →
- *  `aion-3.5`, `openai-codex::gpt-5` → `gpt-5`). */
-export function replyModelName(
-  model: string,
-  providerId: string | null,
-): string {
-  const keyed = model.split(CATALOG_MODEL_KEY_SEP)
-  const bare =
-    keyed.length > 1 ? keyed.slice(1).join(CATALOG_MODEL_KEY_SEP) : model
-  const withoutProvider =
-    providerId && bare.startsWith(`${providerId}/`)
-      ? bare.slice(providerId.length + 1)
-      : bare
-  return withoutProvider.split('/').at(-1) || withoutProvider
-}
-
-export function replyProvider(model: string | null | undefined): string | null {
-  // A catalog key (`anthropic::claude-…`) names its provider before the `::`.
-  const keyed = model?.indexOf(CATALOG_MODEL_KEY_SEP) ?? -1
-  if (model && keyed > 0) return model.slice(0, keyed)
-  const slash = model?.indexOf('/') ?? -1
-  return model && slash > 0 ? model.slice(0, slash) : null
 }

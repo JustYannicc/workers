@@ -1,4 +1,4 @@
-import type { BuildContext, BuildResult, Plugin } from 'esbuild'
+import type { BuildContext, BuildResult, Metafile, Plugin } from 'esbuild'
 import type { LintWorkerUiOptions } from './lint-worker-ui.mjs'
 
 /** The six specifiers the console's import map serves; never bundled. */
@@ -25,9 +25,34 @@ export function checkTokens(
   options?: { strict?: boolean; known?: readonly string[] },
 ): Array<{ name: string; uses: number }>
 
+/** Page body entry → files (from `ui/`) and package names it may share. */
+export type PageModules = Record<string, readonly string[]>
+
+type Outputs = Metafile['outputs']
+
+/** One message per script that loads a page's body, or other body, with unlisted modules in common with it. */
+export function sharedModuleProblems(
+  files: ReadonlyArray<readonly [name: string, text: string]>,
+  options: { scope: string; outputs: Outputs; pageModules: PageModules },
+): string[]
+
+/** The scripts that load a page's body, with the body's hash as a last comment. */
+export function stampPageModules(
+  files: ReadonlyArray<readonly [name: string, text: string]>,
+  options: { scope: string; outputs: Outputs; pageModules: PageModules },
+): { stamped: Array<[name: string, text: string]>; problems: string[] }
+
 export interface BuildWorkerUiOptions extends ScopeOptions {
   /** Default `['page.tsx', 'styles.css']`. */
   entryPoints?: string[]
+  /**
+   * Page bodies that load when the page opens (`pageFromModule`), each with the
+   * modules it may have in common with the scripts that load it, and with
+   * other bodies:
+   * `{ 'page-body.tsx': ['src/lib/rpc.ts', 'zod'] }`. Each is built like an
+   * entry point; an unlisted common module fails the build.
+   */
+  pageModules?: PageModules
   /** Default `'dist'`. */
   outdir?: string
   /** Paths resolve against this; default `process.cwd()` (the `ui/` dir). Pass `import.meta.dirname` when invoked from elsewhere. */
@@ -40,6 +65,14 @@ export interface BuildWorkerUiOptions extends ScopeOptions {
   strictTokens?: boolean
   /** Design-rule lint of the source after a non-watch build (see lint-worker-ui). `false` skips it. Default `{}`. */
   lint?: false | Pick<LintWorkerUiOptions, 'strict' | 'disable' | 'allow'>
+  /**
+   * Compile the page with the React Compiler. Default `false`. `files` are the
+   * files or folders to compile, from `root`; default all of the worker's own.
+   * `leftOut` is the number of places it is known to leave out: the build
+   * fails when there are more. Text that depends on the clock or the date format has to go
+   * through `useLive`/`LiveText` first (README, *React Compiler*).
+   */
+  reactCompiler?: boolean | { files?: readonly string[]; leftOut?: number }
   plugins?: Plugin[]
   extraExternal?: readonly string[]
   define?: Record<string, string>

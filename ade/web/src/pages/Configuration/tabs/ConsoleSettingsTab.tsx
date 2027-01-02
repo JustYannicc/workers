@@ -1,5 +1,12 @@
 import { ArrowUpRight } from '@iii-workers/icons'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+} from 'react'
 import { AutocompactDialog } from '@/components/chat/AutocompactDialog'
 import { ClaudeAccountsDialog } from '@/components/chat/ClaudeAccountsDialog'
 import { FullModeConfirmDialog } from '@/components/permissions/FullModeConfirmDialog'
@@ -26,8 +33,12 @@ import { Switch } from '@/components/shadcn/switch'
 import { Pressable } from '@/components/ui/Pressable'
 import { useChatProjects } from '@/hooks/use-chat-projects'
 import { useChatSettings } from '@/hooks/use-chat-settings'
-import { useFunctionsCatalog } from '@/hooks/use-functions-catalog'
+import {
+  loadFunctionsCatalog,
+  useFunctionsCatalog,
+} from '@/hooks/use-functions-catalog'
 import { hashForWorkersConfiguration } from '@/hooks/use-hash-route'
+import { TOUCH_FIRST_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import { useTabLimit } from '@/hooks/use-tab-limit'
 import type { ThemePreference } from '@/hooks/use-theme'
 import {
@@ -50,16 +61,25 @@ import {
   saveCompletionBellEnabled,
   subscribeCompletionBellPreference,
 } from '@/lib/completion-bell'
+import { saveComposerChoice, useComposerChoice } from '@/lib/composer-choice'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
+import {
+  setTroubleWarnings,
+  useDisabledTroubleKinds,
+} from '@/lib/machine-trouble'
 import {
   type NewChatMode,
   saveNewChatMode,
   useNewChatMode,
 } from '@/lib/new-chat-mode'
 import { requestOnboardingWizard } from '@/lib/onboarding/open'
+import { useOpenItemsHere } from '@/lib/open-item'
+import { requestPaletteOpen } from '@/lib/palette/open-request'
 import { filterAllowlistCandidates } from '@/lib/permissions/allowlist-filter'
+import { setSavedCopyOn, useSavedCopyOn } from '@/lib/saved-copy/setting'
 import { type SendKey, saveSendKey, useSendKey } from '@/lib/send-key'
+import { setTimeZoneTold, useTimeZoneTold } from '@/lib/time-zone'
 import {
   loadUiSoundsEnabled,
   playUiSound,
@@ -72,11 +92,32 @@ import {
   SettingsRow,
   SettingsSection,
 } from '../components/primitives'
-import { GENERAL_ANCHOR } from '../lib/general-settings-index'
+import { GENERAL_ANCHOR, MACHINE_WARNINGS } from '../lib/general-settings-index'
+import { AppearanceRows } from './AppearanceRows'
+import { CarryOnRow } from './CarryOnRow'
+import { AfterRestartRow } from './AfterRestartRow'
+import { AskProjectRow } from './AskProjectRow'
 import { DateTimeRows } from './DateTimeRows'
+import { FollowUpRow } from './FollowUpRow'
 import { HarnessesSection } from './HarnessesSection'
+import { PrivacySection } from './PrivacySection'
+import { ModelPickerRow } from './ModelPickerRow'
+import { NewChatsSection } from './NewChatsSection'
+import { NextPromptRow } from './NextPromptRow'
+import { ProjectsFolderRow } from './ProjectsFolderRow'
 import { SkipPermissionsRow } from './SkipPermissionsRow'
 import { TerminalSessionsRow } from './TerminalSessionsRow'
+import { WorktreeRows } from './WorktreeRows'
+
+// They come with this page and not with the console: most visits never open it.
+const DiffsSection = lazy(() =>
+  import('./DiffsSection').then((module) => ({ default: module.DiffsSection })),
+)
+const RepositoriesSection = lazy(() =>
+  import('./RepositoriesSection').then((module) => ({
+    default: module.RepositoriesSection,
+  })),
+)
 
 // Provider credentials + settings live in the llm-router configuration entry.
 const HARNESS_CONFIG_HASH = hashForWorkersConfiguration('llm-router')
@@ -156,9 +197,7 @@ export function ConsoleSettingsTab({
   const chatCaps = useChatCapabilities(realBackend)
   const chatProjects = useChatProjects(realBackend)
   const chatSettings = useChatSettings(realBackend)
-  const [projectDialog, setProjectDialog] = useState<{
-    project: ChatProject | null
-  } | null>(null)
+  const [editingProject, setEditingProject] = useState<ChatProject | null>(null)
   const [descriptionsError, setDescriptionsError] = useState<string | null>(
     null,
   )
@@ -170,8 +209,15 @@ export function ConsoleSettingsTab({
   // also has the chat settings, where the global value is written.
   const [autocompactOpen, setAutocompactOpen] = useState(false)
   const newChatMode = useNewChatMode()
+  const savedCopyOn = useSavedCopyOn()
+  const [savedCopyFailed, setSavedCopyFailed] = useState(false)
   const sendKey = useSendKey()
+  const [{ openItemsHere }, setOpenItems] = useOpenItemsHere()
+  const disabledWarnings = useDisabledTroubleKinds()
+  const timeZoneTold = useTimeZoneTold()
+  const composer = useComposerChoice()
   const sendKeyOptions = useMemo(buildSendKeyOptions, [])
+  const touchFirst = useMediaQuery(TOUCH_FIRST_QUERY)
 
   // Deployment defaults from the approval-gate configuration entry (single source).
   const [defaultMode, setDefaultMode] = useState<PermissionMode>('manual')
@@ -302,6 +348,9 @@ export function ConsoleSettingsTab({
   const allowlistSet = useMemo(() => new Set(allowlist), [allowlist])
 
   const { functionEntries } = useFunctionsCatalog(getDefaultBackend().id)
+  useEffect(() => {
+    void loadFunctionsCatalog()
+  }, [])
   const allowlistCandidates = useMemo(
     () => filterAllowlistCandidates(functionEntries),
     [functionEntries],
@@ -310,7 +359,11 @@ export function ConsoleSettingsTab({
 
   return (
     <SettingsPageBody>
-      <SettingsSection id={GENERAL_ANCHOR.appearance} title="Appearance">
+      <SettingsSection
+        id={GENERAL_ANCHOR.appearance}
+        title="Appearance"
+        description="Kept on this device. Date and time formats count for everyone."
+      >
         <SettingsList>
           <SettingsRow
             id={GENERAL_ANCHOR.theme}
@@ -340,9 +393,22 @@ export function ConsoleSettingsTab({
               </Select>
             }
           />
+          <AppearanceRows />
           <DateTimeRows />
+          <ModelPickerRow />
         </SettingsList>
       </SettingsSection>
+
+      <Suspense fallback={<div className="min-h-[34rem]" />}>
+        <DiffsSection />
+
+        <RepositoriesSection
+          chatSettings={chatSettings}
+          projects={chatProjects.projects}
+          onOpenProject={(project) => setProjectDialog({ project })}
+        />
+      </Suspense>
+      <PrivacySection />
 
       <SettingsSection
         id={GENERAL_ANCHOR.notifications}
@@ -393,15 +459,43 @@ export function ConsoleSettingsTab({
         </SettingsList>
       </SettingsSection>
 
+      <SettingsSection
+        id={GENERAL_ANCHOR.machineWarnings}
+        title="Machine warnings"
+        description="Show warnings about the engine’s machine on this device."
+      >
+        <SettingsList>
+          {MACHINE_WARNINGS.map(({ kind, label, anchor }) => (
+            <SettingsRow
+              key={kind}
+              id={anchor}
+              label={label}
+              layout="inline"
+              control={
+                <Switch
+                  aria-label={label}
+                  checked={!disabledWarnings.includes(kind)}
+                  onCheckedChange={(checked) =>
+                    setTroubleWarnings([kind], checked)
+                  }
+                />
+              }
+            />
+          ))}
+        </SettingsList>
+      </SettingsSection>
+
       <HarnessesSection onClose={onClose} />
+
+      <NewChatsSection />
 
       <SettingsSection id={GENERAL_ANCHOR.chat} title="Chat">
         <ProjectDialog
-          open={projectDialog !== null}
+          open={editingProject !== null}
           onOpenChange={(open) => {
-            if (!open) setProjectDialog(null)
+            if (!open) setEditingProject(null)
           }}
-          project={projectDialog?.project ?? null}
+          project={editingProject}
           projects={chatProjects.projects}
           conversations={ctx?.conversations ?? []}
         />
@@ -427,7 +521,7 @@ export function ConsoleSettingsTab({
                   {chatProjects.projects.map((project) => (
                     <li key={project.id}>
                       <Pressable
-                        onClick={() => setProjectDialog({ project })}
+                        onClick={() => setEditingProject(project)}
                         aria-label={`Edit project ${project.name}`}
                         className="flex min-h-11 w-full items-center gap-2.5 rounded-md px-2 text-left hover:bg-surface-hover"
                       >
@@ -445,9 +539,11 @@ export function ConsoleSettingsTab({
                     <Button
                       type="button"
                       variant="outline"
-                      onClick={() => setProjectDialog({ project: null })}
+                      onClick={() =>
+                        requestPaletteOpen({ page: 'add-project' })
+                      }
                     >
-                      New project
+                      Add project
                     </Button>
                   </li>
                 </ul>
@@ -473,6 +569,10 @@ export function ConsoleSettingsTab({
           {/* Beside the accounts: Claude Code's other setting
               (claude-code-skip-permissions §5). */}
           <SkipPermissionsRow />
+          <CarryOnRow />
+          <WorktreeRows />
+          <NextPromptRow />
+          <ProjectsFolderRow />
           <TerminalSessionsRow />
           {chatCaps.autocompact && chatCaps.chatSettings ? (
             <SettingsRow
@@ -531,11 +631,11 @@ export function ConsoleSettingsTab({
           <SettingsRow
             id={GENERAL_ANCHOR.sendKey}
             label="Send messages with"
-            description={
+            description={`${
               sendKey === 'enter'
                 ? 'Enter sends; Shift + Enter adds a new line.'
                 : `${sendKeyOptions.find((option) => option.value === sendKey)?.label} sends; Enter adds a new line.`
-            }
+            }${touchFirst ? ' On the on-screen keyboard, Return adds a new line.' : ''}`}
             control={
               <Select
                 value={sendKey}
@@ -556,6 +656,50 @@ export function ConsoleSettingsTab({
                   ))}
                 </SelectContent>
               </Select>
+            }
+          />
+          <SettingsRow
+            id={GENERAL_ANCHOR.openItems}
+            label="Open pull requests and issues here"
+            description="A click on one opens it beside the chat, where a service you are signed in at has it. Cmd or Ctrl and a click opens the website."
+            layout="inline"
+            control={
+              <Switch
+                aria-label="Open pull requests and issues here"
+                checked={openItemsHere}
+                onCheckedChange={(openItemsHere) =>
+                  setOpenItems({ openItemsHere })
+                }
+              />
+            }
+          />
+          <SettingsRow
+            id={GENERAL_ANCHOR.timeZone}
+            label="Tell agents your time zone"
+            description="This browser's time zone, a rough location, goes with your messages, so that the agent knows which day it is for you. When off, it goes by UTC."
+            layout="inline"
+            control={
+              <Switch
+                aria-label="Tell agents your time zone"
+                checked={timeZoneTold}
+                onCheckedChange={setTimeZoneTold}
+              />
+            }
+          />
+          <FollowUpRow />
+          <AfterRestartRow />
+          <SettingsRow
+            id={GENERAL_ANCHOR.composer}
+            label="Rich text composer"
+            description="Try the new message box. It shows bold, headings, lists and code as you type. Unsent messages stay when you switch."
+            control={
+              <Switch
+                aria-label="Rich text composer"
+                checked={composer === 'rich'}
+                onCheckedChange={(on) =>
+                  saveComposerChoice(on ? 'rich' : 'classic')
+                }
+              />
             }
           />
         </SettingsList>
@@ -682,6 +826,31 @@ export function ConsoleSettingsTab({
                   ))}
                 </SelectContent>
               </Select>
+            }
+          />
+          <AskProjectRow />
+          <SettingsRow
+            id={GENERAL_ANCHOR.savedCopy}
+            label="Last chats while connecting"
+            meta={
+              savedCopyFailed ? (
+                <span role="alert">
+                  This browser could not save your choice. Chat saving is still{' '}
+                  {savedCopyOn ? 'on' : 'off'}.
+                </span>
+              ) : undefined
+            }
+            description="Keeps the chat list and the end of your last ten chats in this browser, the chats as text and for up to 7 days, and shows them until the engine answers. Turning it off deletes that copy."
+            layout="inline"
+            control={
+              <Switch
+                aria-label="Last chats while connecting"
+                checked={savedCopyOn}
+                onCheckedChange={(on) => {
+                  setSavedCopyFailed(false)
+                  void setSavedCopyOn(on).catch(() => setSavedCopyFailed(true))
+                }}
+              />
             }
           />
           <SettingsRow

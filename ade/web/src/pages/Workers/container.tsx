@@ -1,4 +1,4 @@
-import { copyText, errorMessage } from '@iii-dev/console-ui/format'
+import { copyText, errorCode, errorMessage } from '@iii-dev/console-ui/format'
 import {
   useContainerNarrow,
   useDateTimeFormat,
@@ -20,20 +20,29 @@ import { Badge } from '@/components/shadcn/badge'
 import { Button } from '@/components/shadcn/button'
 import {
   DropdownMenu,
-  DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/shadcn/dropdown-menu'
-import {
-  Tabs,
-  TabsContent,
-  TabsList,
-  TabsTrigger,
-} from '@/components/shadcn/tabs'
+import { TabsTrigger } from '@/components/shadcn/tabs'
 import { AnsiText } from '@/components/ui/AnsiText'
 import { IconButton } from '@/components/ui/IconButton'
-import { StatusBar, Toolbar } from '@/components/ui/Toolbar'
-import { cn } from '@/lib/utils'
+import { PrivateText } from '@/components/ui/PrivateText'
+import { Toolbar } from '@/components/ui/Toolbar'
+import {
+  LogFollowButton,
+  LogStatusBar,
+  WorkerMenu,
+  WorkerStateBadge,
+  WorkerTabs,
+  WorkerTabsContent,
+  WorkerTabsList,
+  WorkerUpdateBadge,
+} from '@/components/ui/WorkersPageParts'
+import {
+  askOnReturn,
+  isConnectionGone,
+  isConnectionLost,
+} from '@/lib/engine-return'
 import type { PageCommandsApi } from '@/types/injectable-ui'
 import { Empty, Notice, SearchBox } from './components/kit'
 import { WorkerSurface } from './components/WorkerSurface'
@@ -270,19 +279,11 @@ export function ContainerView({
         <div className="wk-identity">
           <div className="wk-title-row">
             <h2 className="wk-title">{name}</h2>
-            <Badge
-              variant={tone.badge === 'alert' ? 'destructive' : 'secondary'}
-              className={cn('wk-badge font-inter', `wk-badge-${tone.badge}`)}
-            >
+            <WorkerStateBadge tone={tone.badge}>
               {container.state}
-            </Badge>
+            </WorkerStateBadge>
             {newer ? (
-              <Badge
-                variant="outline"
-                className="wk-machine border-border bg-muted text-ok"
-              >
-                {newer} available
-              </Badge>
+              <WorkerUpdateBadge>{newer} available</WorkerUpdateBadge>
             ) : null}
           </div>
           {compactContext ? null : metadata}
@@ -290,7 +291,6 @@ export function ContainerView({
         <div className="wk-actions">
           <Button
             variant="ghost"
-            className="wk-press"
             disabled={actions.busy}
             onClick={() => void lifecycle('restart')}
           >
@@ -300,9 +300,9 @@ export function ContainerView({
           {running ? (
             <Button
               variant="ghost"
-              className="wk-press"
               disabled={actions.busy}
               onClick={() => void lifecycle('down')}
+              data-iii-must-show="stop"
             >
               <Square data-icon="inline-start" />
               Stop
@@ -310,7 +310,6 @@ export function ContainerView({
           ) : (
             <Button
               variant="outline"
-              className="wk-press"
               disabled={actions.busy}
               onClick={() => void lifecycle('up')}
             >
@@ -326,7 +325,7 @@ export function ContainerView({
                 </IconButton>
               }
             />
-            <DropdownMenuContent align="end" className="wk-menu">
+            <WorkerMenu align="end">
               <DropdownMenuItem
                 variant="destructive"
                 disabled={actions.busy}
@@ -335,7 +334,7 @@ export function ContainerView({
                 <Trash2 aria-hidden />
                 Remove from project
               </DropdownMenuItem>
-            </DropdownMenuContent>
+            </WorkerMenu>
           </DropdownMenu>
         </div>
       </div>
@@ -352,7 +351,6 @@ export function ContainerView({
           action={
             <Button
               variant="outline"
-              className="wk-press"
               disabled={actions.busy}
               onClick={() => void lifecycle('restart')}
             >
@@ -374,12 +372,8 @@ export function ContainerView({
         relationships
       )}
 
-      <Tabs
-        value={tab}
-        onValueChange={(next) => setTab(next as Tab)}
-        className="wk-tabs"
-      >
-        <TabsList variant="line" aria-label={name} className="wk-tablist">
+      <WorkerTabs value={tab} onValueChange={(next) => setTab(next as Tab)}>
+        <WorkerTabsList aria-label={name}>
           <TabsTrigger ref={logTabRef} value="log">
             Log
           </TabsTrigger>
@@ -408,11 +402,11 @@ export function ContainerView({
           {connected ? (
             <TabsTrigger value="functions">Functions</TabsTrigger>
           ) : null}
-        </TabsList>
-        <TabsContent value="log" className="wk-tab">
+        </WorkerTabsList>
+        <WorkerTabsContent value="log">
           <LogTab api={api} name={name} logPath={container.log_path} />
-        </TabsContent>
-        <TabsContent value="source" className="wk-tab">
+        </WorkerTabsContent>
+        <WorkerTabsContent value="source">
           {declared ? (
             <SourceTab
               api={api}
@@ -429,13 +423,13 @@ export function ContainerView({
               description={`${name} runs, but the compose file does not declare it.`}
             />
           )}
-        </TabsContent>
+        </WorkerTabsContent>
         {connected ? (
-          <TabsContent value="functions" className="wk-tab">
+          <WorkerTabsContent value="functions">
             <WorkerSurface name={name} />
-          </TabsContent>
+          </WorkerTabsContent>
         ) : null}
-        <TabsContent value="settings" className="wk-tab">
+        <WorkerTabsContent value="settings">
           <SettingsTab
             api={api}
             compact={compactContext}
@@ -489,13 +483,13 @@ export function ContainerView({
             }}
             onRemove={() => void remove()}
           />
-        </TabsContent>
-      </Tabs>
+        </WorkerTabsContent>
+      </WorkerTabs>
     </div>
   )
 }
 
-function LogTab({
+export function LogTab({
   api,
   name,
   logPath,
@@ -569,7 +563,10 @@ function LogTab({
     void (async () => {
       while (!cancelled && cursor.current) {
         try {
-          const result = await api.logs(name, cursor.current, 0, WAIT_MS)
+          const from = cursor.current
+          const result = await askOnReturn(() =>
+            api.logs(name, from, 0, WAIT_MS),
+          )
           if (cancelled) return
           const own = result.containers.find((c) => c.container === name)
           if (own?.cursor) cursor.current = own.cursor
@@ -578,6 +575,12 @@ function LogTab({
               [...(prev ?? []), ...withIds(own.entries)].slice(-KEEP),
             )
         } catch (cause) {
+          // A long break can outlast the SDK timeout. Keep the same cursor.
+          if (
+            isConnectionLost(cause) ||
+            (isConnectionGone() && errorCode(cause) === 'TIMEOUT')
+          )
+            continue
           if (!cancelled) setError(errorMessage(cause))
           return
         }
@@ -607,16 +610,15 @@ function LogTab({
         aria-label={`${name} log`}
         end={
           <>
-            <Button
+            <LogFollowButton
               variant="ghost"
-              className="wk-follow wk-press"
               aria-pressed={follow}
               aria-label="Follow the log"
               onClick={() => setFollow((on) => !on)}
             >
               <ArrowDownToLine />
               <span className="wk-follow-label">Follow</span>
-            </Button>
+            </LogFollowButton>
             <IconButton
               label={copied ? 'Log copied' : 'Copy log'}
               variant="ghost"
@@ -669,11 +671,7 @@ function LogTab({
           headline="The log is unavailable"
           detail={error}
           action={
-            <Button
-              variant="outline"
-              className="wk-press"
-              onClick={() => setAttempt((n) => n + 1)}
-            >
+            <Button variant="outline" onClick={() => setAttempt((n) => n + 1)}>
               Retry
             </Button>
           }
@@ -728,10 +726,7 @@ function LogTab({
           })}
         </pre>
       )}
-      <StatusBar
-        className="h-auto min-h-7 flex-wrap py-1"
-        end={follow ? 'following' : 'paused'}
-      >
+      <LogStatusBar end={follow ? 'following' : 'paused'}>
         {logPath ? (
           <span className="wk-machine" title={logPath}>
             {shortPath(logPath)}
@@ -749,7 +744,7 @@ function LogTab({
             Local time{localTimeZone ? ` · ${localTimeZone}` : ''}
           </span>
         ) : null}
-      </StatusBar>
+      </LogStatusBar>
     </div>
   )
 }
@@ -763,13 +758,10 @@ export function WorkerView({ worker }: { worker: WorkerRow }) {
         <div className="wk-identity">
           <div className="wk-title-row">
             <h2 className="wk-title">{worker.name}</h2>
-            <Badge
-              variant={tone.badge === 'alert' ? 'destructive' : 'secondary'}
-              className={cn('wk-badge font-inter', `wk-badge-${tone.badge}`)}
-            >
+            <WorkerStateBadge tone={tone.badge}>
               {worker.status}
-            </Badge>
-            <Badge variant="secondary" className="wk-badge font-inter">
+            </WorkerStateBadge>
+            <Badge variant="secondary">
               {MANAGEMENT_LABEL[worker.managementKind]}
             </Badge>
           </div>
@@ -777,7 +769,9 @@ export function WorkerView({ worker }: { worker: WorkerRow }) {
             {worker.runtime ? <span>{worker.runtime}</span> : null}
             {worker.version ? <span>{worker.version}</span> : null}
             {worker.pid ? <span>pid {worker.pid}</span> : null}
-            {worker.ipAddress ? <span>{worker.ipAddress}</span> : null}
+            {worker.ipAddress ? (
+              <PrivateText value={worker.ipAddress} what="IP address" />
+            ) : null}
           </div>
         </div>
       </div>

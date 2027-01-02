@@ -24,6 +24,9 @@ mod compaction_anchor;
 mod compaction_keeps_question;
 mod condition_failure_notice;
 mod console_account_usage_limit;
+mod console_held_calls;
+mod console_fresh_session;
+mod console_kept_over_a_reload;
 mod console_schedule_calls;
 mod console_side_chat;
 mod console_streamed_text;
@@ -36,9 +39,15 @@ mod exactly_once_function;
 mod function_call_id_collision;
 mod function_contract_reuse;
 mod harness_crash_recovery;
+mod held_queue_after_restart;
 mod idempotency_key_collision;
 mod leaf_denied_control_plane;
+mod linked_items_branch;
+mod linked_items_created;
 mod linked_items_own_chat;
+mod linked_items_refresh;
+mod linked_items_shell;
+mod linked_items_told;
 mod multi_turn_traces;
 mod news_waits_for_a_known_limit;
 mod observer_after_spawn_silences_report;
@@ -104,6 +113,8 @@ pub fn all() -> Vec<ScenarioFixture> {
         compaction_anchor::scenario(),
         condition_failure_notice::scenario(),
         console_account_usage_limit::scenario(),
+        console_fresh_session::scenario(),
+        console_kept_over_a_reload::scenario(),
         console_schedule_calls::scenario(),
         console_side_chat::scenario(),
         console_streamed_text::scenario(),
@@ -115,9 +126,15 @@ pub fn all() -> Vec<ScenarioFixture> {
         function_call_id_collision::scenario(),
         function_contract_reuse::scenario(),
         harness_crash_recovery::scenario(),
+        held_queue_after_restart::scenario(),
         idempotency_key_collision::scenario(),
         leaf_denied_control_plane::scenario(),
+        linked_items_branch::scenario(),
+        linked_items_created::scenario(),
         linked_items_own_chat::scenario(),
+        linked_items_refresh::scenario(),
+        linked_items_shell::scenario(),
+        linked_items_told::scenario(),
         multi_turn_traces::scenario(),
         oversized_function_result::scenario(),
         call_argument_reconciliation::scenario(),
@@ -154,6 +171,7 @@ pub fn all() -> Vec<ScenarioFixture> {
         provider_wait_carries_on::scenario(),
         news_waits_for_a_known_limit::scenario(),
     ];
+    fixtures.extend(console_held_calls::scenarios());
     fixtures.extend(provider_family_errors::scenarios());
     fixtures
 }
@@ -165,7 +183,7 @@ mod tests {
     #[test]
     fn every_fixture_is_unique_and_valid() {
         let fixtures = all();
-        assert_eq!(fixtures.len(), 71);
+        assert_eq!(fixtures.len(), 81);
         let mut slugs = std::collections::BTreeSet::new();
         let mut ids = std::collections::BTreeSet::new();
         for fixture in fixtures {

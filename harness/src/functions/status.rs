@@ -92,6 +92,10 @@ pub struct StatusReport {
     /// Messages queued while a step streams, in arrival order; they land in
     /// the transcript when the stream ends.
     pub queued: Option<Vec<crate::state::QueuedMessage>>,
+    /// The messages sent into a running turn, oldest first, and whether its agent has read
+    /// them. In iii's own loop a message waits in `queued` until then. Verbose only.
+    #[serde(default)]
+    pub steered: Option<Vec<crate::steered::SteeredMessage>>,
     pub result: Option<Value>,
     pub result_error: Option<String>,
     /// Why a `completed` turn stopped when the model did not end it itself
@@ -130,6 +134,12 @@ pub struct StatusReport {
     /// verbose, so a parent watching a child sees it.
     #[serde(default)]
     pub todo: Option<crate::todo::TodoList>,
+    /// What the session still waits for before its work is over: a turn, an
+    /// answer to its question, something it observes once, a sub-agent or a
+    /// queued message. Absent once nothing goes on by itself, which is when
+    /// `harness::on-session-finished` comes.
+    #[serde(default)]
+    pub waits_for: Option<crate::finished::WaitsFor>,
 }
 
 const LEAN_RESULT_CHAR_LIMIT: usize = 600;
@@ -189,6 +199,7 @@ impl Serialize for StatusReport {
         // Deprecated alias of `observing`, kept for workers built before the rename.
         report.serialize_entry("expects_wake", &self.observing)?;
         report.serialize_entry("open_asks", &self.open_asks)?;
+        serialize_optional(&mut report, "waits_for", &self.waits_for)?;
         if verbose {
             serialize_optional(&mut report, "todo", &self.todo)?;
         } else if let Some(todo) = self.todo.as_ref().filter(|todo| !todo.items.is_empty()) {
@@ -204,6 +215,7 @@ impl Serialize for StatusReport {
             // Deprecated alias of `observers`, kept for workers built before the rename.
             serialize_non_empty(&mut report, "armed_wakes", &self.observers)?;
             serialize_non_empty(&mut report, "queued", &self.queued)?;
+            serialize_non_empty(&mut report, "steered", &self.steered)?;
             serialize_optional(&mut report, "context", &self.context)?;
         }
 
@@ -291,6 +303,16 @@ fn lean_result(result: &Value) -> Result<Value, serde_json::Error> {
     Ok(Value::String(format!(
         "{truncated}{LEAN_RESULT_TRUNCATION_SUFFIX}"
     )))
+}
+
+/// `harness::status`: [`handle`], and what the session still waits for.
+pub async fn answer(deps: &Deps, req: StatusRequest) -> Result<Option<StatusReport>, HarnessError> {
+    let session_id = req.session_id.clone();
+    let Some(mut report) = handle(deps, req).await? else {
+        return Ok(None);
+    };
+    report.waits_for = crate::finished::waits_for(deps, &session_id).await?;
+    Ok(Some(report))
 }
 
 /// `null` for unknown sessions.
@@ -406,6 +428,11 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         .then(|| active.unwrap_or_default())
         .filter(|observers| !observers.is_empty());
     let queued = queued.filter(|messages| !messages.is_empty());
+    let steered = if req.verbose {
+        Some(crate::steered::list(deps, &record.session_id, None).await)
+    } else {
+        None
+    };
     let waits =
         crate::limit_wait::waiting(deps, &record.session_id, &record.turn_id, record.status)
             .await?;
@@ -440,6 +467,7 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         skip_permissions: None,
         children,
         queued,
+        steered,
         result: record.result.clone(),
         // A turn on the Claude Code provider: its sign-in errors in words
         // that say where Claude Code's sign-ins are managed (`child_report`).
@@ -456,6 +484,7 @@ pub async fn handle(deps: &Deps, req: StatusRequest) -> Result<Option<StatusRepo
         observers,
         context,
         todo,
+        waits_for: None,
     }))
 }
 

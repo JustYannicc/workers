@@ -2,9 +2,10 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { getIiiClient, type IiiClient } from '@/lib/iii-client'
 import { addWorkersWithProgress, type StepProgress } from '@/lib/onboarding/api'
 import { awaitFunctions } from '@/lib/onboarding/functions'
+import { oneRead, WORKERS_SETTLE_MS } from '@/lib/one-read'
 import { normalizeErrorMessage } from '@/lib/providers'
 import { followOperation } from '@/pages/Workers/follow-operation'
-import { workerListed } from './use-worker-presence'
+import { readWorkers, workerListed } from './use-worker-presence'
 import { useWorkersChanged } from './use-workers-changed'
 
 /**
@@ -82,7 +83,7 @@ export interface HarnessDeclaration {
 /** Container states in which compose is bringing the harness up by itself. */
 const STARTING_STATES: ReadonlySet<string> = new Set(['starting', 'restarting'])
 /** Container states in which compose considers the harness up. */
-const RUNNING_STATES: ReadonlySet<string> = new Set([
+export const RUNNING_STATES: ReadonlySet<string> = new Set([
   'starting',
   'restarting',
   'ready',
@@ -91,20 +92,32 @@ const RUNNING_STATES: ReadonlySet<string> = new Set([
 interface ComposeProjectList {
   projects?: {
     file?: string
+    namespace?: string
     containers?: { container?: string; state?: string }[]
   }[]
 }
 
 /**
- * The harness's compose declaration in a `compose::list` answer, or null
- * when no loaded project declares it (or the daemon did not answer).
+ * The harness's (or another worker's) compose declaration in a
+ * `compose::list` answer, or null when no loaded project declares it (or the
+ * daemon did not answer). With `own`, only that project counts, by its file
+ * or else its namespace (unset: `default`): one daemon can run several.
  */
-export function harnessDeclaration(list: unknown): HarnessDeclaration | null {
+export function harnessDeclaration(
+  list: unknown,
+  worker = HARNESS_WORKER_NAME,
+  own?: { composeFile?: string; namespace?: string },
+): HarnessDeclaration | null {
   const projects = (list as ComposeProjectList | null | undefined)?.projects
   if (!Array.isArray(projects)) return null
   for (const project of projects) {
+    if (own?.composeFile) {
+      if (project?.file !== own.composeFile) continue
+    } else if (own && project?.namespace) {
+      if (project.namespace !== (own.namespace ?? 'default')) continue
+    }
     const container = project?.containers?.find(
-      (entry) => entry?.container === HARNESS_WORKER_NAME,
+      (entry) => entry?.container === worker,
     )
     if (container) {
       return {
@@ -116,11 +129,8 @@ export function harnessDeclaration(list: unknown): HarnessDeclaration | null {
   return null
 }
 
-async function checkHarnessPresent(client: IiiClient): Promise<boolean> {
-  return workerListed(
-    await client.call('engine::workers::list', {}),
-    HARNESS_WORKER_NAME,
-  )
+async function checkHarnessPresent(settleMs?: number): Promise<boolean> {
+  return workerListed(await readWorkers(settleMs), HARNESS_WORKER_NAME)
 }
 
 /** The harness's compose declaration; null when compose does not answer. */
@@ -135,6 +145,10 @@ async function readHarnessDeclaration(
     return null
   }
 }
+
+const readDeclaration = oneRead(async () =>
+  readHarnessDeclaration(await getIiiClient()),
+)
 
 function withFile(
   file: string | undefined,
@@ -156,15 +170,16 @@ async function addHarnessToCompose(
   await addWorkersWithProgress([HARNESS_WORKER_NAME], report)
 }
 
-/** Start the declared harness container; `compose::up` answers once it is up or failed. */
+/** Start the declared harness (or another) container; `compose::up` answers once it is up or failed. */
 export async function startHarnessInCompose(
   client: Pick<IiiClient, 'call'>,
   file: string | undefined,
+  container = HARNESS_WORKER_NAME,
 ): Promise<void> {
   const outcome = await client.call<{
     status?: 'ok' | 'failed'
     error?: { code: string; message: string } | null
-  }>('compose::up', withFile(file, { container: HARNESS_WORKER_NAME }), {
+  }>('compose::up', withFile(file, { container }), {
     timeoutMs: COMPOSE_UP_TIMEOUT_MS,
   })
   if (outcome?.status === 'failed') {
@@ -256,8 +271,7 @@ export function useHarnessStatus(enabled: boolean): HarnessStatus {
     const seq = ++composeReads.current.issued
     void (async () => {
       try {
-        const client = await getIiiClient()
-        applyDeclaration(seq, await readHarnessDeclaration(client))
+        applyDeclaration(seq, await readDeclaration(WORKERS_SETTLE_MS))
       } catch {
         // keep the last known declaration
       }
@@ -270,8 +284,7 @@ export function useHarnessStatus(enabled: boolean): HarnessStatus {
     const seq = ++reads.current.issued
     void (async () => {
       try {
-        const client = await getIiiClient()
-        applyPresence(seq, await checkHarnessPresent(client))
+        applyPresence(seq, await checkHarnessPresent(WORKERS_SETTLE_MS))
       } catch {
         // keep the last known presence
       }
@@ -325,11 +338,11 @@ export function useHarnessStatus(enabled: boolean): HarnessStatus {
     const seq = ++reads.current.issued
     const composeSeq = ++composeReads.current.issued
     void (async () => {
-      const client = await getIiiClient()
+      await getIiiClient()
       try {
         const [found, declaration] = await Promise.all([
-          checkHarnessPresent(client).catch(() => false),
-          readHarnessDeclaration(client),
+          checkHarnessPresent().catch(() => false),
+          readDeclaration(),
         ])
         if (cancelled) return
         applyPresence(seq, found)
@@ -369,7 +382,7 @@ export function useHarnessStatus(enabled: boolean): HarnessStatus {
           // the same ordering as events, including a newer external recovery.
           const seq = ++reads.current.issued
           try {
-            applyPresence(seq, await checkHarnessPresent(client))
+            applyPresence(seq, await checkHarnessPresent())
           } catch {
             // Keep the last known presence.
           }

@@ -9,17 +9,22 @@
  * "Invalid hook call"). Everything else, including this package's own
  * `/format` and `/hooks` subpaths, is bundled in. After every build the
  * output is checked: each sheet must be scoped to the worker, no asset may
- * pass the console's 8 MiB cap, and an unknown design token fails the build.
+ * pass the console's 8 MiB cap, an unknown design token fails the build, and a
+ * page's body (`pageModules`) must stay out of the startup script.
  * A non-watch build then lints the SOURCE against the design rules
  * (lint-worker-ui.mjs): errors fail, warnings print.
  * `--watch` pairs with the worker's III_<NAME>_UI_WATCH poller.
  */
 
-import { readFileSync, statSync } from 'node:fs'
+import { readFileSync, statSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import esbuild from 'esbuild'
 import { formatLint, lintWorkerUi } from './lint-worker-ui.mjs'
+import { sharedModuleProblems, stampPageModules } from './page-modules.mjs'
+import { workerUiReactCompiler } from './react-compiler.mjs'
 import { tokenNames } from './token-names.mjs'
+
+export { sharedModuleProblems, stampPageModules }
 
 const ASSET_CAP = 8 * 1024 * 1024
 const TOKEN_PREFIX = /^--(color|shadow|radius|motion|font|spacing|ease)-/
@@ -154,6 +159,7 @@ export function checkTokens(files, { strict = false, known = tokenNames } = {}) 
 export async function buildWorkerUi({
   scope,
   entryPoints = ['page.tsx', 'styles.css'],
+  pageModules = {},
   outdir = 'dist',
   root = process.cwd(),
   watch = process.argv.includes('--watch'),
@@ -166,23 +172,33 @@ export async function buildWorkerUi({
   strictTokens = true,
   // `false` skips the design-rule lint; `{ strict, disable, allow }` tunes it.
   lint = {},
+  // `true`, or `{ files, leftOut }`: the paths to compile, and the number of
+  // places the compiler is known to leave out. Off by default: see the README.
+  reactCompiler = false,
   plugins = [],
   extraExternal = [],
   define,
 } = {}) {
   if (!scope) throw new Error('[worker-ui] `scope` is required: the data-iii-ui value, normally the worker name')
+  const compiler = reactCompiler ? await workerUiReactCompiler({ root, files: reactCompiler.files, sourcemap: watch }) : null
   const checks = {
     name: 'worker-ui-checks',
     setup(build) {
       build.onEnd((result) => {
         if (result.errors.length) return
         const files = Object.keys(result.metafile.outputs).map((f) => [f, readFileSync(resolve(root, f), 'utf8')])
+        const { outputs } = result.metafile
+        const { stamped, problems } = stampPageModules(files, { scope, outputs, pageModules })
+        for (const [file, text] of stamped) writeFileSync(resolve(root, file), text)
+        problems.push(...sharedModuleProblems(files, { scope, outputs, pageModules }))
         try {
+          if (problems.length) throw new Error(`[worker-ui] ${problems.join('\n')}`)
           for (const [file, text] of files) {
             if (statSync(resolve(root, file)).size >= ASSET_CAP) throw new Error(`[worker-ui] ${file} exceeds the console's 8 MiB asset cap`)
             if (file.endsWith('.css')) assertScoped(text, { scope, keyframePrefixes, allowUnscopedSelectors, file })
           }
           checkTokens(files, { strict: strictTokens })
+          compiler?.report({ known: reactCompiler.leftOut })
           if (!watch && lint !== false) {
             const result = lintWorkerUi({ root, scope, ...lint })
             console.warn(formatLint(result, { strict: lint.strict }))
@@ -196,7 +212,7 @@ export async function buildWorkerUi({
     },
   }
   const options = {
-    entryPoints,
+    entryPoints: [...entryPoints, ...Object.keys(pageModules)],
     outdir,
     absWorkingDir: root,
     bundle: true,
@@ -206,7 +222,9 @@ export async function buildWorkerUi({
     minify,
     metafile: true,
     define,
-    plugins: [workerUiExternalsPlugin(extraExternal), ...plugins, checks],
+    // Compiled code is hard to read, so a watch maps it back to the source.
+    ...(compiler && watch ? { sourcemap: 'inline' } : {}),
+    plugins: [workerUiExternalsPlugin(extraExternal), ...plugins, ...(compiler ? [compiler.plugin] : []), checks],
   }
   if (!watch) return esbuild.build(options)
   const ctx = await esbuild.context(options)

@@ -83,6 +83,9 @@ fn secret_values_and_writes_are_denied_in_root_and_worker_permissions() {
             "secrets::delete",
             "secrets::access",
             "secrets::import",
+            "secrets::form::fill",
+            "secrets::form::not-now",
+            "secrets::form::remove",
             "secrets::on-config-change",
             "secrets::on-changed",
         ] {
@@ -93,6 +96,56 @@ fn secret_values_and_writes_are_denied_in_root_and_worker_permissions() {
                 ),
                 "{id} should be denied"
             );
+        }
+    }
+}
+
+// Prevents: a chat that watches a page and stops at a question when the page
+// changes, because nobody is there to answer it.
+#[test]
+fn a_watch_of_a_page_goes_on_without_a_question() {
+    for permissions in [
+        repository_permissions(),
+        permissions_from_yaml(include_str!("../../web/iii-permissions.yaml")),
+    ] {
+        for id in ["web::page::watch", "web::page::watch-status"] {
+            for mode in [PermissionMode::Manual, PermissionMode::Auto] {
+                assert!(
+                    matches!(
+                        permissions.check(id, &json!({}), mode),
+                        Decision::Allow { .. }
+                    ),
+                    "{id} should be allowed"
+                );
+            }
+        }
+    }
+    let stops =
+        repository_permissions().check("web::page::unwatch", &json!({}), PermissionMode::Manual);
+    assert!(!matches!(stops, Decision::Allow { .. }));
+}
+
+// Prevents: the rule for web's own records missing in one of the two files.
+#[test]
+fn webs_own_records_are_denied_in_root_and_worker_permissions() {
+    for permissions in [
+        repository_permissions(),
+        permissions_from_yaml(include_str!("../../web/iii-permissions.yaml")),
+    ] {
+        for id in [
+            "web::state::get",
+            "web::state::list",
+            "web::state::compare-and-set",
+        ] {
+            for mode in [PermissionMode::Manual, PermissionMode::Auto] {
+                assert!(
+                    matches!(
+                        permissions.check(id, &json!({}), mode),
+                        Decision::Deny { .. }
+                    ),
+                    "{id} should be denied"
+                );
+            }
         }
     }
 }
@@ -270,6 +323,21 @@ fn what_an_agent_has_called_later_asks_and_what_is_the_persons_is_denied() {
     }
 }
 
+/// They can name private repositories, and only the person changes them.
+#[test]
+fn reading_saved_views_asks_and_changing_them_is_the_persons() {
+    let permissions = repository_permissions();
+    let check = |id: &str| permissions.check(id, &json!({}), PermissionMode::Manual);
+    assert!(matches!(
+        check("ade::saved-views::list"),
+        Decision::NeedsApproval
+    ));
+    for name in ["save", "change", "delete"] {
+        let id = format!("ade::saved-views::{name}");
+        assert!(matches!(check(&id), Decision::Deny { .. }), "{id}");
+    }
+}
+
 /// The rules as written, for a call in `namespace`.
 fn in_ns(permissions: &Permissions, namespace: &str, id: &str) -> Decision {
     permissions.check_in(Some(namespace), id, &json!({}), PermissionMode::Manual)
@@ -332,6 +400,8 @@ fn old_mesh_ids_stay_denied_by_the_root_rules() {
         "laptop::shell::pty::open",
         "laptop::shell::pty::sessions",
         "laptop::shell::scm::commit-message",
+        "laptop::shell::repository::clone",
+        "laptop::shell::repository::create",
         "laptop::shell::ui-state::get",
         "laptop::shell::config-status",
         "laptop::shell::kill-session-jobs",
@@ -357,6 +427,8 @@ fn remote_shell_internals_are_denied_in_every_namespace() {
         for id in [
             "shell::pty::open",
             "shell::scm::commit-message",
+            "shell::repository::clone",
+            "shell::repository::create",
             "shell::ui-state::get",
             "shell::config-status",
             "shell::kill-session-jobs",
@@ -526,6 +598,23 @@ fn session_set_harness_is_denied() {
         repository_permissions().check("session::set-harness", &json!({}), PermissionMode::Manual),
         Decision::Deny { .. }
     ));
+}
+
+/// An agent reads the linked items of its own chat; the console's call for many
+/// chats, the search's for those of a branch, and the event that names them, are
+/// not its.
+#[test]
+fn an_agent_reads_only_its_own_chats_linked_items() {
+    let permissions = repository_permissions();
+    let check = |id| permissions.check(id, &json!({}), PermissionMode::Manual);
+    assert!(matches!(check("harness::links"), Decision::Allow { .. }));
+    for id in [
+        "harness::links::standing",
+        "harness::links::by-branch",
+        "harness::links::on-changed",
+    ] {
+        assert!(matches!(check(id), Decision::Deny { .. }), "{id}");
+    }
 }
 
 /// Moving a chat to another harness, its hand-off text, the old agent's
@@ -863,6 +952,21 @@ fn agents_cannot_call_the_run_budget_ledger_functions() {
                 Decision::Deny { .. }
             ),
             "{id} should be denied"
+        );
+    }
+}
+
+/// Prevents: exposing the console's cross-chat list or change event to agents.
+#[test]
+fn cross_chat_workflows_are_denied() {
+    let permissions = repository_permissions();
+    for id in ["workflow::list-all", "workflow::on-run-changed"] {
+        assert!(
+            matches!(
+                permissions.check(id, &json!({}), PermissionMode::Manual),
+                Decision::Deny { .. }
+            ),
+            "{id}"
         );
     }
 }

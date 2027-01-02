@@ -28,6 +28,7 @@ use crate::reading::{
     Details, Devices, DiskIo, GpuInfo, GpuNow, HostInfo, Memory, NetIo, PressureNow, Reading,
     SensorInfo, SsdInfo, TempInfo, VolumeInfo,
 };
+use crate::trouble::{mount_of, work_folders};
 use crate::unix::{Statvfs, loadavg};
 
 /// How often the slow sensors are read: the temperatures other than the
@@ -251,7 +252,14 @@ impl Probe {
         net_virtual.sort();
         self.nets = nets;
 
-        self.volumes = mounts()
+        let all = mounts();
+        let points: Vec<&str> = all.iter().map(|(mount, _)| mount.as_str()).collect();
+        let work: Vec<String> = work_folders()
+            .iter()
+            .filter_map(|folder| mount_of(folder, &points))
+            .map(|i| points[i].to_string())
+            .collect();
+        self.volumes = all
             .into_iter()
             .filter(|(mount, _)| config.volumes.admits(mount))
             .map(|(mount, fs)| Volume {
@@ -272,6 +280,7 @@ impl Probe {
                 .map(|v| VolumeInfo {
                     mount: v.mount.clone(),
                     fs: v.fs.clone(),
+                    work: work.contains(&v.mount),
                 })
                 .collect(),
             cpu_temp: self.cpu_temp,
@@ -385,7 +394,10 @@ impl Probe {
         let total = self.sys.total_memory();
         out.memory = (total > 0).then(|| Memory {
             total,
-            available: self.sys.available_memory(),
+            // Not `available_memory()`: that counts every active page, so
+            // memory in use, as available. This leaves what macOS can hand
+            // out at once: free, file cache and purgeable.
+            available: total.saturating_sub(self.sys.used_memory()),
             swap_total: self.sys.total_swap(),
             swap_free: self.sys.free_swap(),
         });
@@ -804,6 +816,33 @@ mod tests {
         let mut names = vec!["en10", "en2", "en1"];
         names.sort_by_key(|a| natural(a));
         assert_eq!(names, ["en1", "en2", "en10"]);
+    }
+
+    #[test]
+    fn memory_in_use_is_not_available() {
+        // No `discover` here: `getmntinfo` has one buffer for the process,
+        // and the tests run side by side.
+        let mut probe = Probe::new();
+        let mut reading = Reading::sized(&Devices::default());
+        let mut available = || {
+            probe.read(&mut reading);
+            reading.memory.expect("memory").available
+        };
+        // macOS answers from a copy that can be a second old.
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let before = available();
+        let taken = std::hint::black_box(vec![1u8; 512 << 20]);
+        let start = std::time::Instant::now();
+        let mut after = available();
+        while before.saturating_sub(after) <= 256 << 20 && start.elapsed().as_secs() < 5 {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            after = available();
+        }
+        assert!(
+            before.saturating_sub(after) > 256 << 20,
+            "available was {before} bytes, and {after} with {} more in use",
+            taken.len()
+        );
     }
 
     #[test]

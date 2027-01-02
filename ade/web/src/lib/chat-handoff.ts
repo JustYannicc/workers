@@ -16,7 +16,9 @@
  */
 
 import { resolveRunParams } from '@/lib/backend/real'
+import { sinceFresh } from '@/lib/fresh-session'
 import type { IiiClient } from '@/lib/iii-client'
+import { senderKind } from '@/lib/sessions/sender'
 import type { Message, ModelId } from '@/types/chat'
 
 /** The tail of the transcript that goes to the summariser. */
@@ -74,7 +76,8 @@ function line(message: Message): string | null {
       const attached =
         files.length > 0 ? `\n(attached: ${files.join(', ')})` : ''
       const text = message.content.trim()
-      return text || attached ? `Person: ${text}${attached}` : null
+      const who = message.sender ? senderKind(message.sender) : 'Person'
+      return text || attached ? `${who}: ${text}${attached}` : null
     }
     case 'assistant': {
       const text = message.content.trim()
@@ -103,10 +106,11 @@ function line(message: Message): string | null {
 /**
  * The transcript the summariser reads: one paragraph per message, newest
  * kept when it is too long (the start is where an earlier compaction's
- * summary, if any, already stands in for the oldest turns).
+ * summary, if any, already stands in for the oldest turns), and nothing from
+ * before a fresh session.
  */
 export function handoffTranscript(messages: readonly Message[]): string {
-  const text = messages
+  const text = sinceFresh(messages)
     .map(line)
     .filter((entry): entry is string => entry !== null)
     .join('\n\n')
@@ -124,7 +128,8 @@ export const HANDOFF_READ_FUNCTION = 'session::messages'
  * `session::messages` when the summary is not enough), then the summary,
  * then asks the agent to carry on. The composer shows no headings, so a
  * heading the model wrote anyway becomes a label line; runs of blank lines
- * fold to one.
+ * fold to one. The page may not have loaded a "New session" line far up, so the
+ * agent is told about one in any case, and reads the entries that mark it.
  */
 export function handoffMessage(
   summary: string,
@@ -138,11 +143,15 @@ export function handoffMessage(
     .replace(/\n{3,}/g, '\n\n')
   const title = from.title?.trim()
   const named = title ? ` ${JSON.stringify(title)}` : ''
-  const lookup = `${HANDOFF_READ_FUNCTION} ${JSON.stringify({ session_id: from.sessionId })}`
+  const lookup = `${HANDOFF_READ_FUNCTION} ${JSON.stringify({
+    session_id: from.sessionId,
+    include_custom: true,
+    custom_types: ['compaction'],
+  })}`
   return [
     `Continuing from an earlier chat${named}. Here is a summary of it:`,
     body,
-    `If you need more than this summary, read that chat with ${lookup}. Carry on from where it left off.`,
+    `If you need more than this summary, read that chat with ${lookup}. Where a compaction entry there has \`cleared: true\`, nothing above the last such entry is part of this work. Carry on from where it left off.`,
   ].join('\n\n')
 }
 

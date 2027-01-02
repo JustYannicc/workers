@@ -6,8 +6,11 @@ use crate::functions::send::handle;
 use crate::functions::status::StatusRequest;
 use crate::functions::stop::StopRequest;
 use futures_util::{SinkExt, StreamExt};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Mutex;
+
+/// What happens in the harness meanwhile.
+type Meanwhile = Box<dyn FnOnce() + Send>;
 
 #[derive(Default)]
 pub(crate) struct Data {
@@ -36,6 +39,12 @@ pub(crate) struct Data {
     pub(crate) metadata: Value,
     /// A compare-and-set of the foreign turn record answers an error.
     pub(crate) fail_record_swap: bool,
+    /// One that would undo a turn's start does too.
+    pub(crate) fail_record_undo: bool,
+    /// It lands, but its answer is lost, and from then on (`record_lost`) nobody can
+    /// read the record.
+    pub(crate) lose_record_swap: bool,
+    pub(crate) record_lost: bool,
     /// Every read of a row of the scope, and every write, answers an error; so does
     /// a list of the chats that wait for their usage limit.
     pub(crate) fail_scope: Option<&'static str>,
@@ -45,6 +54,10 @@ pub(crate) struct Data {
     pub(crate) limit_swap_errors: Vec<bool>,
     /// `session::append` answers an error.
     pub(crate) fail_append: bool,
+    /// Only the entry with this id cannot be appended.
+    pub(crate) fail_append_of: Option<&'static str>,
+    /// The next writes of a chat's wait answer an error, `true` after they wrote.
+    pub(crate) limit_swap_errors: Vec<bool>,
     /// Nothing can be put on a queue.
     pub(crate) fail_enqueue: bool,
     /// The provider llm-router picks for any model; unset, it doesn't answer.
@@ -60,20 +73,84 @@ pub(crate) struct Data {
     pub(crate) fail_ask_list: bool,
     /// Listing the queued messages answers an error.
     pub(crate) fail_queue_list: bool,
+    /// So does writing one of them.
+    pub(crate) fail_queue_set: bool,
+    /// Writing what the agent has read fails.
+    pub(crate) fail_steered_set: bool,
     /// Describe answers by namespace, in place of the built-in ones.
     pub(crate) describe: BTreeMap<String, Value>,
     /// What `*::harness::release` answers; unset, `{"status":"released"}`.
     pub(crate) release: Value,
     pub(crate) fail_release: bool,
+    /// What `*::harness::options::get` answers; unset, an agent that asks for
+    /// no more than the chat's mode says; `"down"`, it fails.
+    pub(crate) options_view: Value,
+    /// What [`Self::approvals`] is once `*::harness::release` was called: the
+    /// person changed it meanwhile. Unset, it stays.
+    pub(crate) approvals_after_release: Value,
+    /// `approval::set-mode` answers an error.
+    pub(crate) fail_set_mode: bool,
+    /// What `approval::get-settings` answers as `settings`: unset, there is no
+    /// gate; `"down"`, it fails.
+    pub(crate) approvals: Value,
+    /// A confirmation held by the gate, scoped to the chat and target.
+    pub(crate) move_answer: Value,
+    /// What the gate holds when the harness takes the answer.
+    pub(crate) at_take: Option<Value>,
+    /// What it answers before that, one after the other: the person changed
+    /// [`Self::approvals`] meanwhile.
+    pub(crate) earlier_approvals: VecDeque<Value>,
+    /// The approval gate's configured `rules`; unset, there is no gate;
+    /// `"down"`, nobody answers.
+    pub(crate) gate_rules: Value,
+    /// The gate is not running; its configuration entry is there.
+    pub(crate) gate_stopped: bool,
+    /// The rows `session::list` answers for a `metadata.side_chat_of` filter.
+    pub(crate) side_chats: Vec<Value>,
+    /// The body of the directory's `default` system prompt; unset, it has none.
+    pub(crate) stored_prompt: Option<&'static str>,
+    /// What happens in the harness while the call named here is on its way.
+    pub(crate) during: Option<(&'static str, Meanwhile)>,
+    /// Removing iii's record of a chat's last turn answers an error.
+    pub(crate) fail_turn_delete: bool,
+    /// The row `router::models::get` answers; unset, there is no router.
+    pub(crate) router_model: Value,
+    /// What `approval::list-pending` answers as `pending`; unset, there is no
+    /// gate.
+    pub(crate) held_calls: Value,
+    /// `approval::clear-grants` answers an error.
+    pub(crate) fail_clear_grants: bool,
+    /// `approval::clear-grants` ends them and answers an error.
+    pub(crate) lose_clear_grants_answer: bool,
+    /// A read or a removal of the chat's folder grants answers an error.
+    pub(crate) fail_folder_reads: bool,
+    pub(crate) fail_folder_purge: bool,
+    /// The folder `shell::fs::stat` does not find; it finds every other one.
+    pub(crate) missing_folder: Option<String>,
+    /// The harness dies at the first call this names: it gets no answer.
+    pub(crate) dies_at: Option<Death>,
+    pub(crate) died: bool,
+    /// Nobody registers `*::harness::release` any more.
+    pub(crate) release_gone: bool,
     pub(crate) fail_set_harness: bool,
+    /// `session::set-harness` stores the harness and answers an error.
+    pub(crate) lose_set_harness_answer: bool,
+    /// `session::set-harness` answers an error, and no session is read any
+    /// more.
+    pub(crate) lose_session_at_set_harness: bool,
     /// The rows `session::list` answers for a `metadata.parent_session_id` filter.
     pub(crate) children: Vec<Value>,
     /// What `tmux::accounts::list` answers: unset, it is not registered;
     /// `"down"`, it fails.
     pub(crate) tmux: Value,
+    /// What `approval::get-settings` answers, by session id: unset, it is not registered; `"down"`, it
+    /// fails; `"hang"`, no answer at all.
+    pub(crate) gate: Value,
     /// What `provider::openai-codex::accounts::list` answers: unset, it is
     /// not registered; `"down"`, it fails.
     pub(crate) codex_owner: Value,
+    /// A worker with its own account family.
+    pub(crate) demo_owner: Value,
     /// What `*::harness::steer` answers: unset, `{"accepted":true}`;
     /// `"error"`, an error; `"hang"`, no answer at all.
     pub(crate) steer: Value,
@@ -96,17 +173,50 @@ pub(crate) struct Data {
     /// A stop that comes during a call: answering the function named here
     /// fires the cancel of the turn named here first.
     pub(crate) stop_during: Option<(String, crate::locks::TurnCancels, String)>,
+    /// Where `verdict` is unset, what the approval gate says of a function:
+    /// `allow` unless it is listed; `"down"`, it does not answer. Both unset,
+    /// there is no gate.
+    pub(crate) gate: Option<BTreeMap<String, &'static str>>,
+    /// What a function answers, before anything else here is asked.
+    pub(crate) answers: BTreeMap<String, Value>,
     /// The connected workers `engine::workers::info` knows, by name: the
-    /// connection's id and the functions it registered.
+    /// connection's id and the functions it registered. Empty, it knows any.
     pub(crate) workers: BTreeMap<String, (String, Vec<String>)>,
     /// What `secrets` keeps, and whether it fails to cut it.
     pub(crate) private: Option<&'static str>,
     pub(crate) fail_scrub: bool,
 }
 
+pub(crate) struct Death {
+    pub(crate) at: fn(&str, &Value) -> bool,
+    /// The call still did its work.
+    pub(crate) after: bool,
+}
+
+const FOLDER_GRANTS: &str = crate::filesystem_grants::FILESYSTEM_GRANTS_SCOPE;
+/// What the mock engine's `rpc` answers for a function nobody registers.
+const NOT_FOUND: &str = "__not_found__";
+/// What the mock engine's `rpc` answers for a path that is not there.
+const NO_PATH: &str = "__no_path__";
+/// What the mock engine's `rpc` answers for a configuration nobody stored.
+const NO_ENTRY: &str = "__no_entry__";
 /// What the mock engine's `rpc` answers to leave a call without a reply.
 pub(crate) const NO_REPLY: &str = "__no_reply__";
 impl Data {
+    /// [`Self::rpc`], unless the harness dies at this call ([`Death`]).
+    fn answer(&mut self, function: &str, p: &Value, action: &Value) -> Result<Value, String> {
+        if let Some((_, happens)) = self.during.take_if(|(call, _)| *call == function) {
+            happens();
+        }
+        let Some(death) = self.dies_at.take_if(|death| (death.at)(function, p)) else {
+            return self.rpc(function, p, action);
+        };
+        self.died = true;
+        if death.after {
+            let _ = self.rpc(function, p, action);
+        }
+        Err(NO_REPLY.into())
+    }
     fn get(&self, scope: &str, key: &str) -> Value {
         self.state
             .get(&(scope.into(), key.into()))
@@ -126,6 +236,19 @@ impl Data {
             }
             return Ok(json!({"message_receipt_id":"inert"}));
         }
+        if let Some(answer) = self.answers.get(function) {
+            return Ok(answer.clone());
+        }
+        // `shell::exec status`: only a call with that word among its `args`.
+        let args = p["args"].as_array().into_iter().flatten();
+        let args: Vec<&str> = args.filter_map(Value::as_str).collect();
+        let to_args = self.answers.iter().find(|(id, _)| {
+            let id = id.split_once(' ');
+            id.is_some_and(|(id, word)| id == function && args.contains(&word))
+        });
+        if let Some((_, answer)) = to_args {
+            return Ok(answer.clone());
+        }
         let scope = p["scope"].as_str().unwrap_or_default();
         let key = p["key"].as_str().unwrap_or_default();
         let session = p["session_id"].as_str().unwrap_or_default();
@@ -136,13 +259,27 @@ impl Data {
             {
                 Ok(self.describe[f.strip_suffix("::harness::describe").unwrap()].clone())
             }
+            f if f.ends_with("::harness::release") && self.release_gone => Err(NOT_FOUND.into()),
             f if f.ends_with("::harness::release") && self.fail_release => {
                 Err("release crashed".into())
             }
-            f if f.ends_with("::harness::release") => Ok(if self.release.is_null() {
-                json!({"status":"released"})
+            f if f.ends_with("::harness::release") => {
+                if !self.approvals_after_release.is_null() {
+                    self.approvals = self.approvals_after_release.take();
+                }
+                Ok(if self.release.is_null() {
+                    json!({"status":"released"})
+                } else {
+                    self.release.clone()
+                })
+            }
+            f if f.ends_with("::harness::options::get") && self.options_view == "down" => {
+                Err("no answer in time".into())
+            }
+            f if f.ends_with("::harness::options::get") => Ok(if self.options_view.is_null() {
+                json!({"asks": false, "auto_allow": true, "auto_allow_level": "chat"})
             } else {
-                self.release.clone()
+                self.options_view.clone()
             }),
             "router::provider::list" if self.discovery.is_some() => Ok(json!({ "providers": [
                 { "id": "openai", "discovery": { "outcome": self.discovery } } ] })),
@@ -151,8 +288,21 @@ impl Data {
                 "context_window": 1, "max_output_tokens": 1 } })),
             "session::set-harness" if self.fail_set_harness => Err("store unavailable".into()),
             "session::set-harness" => {
+                self.fail_session_get |= self.lose_session_at_set_harness;
                 self.harness = p["harness"].clone();
+                if let Some(metadata) = self.metadata.as_object_mut() {
+                    for key in p["unset"].as_array().into_iter().flatten() {
+                        metadata.remove(key.as_str().unwrap_or_default());
+                    }
+                    metadata.extend(p["set"].as_object().cloned().unwrap_or_default());
+                }
+                if self.lose_set_harness_answer || self.lose_session_at_set_harness {
+                    return Err("invocation timed out".into());
+                }
                 Ok(json!({"meta":{"session_id":session}}))
+            }
+            "session::list" if p["metadata"]["side_chat_of"].is_string() => {
+                Ok(json!({"sessions": self.side_chats}))
             }
             "session::list" if p["metadata"]["parent_session_id"].is_string() => Ok(json!({
                 "sessions": self
@@ -163,10 +313,13 @@ impl Data {
             })),
             "acp-two::harness::describe" => Ok(
                 json!({"id":"acp-two","name":"Two","worker":"two","state":"ready",
-                "capabilities":{"switch_from":true,"switch_to":true}}),
+                "capabilities":{"switch_from":true,"switch_to":true},"follows_chat_mode":true}),
             ),
             "acp-two::harness::turn" => Ok(json!({"accepted":true})),
             "acp-two::harness::cancel" => Ok(json!({"cancelling":true})),
+            "state::get" | "harness::state::get" if self.record_lost && scope == SCOPE => {
+                Err("state unavailable".into())
+            }
             "state::get" | "harness::state::get" if self.fail_scope == Some(scope) => {
                 Err("state unavailable".into())
             }
@@ -175,11 +328,23 @@ impl Data {
             {
                 Err("state unavailable".into())
             }
+            "state::get" if self.fail_folder_reads && scope == FOLDER_GRANTS => {
+                Err("state unavailable".into())
+            }
+            "state::delete" if self.fail_turn_delete && scope == crate::state::TURN_SCOPE => {
+                Err("state unavailable".into())
+            }
+            "state::delete" if self.fail_folder_purge && scope == FOLDER_GRANTS => {
+                Err("state unavailable".into())
+            }
             "state::get" | "harness::state::get" => Ok(self.get(scope, key)),
             // The state worker keeps a claimed scope from its public functions.
             "state::set" | "state::delete" if crate::state::is_binding_scope(scope) => Err(
                 format!("RESERVED_SCOPE: `{scope}` is private worker bookkeeping"),
             ),
+            "state::set" if self.fail_queue_set && scope == crate::state::QUEUE_SCOPE => {
+                Err("state unavailable".into())
+            }
             "state::set" => {
                 self.state
                     .insert((scope.into(), key.into()), p["value"].clone());
@@ -209,7 +374,8 @@ impl Data {
                 .map(|(_, key)| key)
                 .collect::<Vec<_>>() })),
             "harness::state::compare-and-set"
-                if self.fail_limit_swap && scope == crate::limit_wait::SCOPE =>
+                if (self.fail_limit_swap && scope == crate::limit_wait::SCOPE)
+                    || (self.fail_steered_set && scope == crate::steered::SCOPE) =>
             {
                 Err("state unavailable".into())
             }
@@ -227,6 +393,13 @@ impl Data {
             {
                 Err("state unavailable".into())
             }
+            "harness::state::compare-and-set"
+                if self.fail_record_undo
+                    && scope == SCOPE
+                    && p["expected"]["status"] == "running" =>
+            {
+                Err("state unavailable".into())
+            }
             "harness::state::compare-and-set" => {
                 let old = self.get(scope, key);
                 let swapped = old == p["expected"];
@@ -234,10 +407,17 @@ impl Data {
                     self.state
                         .insert((scope.into(), key.into()), p["value"].clone());
                 }
+                if self.lose_record_swap && scope == SCOPE {
+                    self.record_lost = true;
+                    return Err("the answer was lost".into());
+                }
                 Ok(json!({"swapped":swapped,"current":old}))
             }
             "session::get" if self.fail_session_get => Err("store unavailable".into()),
             "session::get" if self.gone => Ok(Value::Null),
+            "session::get" if self.sessions.get(session).is_some_and(Value::is_null) => {
+                Ok(Value::Null)
+            }
             "session::get" if self.sessions.contains_key(session) => {
                 Ok(json!({"meta": self.sessions[session]}))
             }
@@ -321,13 +501,25 @@ impl Data {
                 }
                 Ok(json!({ "messages": path }))
             }
+            "session::messages-tail" => {
+                let last = self
+                    .messages
+                    .get(session)
+                    .and_then(|entries| entries.last());
+                Ok(json!({"messages": last.into_iter().collect::<Vec<_>>(), "has_more": false}))
+            }
             "session::get-message" if self.fail_messages => Err("store unavailable".into()),
             "session::get-message" => Ok(self
                 .messages
                 .get(session)
                 .and_then(|entries| entries.iter().find(|e| e["entry_id"] == p["entry_id"]))
                 .map_or(json!({"entry": null}), |entry| json!({ "entry": entry }))),
-            "session::append" if self.fail_append => Err("store unavailable".into()),
+            "session::append"
+                if self.fail_append
+                    || self.fail_append_of.is_some_and(|id| p["entry_id"] == id) =>
+            {
+                Err("store unavailable".into())
+            }
             "secrets::form::scrub" if self.fail_scrub => Err("the vault is locked".into()),
             "secrets::form::scrub" => Ok(crate::private_form::tests::scrubbed(p, self.private)),
             "session::append" => {
@@ -342,42 +534,180 @@ impl Data {
                 }
                 Ok(json!({"entry_id":id}))
             }
+            "approval::get-settings" if !self.earlier_approvals.is_empty() => {
+                Ok(json!({"settings": self.earlier_approvals.pop_front(), "source": "stored"}))
+            }
+            "approval::get-settings" if self.gate == "hang" => Err(NO_REPLY.into()),
+            // Its own read of the state worker finds nothing.
+            "approval::get-settings" if self.gate == "down" => {
+                Err("function_not_found: state::get".into())
+            }
+            "approval::get-settings" if !self.gate.is_null() => Ok(match &self.gate[session] {
+                Value::Null => json!({"source":"defaults","settings":{
+                    "mode": "manual", "mode_set_at": 0}}),
+                settings => json!({"source":"stored","settings":settings}),
+            }),
+            // A gate a test gives only rules has a chat on Full.
+            "approval::get-settings"
+                if self.approvals.is_null() && self.gate_rules.is_array() && !self.gate_stopped =>
+            {
+                Ok(
+                    json!({"settings": {"mode": "full", "always_allow": [], "approved_always": []},
+                    "source": "defaults"}),
+                )
+            }
+            "approval::get-settings" if self.approvals.is_null() => Err(NOT_FOUND.into()),
+            "approval::get-settings" if self.approvals == "down" => Err("gate timed out".into()),
+            "approval::get-settings" => Ok(json!({"settings": self.approvals, "source": "stored"})),
+            "approval-gate::configuration-id" | "configuration::get"
+                if self.gate_rules == "down" =>
+            {
+                Err("no answer in time".into())
+            }
+            "approval-gate::configuration-id" if self.gate_rules.is_null() || self.gate_stopped => {
+                Err(NOT_FOUND.into())
+            }
+            "approval-gate::configuration-id" => Ok(json!({"id": "gate-1"})),
+            "configuration::get" if self.gate_rules.is_null() => Err(NO_ENTRY.into()),
+            "configuration::get"
+                if p["id"]
+                    == if self.gate_stopped {
+                        "approval-gate"
+                    } else {
+                        "gate-1"
+                    } =>
+            {
+                Ok(json!({"id": "gate-1", "value": {"rules": self.gate_rules}}))
+            }
+            "shell::fs::stat" if p["path"].as_str() == self.missing_folder.as_deref() => {
+                Err(NO_PATH.into())
+            }
+            "shell::fs::stat" => Ok(json!({"name": "work", "is_dir": true})),
+            "router::models::get" if !self.router_model.is_null() => {
+                Ok(json!({"model": self.router_model}))
+            }
+            "approval::list-pending" if self.held_calls.is_null() => Err(NOT_FOUND.into()),
+            "approval::list-pending" => Ok(json!({"pending": self.held_calls})),
+            "approval::confirmed-move" => {
+                let end = p["end"] == true;
+                if end && let Some(answer) = self.at_take.take() {
+                    self.move_answer = answer;
+                }
+                match self.move_answer.as_str() {
+                    Some("missing") => return Err(NOT_FOUND.into()),
+                    Some("hang") => return Err(NO_REPLY.into()),
+                    Some("invalid") => return Ok(json!({"question_id": "q"})),
+                    _ => {}
+                }
+                if self.move_answer["session_id"] != p["session_id"]
+                    || self.move_answer["to"] != p["to"]
+                {
+                    return Ok(json!({}));
+                }
+                let answer = self.move_answer["answer"].clone();
+                if end {
+                    self.move_answer = Value::Null;
+                }
+                Ok(answer)
+            }
+            "approval::set-mode" if self.fail_set_mode => Err("gate stopped".into()),
+            "approval::set-mode" if self.approvals.is_null() => Err(NOT_FOUND.into()),
+            "approval::set-mode" => {
+                self.move_answer = Value::Null;
+                self.approvals["mode"] = p["mode"].clone();
+                Ok(json!({"settings": self.approvals}))
+            }
+            "approval::clear-grants" if self.fail_clear_grants => Err("gate stopped".into()),
+            "approval::clear-grants" => {
+                self.move_answer = Value::Null;
+                self.approvals["always_allow"] = json!([]);
+                self.approvals["approved_always"] = json!([]);
+                if self.lose_clear_grants_answer {
+                    return Err("invocation timed out".into());
+                }
+                Ok(json!({"settings": self.approvals}))
+            }
+            "session::update-message" if self.fail_append => Err("store unavailable".into()),
+            "session::update-message" => {
+                let entries = self.messages.entry(session.into()).or_default();
+                let entry = entries
+                    .iter_mut()
+                    .find(|e| e["entry_id"] == p["entry_id"] && e["message"].is_object())
+                    .ok_or("no such message")?;
+                entry["message"]["content"] = p["content"].clone();
+                entry["message"]["details"] = p["details"].clone();
+                Ok(json!({"updated":true,"revision":1}))
+            }
             "acp-fake::harness::describe" => Ok(
                 json!({"id":"acp-fake","name":"Fake","worker":"fake","state":"ready",
-                "capabilities":{"switch_from":true,"switch_to":true}}),
+                "capabilities":{"switch_from":true,"switch_to":true},"follows_chat_mode":true}),
             ),
             "acp-fake::harness::turn" if self.fail_turn => Err("no agent here".into()),
             "acp-fake::harness::turn" => Ok(json!({"accepted":true})),
             "acp-fake::harness::cancel" => Ok(json!({"cancelling":true})),
             "acp-fake::harness::answer" => Ok(json!({"delivered":true})),
             "engine::workers::register" => Ok(json!({"success":true})),
+            // A test that lists no workers has each by its name, with the turns
+            // of its one harness.
             "engine::workers::info" => {
                 let name = p["name"].as_str().unwrap_or_default();
-                let (id, functions) = self.workers.get(name).ok_or("not_found")?;
+                let (id, functions) = if self.workers.is_empty() {
+                    let turn = format!("acp-{name}::harness::turn");
+                    (format!("conn-{name}"), vec![turn])
+                } else {
+                    self.workers.get(name).cloned().ok_or("not_found")?
+                };
                 Ok(json!({
                     "worker": {"id": id, "name": name},
                     "functions": functions.iter().map(|f| json!({"function_id": f})).collect::<Vec<_>>()
                 }))
             }
+            "engine::functions::list" if self.stored_prompt.is_some() => Ok(json!({
+                "functions": [{"function_id": "directory::system-prompts::get"}]
+            })),
+            "directory::system-prompts::list" if self.stored_prompt.is_some() => {
+                Ok(json!({"prompts": [{"name": "default"}]}))
+            }
+            "directory::system-prompts::get" if self.stored_prompt.is_some() => {
+                Ok(json!({"name": "default", "body": self.stored_prompt}))
+            }
             "engine::functions::list" => Ok(json!({
                 "functions": self.registry.iter().map(|id| json!({"function_id": id})).collect::<Vec<_>>()
             })),
             "state::claim-namespace" => Ok(json!({"claimed":true})),
+            "approval::evaluate" if !self.verdict.is_null() => {
+                Ok(json!({"verdict": self.verdict, "reason": "a rule"}))
+            }
+            "approval::evaluate" => {
+                let gate = self.gate.as_ref().ok_or("function_not_found")?;
+                let function = p["function_id"].as_str().unwrap_or_default();
+                match gate.get(function).copied().unwrap_or("allow") {
+                    "down" => Err("the gate timed out".into()),
+                    verdict => Ok(json!({ "verdict": verdict })),
+                }
+            }
             crate::events::ON_ASK_SETTLED_FN
             | crate::events::ON_TURN_STARTED_FN
+            | crate::events::ON_MESSAGE_RETURNED_FN
             | crate::events::ON_TURN_COMPLETED_FN
             | crate::limit_wait::ON_CHANGED_FN
             | crate::child_report::SOURCE_ID => Ok(json!({})),
+            "tmux::usage::read" if self.tmux["hang_usage"] == true => Err(NO_REPLY.into()),
+            "tmux::usage::read" => Ok(json!({"claude": self.tmux})),
             "approval::evaluate" if !self.verdict.is_null() => {
                 Ok(json!({"verdict": self.verdict, "reason": "a rule"}))
             }
             "tmux::accounts::list" if self.tmux.is_null() => Err("function_not_found".into()),
             "tmux::accounts::list" if self.tmux == "down" => Err("tmux timed out".into()),
             "tmux::accounts::list" => Ok(self.tmux.clone()),
+            "demo::accounts::describe" => Ok(json!({"contract":1,"owner":true,
+                "can_own":true,"families":self.demo_owner["harnesses"]})),
+            "demo::accounts::list" | "demo::accounts::usage::read" => Ok(self.demo_owner.clone()),
             "provider::openai-codex::accounts::describe" if self.codex_owner.is_null() => {
                 Err("function_not_found".into())
             }
             "provider::openai-codex::accounts::describe" => Ok(codex_owner_describe()),
+            "provider::openai-codex::accounts::usage::read" => Ok(self.codex_owner.clone()),
             "provider::openai-codex::accounts::list" if self.codex_owner == "down" => {
                 Err("the owner timed out".into())
             }
@@ -427,35 +757,42 @@ impl Drop for Stack {
         self.server.abort();
     }
 }
-pub(crate) const SWITCH_REGISTRY: [&str; 9] = [
+pub(crate) const SWITCH_REGISTRY: [&str; 11] = [
     "acp-fake::harness::describe",
     "acp-fake::harness::turn",
     "acp-fake::harness::cancel",
     "acp-fake::harness::release",
+    "acp-fake::harness::options::get",
     "acp-two::harness::describe",
     "acp-two::harness::turn",
     "acp-two::harness::cancel",
     "acp-two::harness::release",
+    "acp-two::harness::options::get",
     "session::set-harness",
 ];
 impl Stack {
     pub(crate) async fn new() -> Self {
-        Self::observed(false).await
+        Self::observed(json!([])).await
     }
-    /// A stack whose engine runs approval-gate: `approval::gate` observes
-    /// the pre-call hook (nothing invokes it here).
-    pub(crate) async fn with_approval_gate() -> Self {
-        let stack = Self::observed(true).await;
+    /// A stack with these observers of the pre-call hook.
+    pub(crate) async fn with_hooks(observers: Value) -> Self {
+        let stack = Self::observed(observers).await;
+        let point = crate::hooks::HookPoint::PreCall;
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while !stack.deps.hooks.approval_gate_bound() {
+            while stack.deps.hooks.bindings(point).is_empty() {
                 tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             }
         })
         .await
-        .expect("the approval gate observes the pre-call hook");
+        .expect("the hooks observe the pre-call hook");
         stack
     }
-    async fn observed(approval_gate: bool) -> Self {
+    /// A stack whose engine runs approval-gate: `approval::gate` observes
+    /// the pre-call hook (nothing invokes it here).
+    pub(crate) async fn with_approval_gate() -> Self {
+        Self::with_hooks(json!([{"id":"gate","target":crate::hooks::APPROVAL_GATE_ID}])).await
+    }
+    async fn observed(hooks: Value) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let data = Arc::new(Mutex::new(Data::default()));
@@ -478,34 +815,47 @@ impl Stack {
                     // reach this mock.
                     let settled = request["id"] == crate::events::ON_ASK_SETTLED_FN
                         || request["id"] == crate::events::ON_TURN_STARTED_FN
+                        || request["id"] == crate::events::ON_MESSAGE_RETURNED_FN
                         || request["id"] == crate::events::ON_TURN_COMPLETED_FN
                         || request["id"] == crate::limit_wait::ON_CHANGED_FN
                         || request["id"] == crate::child_report::SOURCE_ID;
-                    let gate = approval_gate
-                        && request["id"] == crate::hooks::HookPoint::PreCall.function_id();
+                    let hooked = request["id"] == crate::hooks::HookPoint::PreCall.function_id();
                     let observers = if settled {
                         json!([{"id":"settled","target":"test::settled"}])
-                    } else if gate {
-                        json!([{"id":"gate","target":crate::hooks::APPROVAL_GATE_ID}])
+                    } else if hooked {
+                        hooks.clone()
                     } else {
                         json!([])
                     };
                     json!({"type":"functionregistered","id":request["id"],"namespace":"default","revision":revision,"local_dispatch":!settled,"observers":observers})
                 } else if request["type"] == "invokefunction" {
                     let function = request["function_id"].as_str().unwrap();
-                    let result =
-                        shared
-                            .lock()
-                            .unwrap()
-                            .rpc(function, &request["data"], &request["action"]);
+                    let result = shared.lock().unwrap().answer(
+                        function,
+                        &request["data"],
+                        &request["action"],
+                    );
                     if matches!(&result, Err(error) if error == NO_REPLY) {
                         continue;
                     }
                     let mut reply = json!({"type":"invocationresult","invocation_id":request["invocation_id"],"function_id":function});
                     match result {
                         Ok(value) => reply["result"] = value,
+                        Err(error) if error == NOT_FOUND => {
+                            reply["error"] = json!({"code":"function_not_found","message":format!("Function {function} not found")})
+                        }
+                        Err(error) if error == NO_PATH => {
+                            reply["error"] =
+                                json!({"code":"S211","message":"not found or not accessible"})
+                        }
+                        Err(error) if error == NO_ENTRY => {
+                            reply["error"] = json!({"code":"NOT_FOUND","message":"no such entry"})
+                        }
                         Err(error) => {
                             let code = match error.as_str() {
+                                text if text.starts_with("function_not_found: ") => {
+                                    "function_not_found"
+                                }
                                 "no agent here" => "function_not_found",
                                 "not_found" | "channel_send_failed" | "invocation_stopped" => {
                                     error.as_str()
@@ -579,6 +929,16 @@ impl Stack {
     pub(crate) async fn with_switch_workers(self) -> Self {
         self.with_registry(&SWITCH_REGISTRY).await
     }
+    pub(crate) fn confirm_move(&self, to: &str, question: &Value) {
+        let now = crate::types::message::AgentMessage::now_ms();
+        let until = now + question["valid_for_ms"].as_i64().unwrap();
+        self.data.lock().unwrap().move_answer = json!({
+            "session_id": "s1", "to": to, "answer": {
+                "question_id": question["id"], "sentence": question["sentence"],
+                "mode": question["mode"], "confirmed_at": now, "until": until
+            }
+        });
+    }
     pub(crate) fn calls(&self, function: &str) -> Vec<Value> {
         self.data
             .lock()
@@ -617,8 +977,9 @@ pub(crate) fn foreign_session(stack: &Stack) {
 async fn a_foreign_send_appends_records_and_calls_the_worker() {
     let stack = Stack::new().await.with_fake_worker().await;
     foreign_session(&stack);
+    stack.data.lock().unwrap().patch_meta = true;
 
-    let response = handle(
+    let response = crate::functions::send::handle_call(
         &stack.deps,
         request(json!({
             "session_id": "s1", "message": "hello", "model": "m", "provider": "acp-fake",
@@ -650,13 +1011,150 @@ async fn a_foreign_send_appends_records_and_calls_the_worker() {
         vec![json!({
             "session_id": "s1", "turn_id": record.turn_id, "harness": "acp-fake",
             "message": appended[0]["message"], "user_entry_id": "e_idem_k1",
-            "model": "m", "provider": "acp-fake", "thinking_level": "high", "cwd": "/work"
+            "model": "m", "provider": "acp-fake", "thinking_level": "high", "cwd": "/work", "follow_folder": true
         })]
     );
     assert_eq!(
         stack.calls("session::set-status"),
         vec![json!({"session_id":"s1","status":"working","reason":"waiting for Fake"})]
     );
+}
+
+// Prevents: an agent of another chat, or a program, that takes the person's
+// conversation to a folder of its choice, where its agent goes on with all that
+// folder sets up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_persons_own_message_picks_another_folder() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    stack.data.lock().unwrap().patch_meta = true;
+    stack.data.lock().unwrap().metadata = json!({ "fs_scope": { "root": "/work" } });
+    let elsewhere = json!({ "metadata": { "fs_scope": { "root": "/elsewhere" } } });
+    let send = |key: Option<&str>| {
+        request(
+            json!({ "session_id": "s1", "message": "hello", "options": elsewhere,
+            "session": elsewhere, "idempotency_key": key }),
+        )
+    };
+    // Where its agent goes on.
+    let went = || {
+        let turns = stack.calls("acp-fake::harness::turn");
+        let turn = turns.last().unwrap();
+        assert_eq!(turn["follow_folder"], true);
+        turn["cwd"].clone()
+    };
+    let done = async || {
+        let turn = stack.record("s1").await.turn_id;
+        let ended = json!({ "session_id": "s1", "turn_id": turn, "kind": "completed" });
+        report(&stack.deps, report_req(ended)).await.unwrap();
+    };
+    // No person's: it has no key, as from the CLI or a worker.
+    let said = crate::functions::send::handle_call(&stack.deps, send(None)).await;
+    assert_eq!(went(), "/work");
+    // It hears that the folder it named doesn't count.
+    assert_eq!(said.unwrap().stays_in.as_deref(), Some("/work"));
+    done().await;
+    let said = crate::functions::send::handle_call(&stack.deps, send(Some("k1"))).await;
+    assert_eq!(went(), "/elsewhere");
+    assert_eq!(said.unwrap().stays_in, None);
+    done().await;
+    // The chat keeps that folder, so what names none goes there too.
+    let kept = stack.calls("session::patch-meta");
+    let kept = kept
+        .iter()
+        .rev()
+        .find_map(|call| call["set"].get("fs_scope"));
+    let scope = json!({ "root": "/elsewhere", "moved_from": "/work" });
+    assert_eq!(kept, Some(&scope));
+    let plain = request(json!({ "session_id": "s1", "message": "and now?" }));
+    handle(&stack.deps, plain).await.unwrap();
+    assert_eq!(went(), "/elsewhere");
+    done().await;
+    // Nor does a conversation without a stored folder leave the one it is in.
+    stack.data.lock().unwrap().metadata = json!({});
+    crate::functions::send::handle_call(&stack.deps, send(None))
+        .await
+        .unwrap();
+    assert_eq!(went(), "/elsewhere");
+}
+
+// Prevents: a program's first message that runs in the default folder instead of
+// the one it names.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_without_a_folder_begins_where_its_first_message_says() {
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    stack.data.lock().unwrap().patch_meta = true;
+    stack.data.lock().unwrap().metadata = json!({});
+    let first = json!({ "session_id": "s1", "message": "hello",
+        "options": { "metadata": { "fs_scope": { "root": "/picked" } } } });
+    crate::functions::send::handle_call(&stack.deps, request(first))
+        .await
+        .unwrap();
+    let turns = stack.calls("acp-fake::harness::turn");
+    assert_eq!(turns[0]["cwd"], "/picked");
+    assert_eq!(turns[0]["follow_folder"], true);
+}
+
+// Prevents: a chat of another agent whose branch keeps `chat-1a2b3c4d`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_agents_chat_has_its_branch_named_too() {
+    const NAME: &str = "shell::worktree::name";
+    let stack = Stack::new().await.with_fake_worker().await;
+    foreign_session(&stack);
+    let turn = start(&stack, "hello").await;
+    let chat = json!({ "meta": { "session_id": "s1", "title": "Retry delays", "harness": "acp-fake",
+        "metadata": { "title_by": "agent", "fs_scope": { "root": "/w/shop.chat-1a2b3c4d" } } } });
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.answers.insert("session::get".into(), chat);
+        data.answers.insert(
+            NAME.into(),
+            json!({ "renamed": true, "branch": "retry-delays" }),
+        );
+    }
+    let mut known = crate::discovery::snapshot_of(Vec::new());
+    known.generation = 1;
+    known.internal_ids.insert(NAME.into());
+    *stack.deps.functions.write().await = Arc::new(known);
+    let ended = json!({ "session_id": "s1", "turn_id": turn, "kind": "completed" });
+    report(&stack.deps, report_req(ended)).await.unwrap();
+    for _ in 0..200 {
+        if !stack.calls(NAME).is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let asked = json!({ "path": "/w/shop.chat-1a2b3c4d", "title": "Retry delays" });
+    assert_eq!(stack.calls(NAME), [asked]);
+}
+
+// Prevents: a message that waited through two moves and starts in the folder
+// before both.
+#[test]
+fn a_message_goes_along_however_often_its_chat_moved() {
+    let stored = StoredSession {
+        harness: None,
+        metadata: serde_json::from_value(
+            json!({ "fs_scope": { "root": "/w/c", "moved_from": "/w/b" } }),
+        )
+        .unwrap(),
+    };
+    let goes = |cwd: &str, follow_folder: bool, parent: Option<&str>| {
+        let mut opts = TurnOpts {
+            cwd: Some(cwd.into()),
+            follow_folder,
+            parent_session_id: parent.map(str::to_string),
+            ..Default::default()
+        };
+        opts.go_along(Some(&stored));
+        opts.cwd.unwrap()
+    };
+    assert_eq!(goes("/w/a", true, None), "/w/c");
+    assert_eq!(goes("/w/b", false, None), "/w/c");
+    // Not the chat's own: a default folder, and a sub-agent's.
+    assert_eq!(goes("/w/a", false, None), "/w/a");
+    assert_eq!(goes("/w/a", true, Some("s0")), "/w/a");
 }
 
 // Prevents: the hole where a send without `harness` to a foreign session
@@ -1063,6 +1561,7 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
         account_family: None,
         retry: false,
         compact: false,
+        clear: false,
         steer: false,
         said: false,
         effort: false,
@@ -1072,6 +1571,7 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
         instructions: false,
         limits: false,
         limits_detail: None,
+        follows_folder: false,
     };
     let read_before = StoredSession {
         harness: Some("acp-fake".into()),
@@ -1085,6 +1585,7 @@ async fn a_require_existing_session_send_that_loses_the_race_starts_no_turn() {
             target.clone(),
             Some(read_before.clone()),
             true,
+            None,
             None,
             None,
         )
@@ -1132,12 +1633,14 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         provider: None,
         thinking_level: None,
         cwd: None,
+        follow_folder: false,
         reason: None,
         result_error: None,
         accounts: false,
         account_family: None,
         retry: false,
         steer: false,
+        limits_came_late: false,
         said: false,
         account: None,
         skip_permissions: None,
@@ -1150,6 +1653,8 @@ async fn a_send_to_a_session_whose_worker_is_gone_is_unavailable() {
         instructions: None,
         limits: None,
         person: false,
+        unheld_since: None,
+        ran_model: None,
         carry_on: false,
         news: false,
         carry_on_at: None,
@@ -1217,16 +1722,17 @@ async fn a_finished_turn_starts_each_queued_message_until_one_runs() {
         phase: None,
         detail: None,
         undelivered: false,
+        earlier: None,
         refused: false,
     };
     let _guard = stack.deps.locks.guard("s1").await;
     assert!(
-        finalize_locked(&stack.deps, "s1", &first.turn_id, end.clone())
+        finalize_locked(&stack.deps, "s1", &first.turn_id, end.clone(), false)
             .await
             .unwrap()
     );
     assert!(
-        !finalize_locked(&stack.deps, "s1", &first.turn_id, end)
+        !finalize_locked(&stack.deps, "s1", &first.turn_id, end, false)
             .await
             .unwrap(),
         "a turn ends once"
@@ -1277,12 +1783,14 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         provider: None,
         thinking_level: None,
         cwd: None,
+        follow_folder: false,
         reason: None,
         result_error: None,
         accounts: false,
         account_family: None,
         retry: false,
         steer: false,
+        limits_came_late: false,
         said: false,
         account: None,
         skip_permissions: None,
@@ -1295,6 +1803,8 @@ fn the_foreign_context_meter_never_goes_below_zero() {
         instructions: None,
         limits: None,
         person: false,
+        unheld_since: None,
+        ran_model: None,
         carry_on: false,
         news: false,
         carry_on_at: None,
@@ -1637,6 +2147,16 @@ pub(crate) fn stop_req(turn_id: Option<&str>) -> StopRequest {
     }
 }
 
+/// A stop asked for now that ends the turn after `deadline_ms`.
+pub(super) async fn stop_with_deadline(
+    deps: &Deps,
+    req: &StopRequest,
+    by: Option<&crate::calling_chat::Sender>,
+    deadline_ms: i64,
+) -> Result<Option<StopResponse>, HarnessError> {
+    stop_within(deps, req, deps.cancels.tick(None), by, deadline_ms).await
+}
+
 fn stopped_notices(stack: &Stack, turn: &str) -> usize {
     let id = format!("e_{turn}_stopped");
     stack
@@ -1682,7 +2202,8 @@ async fn a_report_before_the_deadline_wins() {
     let stack = Stack::new().await.with_fake_worker().await;
     foreign_session(&stack);
     let turn = start(&stack, "hello").await;
-    stop_with_deadline(&stack.deps, &stop_req(None), None, 50)
+    // Long enough for the queue to be held on a busy machine.
+    stop_with_deadline(&stack.deps, &stop_req(None), None, 1_000)
         .await
         .unwrap();
     tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1705,7 +2226,7 @@ async fn a_report_before_the_deadline_wins() {
             .stop_timers
             .is_armed(&stop_timer_id("s1"))
     );
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::sleep(Duration::from_millis(1_300)).await;
     assert_eq!(stopped_notices(&stack, &turn), 1);
     let statuses = stack.calls("session::set-status");
     assert_eq!(statuses.len(), 2, "{statuses:?}");
@@ -2022,6 +2543,8 @@ async fn status_between_turns_keeps_the_last_record() {
     )
     .await
     .unwrap();
+    // The turn's end looks once what the session waits for.
+    crate::finished::end_tests::looked(&stack.deps).await;
     let reads = stack.calls("session::get").len();
 
     let answer = crate::functions::status::handle(
@@ -2112,12 +2635,14 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         provider: None,
         thinking_level: None,
         cwd: None,
+        follow_folder: false,
         reason: None,
         result_error: None,
         accounts: false,
         account_family: None,
         retry: false,
         steer: false,
+        limits_came_late: false,
         said: false,
         account: None,
         skip_permissions: None,
@@ -2130,6 +2655,8 @@ fn running(turn_id: &str) -> ExtTurnRecord {
         instructions: None,
         limits: None,
         person: false,
+        unheld_since: None,
+        ran_model: None,
         carry_on: false,
         news: false,
         carry_on_at: None,
@@ -2623,6 +3150,7 @@ fn only_a_gone_worker_withdraws_with_hook_gone() {
         phase: None,
         detail: None,
         undelivered: false,
+        earlier: None,
         refused: false,
     };
     assert_eq!(
@@ -2915,6 +3443,40 @@ async fn a_direct_observer_for_a_foreign_session_starts_a_turn_in_its_worker() {
     assert_eq!(stack.record("s1").await.status, TurnStatus::Running);
 }
 
+// Prevents: a program making an observer just after a turn that asks first, whose
+// turns then ask about nothing for as long as it lives.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_direct_observer_is_held_to_the_sessions_last_turn() {
+    use crate::types::turn::AtMost;
+    let asks = Some(AtMost::Ask);
+    for (last, elsewhere, held) in [(asks, false, asks), (None, false, None), (asks, true, None)] {
+        let stack = Stack::new().await.with_fake_worker().await;
+        if elsewhere {
+            foreign_session(&stack);
+        }
+        let mut turn = crate::types::turn::tests::record();
+        turn.session_id = "s1".into();
+        turn.status = TurnStatus::Completed;
+        turn.options.functions = WorkerConfig::default().default_functions;
+        turn.at_most = last;
+        crate::state::put_turn(&stack.deps.iii, &turn, 1000)
+            .await
+            .unwrap();
+        let observed = crate::functions::observe::direct_observe(
+            &stack.deps,
+            direct_observe_req(json!({
+                "session_id": "s1", "function_id": "state::on-changed", "namespace": "default",
+                "filters": { "input.scope": { "$eq": "run" } }, "label": "notes", "once": false
+            })),
+        )
+        .await
+        .unwrap();
+        let bindings = stack.deps.bindings().await;
+        let binding = bindings.get(&observed.observer_id).await.unwrap().unwrap();
+        assert_eq!(binding.at_most, held, "elsewhere: {elsewhere}");
+    }
+}
+
 // Prevents: a notification that lands mid-turn and never runs, or runs as if a person
 // typed it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2929,6 +3491,7 @@ async fn an_observer_notification_during_a_foreign_turn_runs_after_it() {
         AgentMessage::user_text("[notification] done"),
         Some("e_fire_1"),
         Some(&origin),
+        crate::types::turn::Held::default(),
     )
     .await
     .unwrap();
@@ -3038,6 +3601,7 @@ async fn try_notice(
         AgentMessage::user_text("[notification] condition failed"),
         Some(entry_id),
         Some(&json!({ "notification": true, "binding": "sub_1" })),
+        crate::types::turn::Held::default(),
     )
     .await
 }
@@ -3217,7 +3781,7 @@ async fn a_direct_spawns_child_report_notifies_a_foreign_parent_once() {
         turn_id: "e_spawn_1".into(),
         function_call_id: "c1".into(),
     };
-    let added = crate::child_report::add_report(&stack.deps, &link, None, "c1", "Reader")
+    let added = crate::child_report::add_report(&stack.deps, &link, None, "c1", "Reader", None)
         .await
         .unwrap();
     assert_eq!(
@@ -3273,11 +3837,16 @@ fn handoff_path() -> Vec<Value> {
         json!({"entry_id": "e3", "message": {"role": "user", "content": [{"type": "text", "text": "Go."}], "timestamp": 0}}),
     ]
 }
-fn handoff_req(before: &str) -> crate::handoff::HandoffRequest {
-    crate::handoff::HandoffRequest {
+async fn handoff_render(
+    stack: &Stack,
+    before: &str,
+) -> Result<Option<crate::handoff::Handoff>, HarnessError> {
+    let req = crate::handoff::HandoffRequest {
         session_id: "s1".into(),
-        before_entry_id: before.into(),
-    }
+        before_entry_id: Some(before.into()),
+    };
+    let nobody = crate::ask_store::RelayCaller::default();
+    crate::handoff::render(&stack.deps, req, &nobody).await
 }
 
 // Prevents: the card answer missing from the context, or the read pulling image bytes.
@@ -3293,20 +3862,12 @@ async fn handoff_render_reads_the_path_and_the_card_answers() {
             "about": {}, "asked_at": 0, "on_expiry": "block", "state": "answered", "outcome": "answered",
             "answer_text": "Fix: Patch"}));
     }
-    let rendered = crate::handoff::render(&stack.deps, handoff_req("e3"))
-        .await
-        .unwrap()
-        .unwrap();
+    let rendered = handoff_render(&stack, "e3").await.unwrap().unwrap();
     assert!(rendered.text.contains("[person] e1\nFix it.\n\n[card acp-fake] e2\nquestion: Patch or rewrite?\nanswer: Fix: Patch"), "{}", rendered.text);
     assert_eq!(rendered.omitted, None);
     let read = &stack.calls("session::messages")[0];
     assert_eq!(read["include_image_data"], false);
-    assert_eq!(
-        crate::handoff::render(&stack.deps, handoff_req("e1"))
-            .await
-            .unwrap(),
-        None
-    );
+    assert_eq!(handoff_render(&stack, "e1").await.unwrap(), None);
 }
 
 // Prevents: a context lost because the ask store is down, or one silently
@@ -3319,10 +3880,7 @@ async fn handoff_render_fails_only_when_the_transcript_cannot_be_read() {
         data.messages.insert("s1".into(), handoff_path());
         data.fail_ask_list = true;
     }
-    let rendered = crate::handoff::render(&stack.deps, handoff_req("e3"))
-        .await
-        .unwrap()
-        .unwrap();
+    let rendered = handoff_render(&stack, "e3").await.unwrap().unwrap();
     assert!(
         rendered
             .text
@@ -3331,11 +3889,7 @@ async fn handoff_render_fails_only_when_the_transcript_cannot_be_read() {
         rendered.text
     );
     stack.data.lock().unwrap().fail_messages = true;
-    assert!(
-        crate::handoff::render(&stack.deps, handoff_req("e3"))
-            .await
-            .is_err()
-    );
+    assert!(handoff_render(&stack, "e3").await.is_err());
 }
 
 // ── Claude Code accounts and retry in a foreign harness (H22, H23) ──
@@ -3491,6 +4045,9 @@ async fn codex_project(stack: &Stack, account: &str) -> String {
         account: None,
         autocompact: None,
         skip_permissions: None,
+        repositories: None,
+        worktree: None,
+        scripts: None,
     };
     let id = projects.create(&path, new, None).await.unwrap().project.id;
     let pin = json!({"mode":"pinned","account_id":account});
@@ -4140,6 +4697,34 @@ async fn a_retry_hands_over_the_message_a_failed_start_never_delivered() {
     assert!(turns[1].get("retry").is_none(), "{}", turns[1]);
 }
 
+// Prevents: a message handed over again in the folder its chat has left.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_retry_runs_where_the_chat_is_now() {
+    let stack = claude_harness(json!({}), tmux_accounts()).await;
+    {
+        let mut data = stack.data.lock().unwrap();
+        data.metadata = json!({ "fs_scope": { "root": "/w/shop" } });
+        data.fail_turn = true;
+    }
+    let sent = request(json!({ "session_id": "s1", "message": "hello" }));
+    handle(&stack.deps, sent).await.unwrap();
+    assert_eq!(stack.record("s1").await.status, TurnStatus::Failed);
+    {
+        let mut data = stack.data.lock().unwrap();
+        let scope = json!({ "root": "/w/shop.fix", "moved_from": "/w/shop" });
+        data.metadata = json!({ "fs_scope": scope });
+        data.fail_turn = false;
+    }
+    let again = crate::accounts::RetryRequest {
+        session_id: "s1".into(),
+        report_to_parent: None,
+    };
+    crate::accounts::retry(&stack.deps, again).await.unwrap();
+    let turns = stack.calls("cc-fake::harness::turn");
+    let folders: Vec<_> = turns.iter().map(|turn| turn["cwd"].clone()).collect();
+    assert_eq!(folders, ["/w/shop", "/w/shop.fix"]);
+}
+
 // Prevents: the first of two queued messages lost when accounts cannot be
 // read: the second's turn took the record, so the retry handed over only
 // the second.
@@ -4325,6 +4910,45 @@ async fn a_foreign_retry_needs_a_failed_last_turn() {
         Some("nothing_to_retry")
     );
     assert_eq!(stack.calls("cc-fake::harness::turn").len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_from_before_a_fresh_session_is_not_run_again() {
+    for (drawn, runs) in [(i64::MAX, 1), (0, 2)] {
+        let stack = claude_harness(json!({}), tmux_accounts()).await;
+        let first = handle(
+            &stack.deps,
+            request(json!({ "session_id": "s1", "message": "hello" })),
+        )
+        .await
+        .unwrap();
+        let failed = json!({
+            "session_id": "s1", "turn_id": first.turn_id, "kind": "completed",
+            "status": "failed", "reason": "limit"
+        });
+        report(&stack.deps, serde_json::from_value(failed).unwrap())
+            .await
+            .unwrap();
+        let line = json!({ "entry_id": "line", "custom": {
+            "custom_type": "compaction", "data": crate::fresh::line(drawn) } });
+        {
+            let mut data = stack.data.lock().unwrap();
+            data.messages.entry("s1".into()).or_default().push(line);
+        }
+        let retried = crate::accounts::retry(
+            &stack.deps,
+            crate::accounts::RetryRequest {
+                session_id: "s1".into(),
+                report_to_parent: None,
+            },
+        )
+        .await;
+        // One from an earlier fresh session doesn't matter.
+        let refused = retried.err().and_then(|error| error.rejected_code());
+        let expected = (runs == 1).then_some("nothing_to_retry");
+        assert_eq!(refused.as_deref(), expected, "{drawn}");
+        assert_eq!(stack.calls("cc-fake::harness::turn").len(), runs);
+    }
 }
 
 async fn send_text(stack: &Stack, text: &str) -> SendResponse {
@@ -4603,7 +5227,7 @@ async fn claude_code_harness(global: bool) -> (Stack, tempfile::TempDir) {
 }
 
 /// A project whose `skip_permissions` is `{mode}`; its id.
-async fn project_with(stack: &Stack, name: &str, mode: &str) -> String {
+pub(crate) async fn project_with(stack: &Stack, name: &str, mode: &str) -> String {
     let path = stack.deps.cfg().await.projects_file_path.clone();
     stack
         .deps
@@ -4617,6 +5241,9 @@ async fn project_with(stack: &Stack, name: &str, mode: &str) -> String {
                 account: None,
                 autocompact: None,
                 skip_permissions: Some(json!({ "mode": mode })),
+                repositories: None,
+                worktree: None,
+                scripts: None,
             },
             None,
         )
@@ -4707,6 +5334,7 @@ async fn only_the_verbose_status_shows_skip_permissions() {
         Some(crate::skip_permissions::TurnSkipPermissions {
             on: true,
             source: crate::skip_permissions::SkipPermissionsSource::Global,
+            mode: None,
         })
     );
 }
@@ -4801,6 +5429,7 @@ async fn a_sub_agent_follows_its_parent_s_project() {
         crate::skip_permissions::TurnSkipPermissions {
             on: false,
             source: crate::skip_permissions::SkipPermissionsSource::Global,
+            mode: None,
         }
     );
 }
@@ -4893,6 +5522,7 @@ async fn a_side_chat_follows_its_conversation_s_current_project() {
         crate::skip_permissions::TurnSkipPermissions {
             on: true,
             source: crate::skip_permissions::SkipPermissionsSource::Project,
+            mode: None,
         }
     );
 }
@@ -4942,6 +5572,7 @@ async fn a_sub_agent_chain_follows_its_root_s_project() {
         crate::skip_permissions::TurnSkipPermissions {
             on: false,
             source: crate::skip_permissions::SkipPermissionsSource::Project,
+            mode: None,
         }
     );
     // A loop in the parents (r1 → a1 → r1) asks instead of hanging.
@@ -5068,6 +5699,186 @@ async fn membership_on_a_claude_code_send_keeps_a_choice() {
         turn["skip_permissions"],
         json!({ "on": true, "source": "project" })
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_handed_over_chat_needs_a_worker_that_follows_its_mode() {
+    let (stack, _dir) = claude_code_harness(true).await;
+    let check = async || {
+        crate::handover::owes_mode(&stack.deps, "s1", "claude-code")
+            .await
+            .unwrap()
+    };
+    assert_eq!(check().await, OwesMode::No);
+    stack.data.lock().unwrap().metadata = json!({"earlier_harnesses": [
+        {"harness": "iii", "until": 7, "to": "claude-code"}]});
+    assert_eq!(check().await, OwesMode::NotFollowed);
+    let mut description = stack
+        .data
+        .lock()
+        .unwrap()
+        .describe
+        .remove("claude-code")
+        .unwrap();
+    assert_eq!(check().await, OwesMode::NoAnswer);
+    description["follows_chat_mode"] = json!(true);
+    stack
+        .data
+        .lock()
+        .unwrap()
+        .describe
+        .insert("claude-code".into(), description);
+    assert_eq!(check().await, OwesMode::Since(7));
+    let asked = stack.calls("claude-code::harness::describe");
+    assert!(asked.iter().all(|call| call["follow_chat_mode"] == true));
+}
+
+/// [`claude_code_harness`] beside an approval-gate that answers `gate`.
+async fn with_gate(global: bool, gate: Value) -> (Stack, tempfile::TempDir) {
+    let (stack, dir) = claude_code_harness(global).await;
+    let stack = stack
+        .with_registry(&[
+            "claude-code::harness::describe",
+            "claude-code::harness::turn",
+            "approval::get-settings",
+        ])
+        .await;
+    stack.data.lock().unwrap().gate = gate;
+    (stack, dir)
+}
+
+// Prevents: the mode a person picked in the chat losing to its project or the
+// global switch: Manual or Auto with nothing asked, or Full with prompts. And
+// a chat where nobody picked one (an "always allow" wrote its record), or
+// confirmed Full, that no longer follows the switch: Full may be the
+// deployment's default that a console wrote into the chat it opened.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_mode_picked_in_the_chat_decides_before_its_project_and_the_switch() {
+    for (picked, expected) in [
+        ("full", json!({ "on": true, "source": "chat" })),
+        (
+            "manual",
+            json!({ "on": false, "source": "chat", "mode": "manual" }),
+        ),
+        (
+            "auto",
+            json!({ "on": false, "source": "chat", "mode": "auto" }),
+        ),
+    ] {
+        for (global, project) in [(false, "off"), (true, "on")] {
+            let own = json!({ "mode": picked, "mode_set_at": 7, "full_confirmed_at": 7 });
+            let gate = json!({ "s1": own });
+            let (stack, _dir) = with_gate(global, gate).await;
+            let id = project_with(&stack, "acme-web", project).await;
+            stack.data.lock().unwrap().metadata = json!({ "project_id": id });
+            let turn = claude_code_turn(&stack).await;
+            assert_eq!(turn["skip_permissions"], expected, "{picked}, {project}");
+            assert_eq!(
+                verbose_status(&stack).await["skip_permissions"],
+                expected,
+                "{picked}, {project}"
+            );
+        }
+    }
+    for gate in [
+        json!({}),
+        json!({ "s1": { "mode": "manual", "mode_set_at": 0 } }),
+        json!({ "s1": { "mode": "full", "mode_set_at": 7 } }),
+    ] {
+        for (global, project, expected) in [
+            (true, "off", json!({ "on": false, "source": "project" })),
+            (false, "on", json!({ "on": true, "source": "project" })),
+            (true, "inherit", json!({ "on": true, "source": "global" })),
+            (false, "inherit", json!({ "on": false, "source": "global" })),
+        ] {
+            let (stack, _dir) = with_gate(global, gate.clone()).await;
+            let id = project_with(&stack, "acme-web", project).await;
+            stack.data.lock().unwrap().metadata = json!({ "project_id": id });
+            let turn = claude_code_turn(&stack).await;
+            assert_eq!(turn["skip_permissions"], expected, "{gate}, {project}");
+        }
+    }
+}
+
+// Prevents: prompts skipped by the switch in a chat somebody set to Manual,
+// because the gate that knows it failed (also over a function of another
+// worker that it did not find) or was late (D10); and a turn that waits for
+// it for ever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gate_that_fails_or_is_late_asks() {
+    for gate in ["down", "hang"] {
+        let (stack, _dir) = with_gate(true, json!(gate)).await;
+        let turn = claude_code_turn(&stack).await;
+        assert_eq!(
+            turn["skip_permissions"],
+            json!({ "on": false, "source": "unresolved" }),
+            "{gate}"
+        );
+        assert_eq!(stack.record("s1").await.status, TurnStatus::Running);
+    }
+}
+
+// Prevents: a project set to Ask that no longer asks in a chat on Full that was
+// handed over, as the picked mode took its place in the turn; and a gate that
+// fails for a moment taken for a project that asks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_that_was_handed_over_is_told_what_its_project_says() {
+    let picked =
+        |mode: &str| json!({ "s1": { "mode": mode, "mode_set_at": 7, "full_confirmed_at": 7 } });
+    for gate in [
+        picked("full"),
+        picked("auto"),
+        picked("manual"),
+        json!("down"),
+    ] {
+        for (project, expected) in [
+            ("off", json!({ "on": false, "source": "project" })),
+            ("on", json!({ "on": true, "source": "project" })),
+            ("inherit", json!({ "on": false, "source": "global" })),
+        ] {
+            let (stack, _dir) = with_gate(false, gate.clone()).await;
+            let id = project_with(&stack, "acme-web", project).await;
+            {
+                let mut data = stack.data.lock().unwrap();
+                let described = data.describe.get_mut("claude-code").unwrap();
+                described["follows_chat_mode"] = json!(true);
+                data.metadata = json!({ "project_id": id, "earlier_harnesses": [
+                    { "harness": "iii", "until": 5, "to": "claude-code" }] });
+            }
+            let turn = claude_code_turn(&stack).await;
+            assert_eq!(turn["follow_chat_mode"], true, "{gate}, {project}");
+            assert_eq!(turn["handed_over_at"], 5);
+            assert_eq!(turn["skip_permissions"], expected, "{gate}, {project}");
+        }
+    }
+}
+
+// Prevents: a sub-agent or a side chat without prompts because somebody
+// picked Full in the chat it came from.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sub_agent_and_a_side_chat_do_not_take_over_full() {
+    for link in ["parent_session_id", "side_chat_of"] {
+        let full = json!({ "mode": "full", "mode_set_at": 7, "full_confirmed_at": 7 });
+        let gate = json!({ "p1": full });
+        let (stack, _dir) = with_gate(false, gate).await;
+        {
+            let mut data = stack.data.lock().unwrap();
+            data.sessions.insert(
+                "s1".into(),
+                json!({"session_id":"s1","harness":"claude-code","metadata":{link:"p1"}}),
+            );
+            data.sessions
+                .insert("p1".into(), json!({"session_id":"p1","metadata":{}}));
+        }
+        let turn = claude_code_turn(&stack).await;
+        assert_eq!(
+            turn["skip_permissions"],
+            json!({ "on": false, "source": "global" }),
+            "{link}"
+        );
+        let asked = stack.calls("approval::get-settings");
+        assert!(asked.iter().all(|call| call["session_id"] == "s1"));
+    }
 }
 
 /// Whether `harness::metrics` reports the tree of `root` complete. It never
@@ -5306,6 +6117,8 @@ async fn metrics_of_a_foreign_session_with_an_active_observer_are_not_complete()
 
 #[path = "ext_turn_aloud_tests.rs"]
 mod aloud;
+#[path = "held_queue_ext_tests.rs"]
+mod held_queue;
 #[path = "ext_turn_limits_tests.rs"]
 mod limits;
 #[path = "ext_turn_steer_tests.rs"]
@@ -5313,3 +6126,72 @@ mod steer;
 
 #[path = "ext_turn_sender_tests.rs"]
 mod sender;
+
+/// Prevents: a conversation that refuses its next message after going back to a
+/// harness that can't read how its last turn was started, and the mode picked in
+/// the chat getting lost on the way through the record.
+#[test]
+fn an_older_harness_reads_a_turn_whose_mode_was_picked() {
+    use crate::skip_permissions::{AskMode, SkipPermissionsSource, TurnSkipPermissions};
+
+    /// The field as the harness read it before a chat's own mode counted.
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum SourceBefore {
+        Project,
+        Global,
+        Unresolved,
+    }
+    #[derive(serde::Deserialize)]
+    struct Before {
+        on: bool,
+        source: SourceBefore,
+    }
+
+    let setting = |on, source, mode| TurnSkipPermissions { on, source, mode };
+    for (setting, kept) in [
+        (
+            setting(true, SkipPermissionsSource::Chat, None),
+            json!({ "on": true, "source": "unresolved", "picked_in_chat": true }),
+        ),
+        (
+            setting(false, SkipPermissionsSource::Chat, Some(AskMode::Auto)),
+            json!({ "on": false, "source": "unresolved", "mode": "auto", "picked_in_chat": true }),
+        ),
+        (
+            setting(false, SkipPermissionsSource::Unresolved, None),
+            json!({ "on": false, "source": "unresolved" }),
+        ),
+        (
+            setting(true, SkipPermissionsSource::Project, None),
+            json!({ "on": true, "source": "project" }),
+        ),
+        (
+            setting(false, SkipPermissionsSource::Global, None),
+            json!({ "on": false, "source": "global" }),
+        ),
+    ] {
+        let record = ExtTurnRecord {
+            skip_permissions: Some(setting),
+            ..running("t")
+        };
+        let row = serde_json::to_value(&record).unwrap();
+        assert_eq!(row["skip_permissions"], kept);
+        let before: Before = serde_json::from_value(kept.clone()).unwrap();
+        assert_eq!(before.on, setting.on);
+        assert!(matches!(
+            (before.source, kept["source"].as_str().unwrap()),
+            (SourceBefore::Project, "project")
+                | (SourceBefore::Global, "global")
+                | (SourceBefore::Unresolved, "unresolved")
+        ));
+        assert_eq!(
+            serde_json::from_value::<ExtTurnRecord>(row).unwrap(),
+            record
+        );
+    }
+    let none = serde_json::to_value(running("t")).unwrap();
+    assert_eq!(none.get("skip_permissions"), None);
+    let none: ExtTurnRecord = serde_json::from_value(none).unwrap();
+    assert_eq!(none.skip_permissions, None);
+}

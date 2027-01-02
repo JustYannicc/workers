@@ -339,6 +339,12 @@ def test_web_reader_handoff_runs_before_recording_a_pass() -> None:
     assert handoff["run"] == "bash tests/run-page-reader-engine.sh"
     assert steps.index(named_step(steps, "Interface boot smoke")) < steps.index(handoff)
     assert steps.index(handoff) < steps.index(named_step(steps, "Record that this content passed"))
+    # The same script runs the tests of page watches, which need State.
+    state = named_step(steps, "Build State (web)")
+    assert state["if"] == handoff["if"]
+    assert steps.index(state) < steps.index(handoff)
+    script = (WORKFLOWS.parents[1] / "web/tests/run-page-reader-engine.sh").read_text()
+    assert "--test page_watch_engine" in script
 
 
 def test_the_ades_cold_start_limits_run_before_it_counts_as_passed() -> None:
@@ -537,7 +543,7 @@ def test_other_engine_installers_use_the_observe_v2_release() -> None:
         "ci.yml", "build.yml", "_worker-e2e.yml",
         "database-e2e.yml", "rbac-proxy-e2e.yml", "ide-e2e.yml",
         "storage-e2e.yml", "browser-scrapling-e2e.yml", "judge-e2e.yml",
-        "mesh-e2e.yml", "router-writing-e2e.yml", "router-writing-prompts.yml",
+        "mesh-e2e.yml", "acp-client-e2e.yml", "router-writing-e2e.yml", "router-writing-prompts.yml",
     }
 
 
@@ -667,6 +673,7 @@ def test_sandbox_libkrun_rust_steps_build_init_first() -> None:
 LIGHT_JOBS = {
     ("ci.yml", "scripts-tests"),
     ("ci.yml", "terminology"),
+    ("ci.yml", "file-size"),
     ("ci.yml", "discover"),
     ("ci.yml", "pr-checks"),
     ("ci.yml", "provider-contract-gate"),

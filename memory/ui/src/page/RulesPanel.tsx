@@ -115,6 +115,7 @@ function RuleEditor({
           {confirmDelete ? (
             <>
               <Button
+                risky="Deletes this rule and its text"
                 variant="ghost"
                 size="sm"
                 disabled={busy}
@@ -141,6 +142,7 @@ function RuleEditor({
             </>
           ) : (
             <Button
+              risky={false}
               variant="ghost"
               size="icon"
               disabled={busy}
@@ -253,7 +255,7 @@ export function RulesPanel({
           // '' = must not exist yet: an existing rule of that name is
           // refused instead of overwritten.
           void onSet(name, `# ${name}\n`, '').then((saved) => {
-            if (saved !== null) setNewName('')
+            if (saved !== null) setNewName((now) => (now === newName ? '' : now))
           })
         }}
       >

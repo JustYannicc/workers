@@ -541,6 +541,11 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
           toggle('inject_rules', 'Inject rules', undefined, { defaultValue: true }),
           toggle('inject_memories', 'Inject memories', undefined, { defaultValue: true }),
           toggle(
+            'other_agents',
+            'Memory for other agents',
+            "Sends rules and memories to the model of Claude Code, Codex and other agents, which can be another company's. Not while Local only is on.",
+          ),
+          toggle(
             'recall_in_automation',
             'Recall in automation sessions',
             'Automated runs, like workflows, recall memories too.',
@@ -578,6 +583,7 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
       'default_bank',
       'inject_rules',
       'inject_memories',
+      'other_agents',
       'recall_in_automation',
       'agent_notes_in_captured',
       'recall_limit',
@@ -678,7 +684,10 @@ export const scalarWorkerSpecs: readonly WorkerConfigurationSpec[] = [
         fields: [
           text('tailscale_binary', 'Tailscale executable'),
           text('console_url', 'ADE URL', "Empty uses this project's ADE. Otherwise a loopback HTTP(S) URL."),
-          number('default_https_port', 'Default HTTPS port', undefined, { min: 1, max: 65535 }),
+          number('default_https_port', 'Default HTTPS port', 'Zero means a share request must name its port.', {
+            min: 0,
+            max: 65535,
+          }),
           number('command_timeout_ms', 'Command timeout (ms)', undefined, { min: 1 }),
         ],
       },

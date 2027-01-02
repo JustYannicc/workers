@@ -27,6 +27,7 @@ use crate::configuration::AppState;
 use crate::error::SessionError;
 use crate::events::{Emitter, EventEnvelope};
 use crate::functions::get_attachment::MAX_WHOLE_BYTES;
+use crate::reader::Reader;
 use crate::runtime::AdapterMode;
 use crate::store::{
     AppendedUpload, CommitAppendResult, EntrySummary, FinishedUpload, SessionStore, StagedUpload,
@@ -72,6 +73,7 @@ pub const STORED_SIZES: &str = "session::store::stored-sizes";
 /// The most ids one [`STORED_SIZES`] call takes (as `session::sizes`); a
 /// bridge asks for a larger set page by page.
 pub const STORED_SIZES_MAX_IDS: usize = 500;
+pub const CHANGES: &str = "session::store::changes";
 pub const PUBLISH_EVENTS: &str = "session::store::publish-events";
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -461,6 +463,13 @@ pub struct StoredSizesResponse {
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct StoredChangesRequest {
+    #[serde(default)]
+    pub since: Option<String>,
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct PublishEventsRequest {
     /// Event envelopes produced by a bridged instance's mutation.
     pub events: Vec<EventEnvelope>,
@@ -491,10 +500,22 @@ pub(crate) fn decode_base64(data: &str) -> Result<Vec<u8>, Error> {
 const BRIDGE_MODE_REJECT: &str = "session::store::* is served only by an authoritative (fs-mode) instance; \
      this instance is currently in bridge mode";
 
-/// The live store, or a rejection when the instance is not fs-main. Snapshotted
-/// per call so a bridge->fs hot-reload re-enables the protocol (and fs->bridge
-/// disables it) without re-registering these functions.
+/// The protocol moves whole records, drafts included, between instances.
+fn refuse_agents() -> Result<(), Error> {
+    if Reader::calling() == Reader::Agent {
+        return Err(Error::from(crate::error::SessionError::InvalidRequest(
+            "session::store::* is for session-manager instances, not for agents".into(),
+        )));
+    }
+    Ok(())
+}
+
+/// The live store, or a rejection when the instance is not fs-main or an agent
+/// asks. Snapshotted per call so a bridge->fs hot-reload re-enables the
+/// protocol (and fs->bridge disables it) without re-registering these
+/// functions.
 async fn fs_store(state: &AppState) -> Result<Arc<dyn SessionStore>, Error> {
+    refuse_agents()?;
     let rt = state.runtime.read().await;
     if rt.mode != AdapterMode::FsMain {
         return Err(Error::Handler(BRIDGE_MODE_REJECT.to_string()));
@@ -504,6 +525,7 @@ async fn fs_store(state: &AppState) -> Result<Arc<dyn SessionStore>, Error> {
 
 /// The live local emitter, gated to fs-main like [`fs_store`].
 async fn fs_emitter(state: &AppState) -> Result<Arc<Emitter>, Error> {
+    refuse_agents()?;
     let rt = state.runtime.read().await;
     if rt.mode != AdapterMode::FsMain {
         return Err(Error::Handler(BRIDGE_MODE_REJECT.to_string()));
@@ -951,6 +973,25 @@ pub fn register_store_protocol(iii: &Arc<IIIClient>, state: AppState) {
         })
         .description(
             "Internal store protocol: the disk space each session takes (log length and attachment files, from a stat; never a replay).",
+        )
+        .metadata(json!({ "internal": true, "trace_hidden": true })),
+    );
+
+    let st = state.clone();
+    iii.register_function(
+        CHANGES,
+        RegisterFunction::new_async(move |req: StoredChangesRequest| {
+            let st = st.clone();
+            async move {
+                let store = fs_store(&st).await?;
+                store
+                    .changes(req.since.as_deref(), req.limit)
+                    .await
+                    .map_err(storage_err)
+            }
+        })
+        .description(
+            "Internal store protocol: the sessions that changed since a cursor (session::changes).",
         )
         .metadata(json!({ "internal": true, "trace_hidden": true })),
     );

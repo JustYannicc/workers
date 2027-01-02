@@ -1,15 +1,24 @@
 import { Popover as PopoverPrimitive } from '@base-ui/react/popover'
 import type * as React from 'react'
+import { useLayerCloseOnBack } from '@/hooks/use-close-on-back'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
+import { part } from '@/lib/parts'
 import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 
 function Popover({ ...props }: PopoverPrimitive.Root.Props) {
-  return <PopoverPrimitive.Root data-slot="popover" {...props} />
+  const back = useLayerCloseOnBack(props)
+  return <PopoverPrimitive.Root data-slot="popover" {...props} {...back} />
 }
 
 function PopoverTrigger({ ...props }: PopoverPrimitive.Trigger.Props) {
-  return <PopoverPrimitive.Trigger data-slot="popover-trigger" {...props} />
+  return (
+    <PopoverPrimitive.Trigger
+      data-slot="popover-trigger"
+      {...part('popover.trigger', props.render)}
+      {...props}
+    />
+  )
 }
 
 function PopoverContent({
@@ -21,7 +30,10 @@ function PopoverContent({
   anchor,
   collisionPadding,
   sticky,
+  collisionAvoidance,
   keepMounted,
+  flush = false,
+  solid = false,
   ...props
 }: PopoverPrimitive.Popup.Props &
   Pick<
@@ -33,8 +45,14 @@ function PopoverContent({
     | 'anchor'
     | 'collisionPadding'
     | 'sticky'
+    | 'collisionAvoidance'
   > &
-  Pick<PopoverPrimitive.Portal.Props, 'keepMounted'>) {
+  Pick<PopoverPrimitive.Portal.Props, 'keepMounted'> & {
+    /** For content with columns and edges of its own: no padding, no gap. */
+    flush?: boolean
+    /** Never see-through, for one that takes a secret. */
+    solid?: boolean
+  }) {
   return (
     <PopoverPrimitive.Portal keepMounted={keepMounted}>
       {/* A worker's popover stays under its `[data-iii-ui]` CSS scope. */}
@@ -47,13 +65,17 @@ function PopoverContent({
           anchor={anchor}
           collisionPadding={collisionPadding}
           sticky={sticky}
+          collisionAvoidance={collisionAvoidance}
           className="isolate z-50"
         >
           <PopoverPrimitive.Popup
             data-slot="popover-content"
+            {...part('popover')}
             className={cn(
               NEUTRAL_SURFACE,
               'z-50 flex w-72 origin-(--transform-origin) flex-col gap-2.5 rounded-lg bg-popover p-2.5 font-inter text-sm text-popover-foreground shadow-floating ring-1 ring-popover-edge outline-hidden duration-100 data-[side=bottom]:slide-in-from-top-2 data-[side=inline-end]:slide-in-from-left-2 data-[side=inline-start]:slide-in-from-right-2 data-[side=left]:slide-in-from-right-2 data-[side=right]:slide-in-from-left-2 data-[side=top]:slide-in-from-bottom-2 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
+              flush && 'gap-0 overflow-hidden p-0',
+              !solid && 'glass',
               className,
             )}
             {...props}
@@ -68,6 +90,7 @@ function PopoverHeader({ className, ...props }: React.ComponentProps<'div'>) {
   return (
     <div
       data-slot="popover-header"
+      {...part('popover.header')}
       className={cn('flex flex-col gap-0.5 text-sm', className)}
       {...props}
     />
@@ -78,6 +101,7 @@ function PopoverTitle({ className, ...props }: PopoverPrimitive.Title.Props) {
   return (
     <PopoverPrimitive.Title
       data-slot="popover-title"
+      {...part('popover.title')}
       className={cn('font-medium', className)}
       {...props}
     />
@@ -91,6 +115,7 @@ function PopoverDescription({
   return (
     <PopoverPrimitive.Description
       data-slot="popover-description"
+      {...part('popover.description')}
       className={cn('text-muted-foreground', className)}
       {...props}
     />

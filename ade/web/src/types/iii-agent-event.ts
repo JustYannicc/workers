@@ -54,6 +54,14 @@ export interface TurnCompletedEvent {
    * the real outcome. Absent on legacy events — treat as terminal.
    */
   terminal?: boolean
+  /**
+   * The turn failed at its provider's usage limit, and the harness starts the
+   * chat again by itself then: `terminal` is `false` for that.
+   */
+  waiting_for_limit?: { until_ms: number; provider_named: boolean }
+  /** The same for a provider that is away or wants a new sign-in, when the
+   *  message's send asked for it (`options.carry_on`). */
+  waiting_for_provider?: { reason: string; until_ms: number }
   timestamp: number
   parent?: TurnParentLink
 }
@@ -106,6 +114,8 @@ export interface PendingApprovalRecord {
   session_title?: string | null
   session_description?: string | null
   session_metadata?: Record<string, unknown> | null
+  /** Allowed already: the gate keeps the record until the call has run. */
+  approved?: boolean
   /** Always `"pending"` on the create event; absent on `list-pending` rows. */
   status?: 'pending'
   /** Discriminates a plain function-call approval from a filesystem-access request. */

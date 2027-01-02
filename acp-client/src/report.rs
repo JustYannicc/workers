@@ -7,6 +7,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::cache::SelectOption;
 use crate::host::Host;
 
 pub const REPORT_FN: &str = "harness::turn::report";
@@ -53,6 +54,37 @@ pub struct Context {
     pub size: u64,
 }
 
+/// What became of the earlier messages of the chat that the agent was owed.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Earlier {
+    /// The agent has read them, or there were none.
+    Taken,
+    /// The agent turned the prompt that carried them down.
+    Refused,
+    /// They go with the next prompt.
+    Owed,
+}
+
+/// The model a turn runs on.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Model {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+impl Model {
+    /// The one picked in the agent's model option.
+    pub fn picked(option: &SelectOption) -> Option<Model> {
+        let id = option.current.clone().filter(|id| !id.is_empty())?;
+        let name = option.values.iter().find(|(value, _)| *value == id);
+        let name = name.map(|(_, name)| name.clone());
+        let name = name.filter(|name| !name.is_empty() && *name != id);
+        Some(Model { id, name })
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Report {
     pub session_id: String,
@@ -71,10 +103,38 @@ pub struct Report {
     /// again: `harness::status` answers it as the turn's `failure`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<Failure>,
+    /// For a `failed` or `cancelled` end: the agent never got the turn's
+    /// message, so the harness hands it over again when the person goes on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub undelivered: bool,
     /// The account the turn runs on, when it isn't the turn's: the family's
     /// built-in one (D479). The harness records it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<RanOn>,
+    #[serde(flatten)]
+    pub steered: Steered,
+}
+
+/// The messages sent into the running turn, by their entries, for a harness
+/// that asked (`confirm_read`).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Steered {
+    /// The agent has them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read: Vec<String>,
+    /// They never reached it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lost: Vec<String>,
+    /// For a `cancelled` end the harness did not ask for: `agent` when the agent ended
+    /// its turn by itself, so that the queue goes on, `person` when that followed a
+    /// person's no, so that it is held.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<Model>,
+    /// Absent when the agent was owed nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier: Option<Earlier>,
 }
 
 /// The account a turn runs on instead of the one it was given.
@@ -93,7 +153,7 @@ pub struct Failure {
 }
 
 impl Report {
-    pub fn progress(session_id: &str, turn_id: &str, context: Context) -> Report {
+    pub fn progress(session_id: &str, turn_id: &str, context: Option<Context>) -> Report {
         Report {
             session_id: session_id.into(),
             turn_id: turn_id.into(),
@@ -101,9 +161,14 @@ impl Report {
             status: None,
             reason: None,
             error_kind: None,
-            context: Some(context),
+            context,
             failure: None,
+            undelivered: false,
             account: None,
+            steered: Steered::default(),
+            stopped_by: None,
+            model: None,
+            earlier: None,
         }
     }
 
@@ -125,7 +190,12 @@ impl Report {
             error_kind,
             context,
             failure: None,
+            undelivered: false,
             account: None,
+            steered: Steered::default(),
+            stopped_by: None,
+            model: None,
+            earlier: None,
         }
     }
 
@@ -134,9 +204,38 @@ impl Report {
         Report { failure, ..self }
     }
 
+    /// The report with who ended the turn, when the harness did not.
+    pub fn stopped_by(self, by: Option<&str>) -> Report {
+        let stopped_by = by.map(Into::into);
+        Report { stopped_by, ..self }
+    }
+
+    /// The report of a turn whose message the agent never got.
+    pub fn undelivered(self, undelivered: bool) -> Report {
+        Report {
+            undelivered,
+            ..self
+        }
+    }
+
     /// The report with the account the turn runs on, when not its own.
     pub fn ran_on(self, account: Option<RanOn>) -> Report {
         Report { account, ..self }
+    }
+
+    /// The report with what became of the messages sent into the turn.
+    pub fn steered(self, steered: Steered) -> Report {
+        Report { steered, ..self }
+    }
+
+    /// The report with the model the turn runs on and what became of the
+    /// earlier messages.
+    pub fn telling(self, model: Option<Model>, earlier: Option<Earlier>) -> Report {
+        Report {
+            model,
+            earlier,
+            ..self
+        }
     }
 }
 
@@ -229,15 +328,35 @@ mod tests {
         let report = Report::progress(
             "s",
             "t",
-            Context {
+            Some(Context {
                 used: 10,
                 size: 200_000,
-            },
+            }),
         );
         assert_eq!(
             serde_json::to_value(&report).unwrap(),
             json!({"session_id":"s","turn_id":"t","kind":"progress","context":{"used":10,"size":200000}})
         );
+    }
+
+    #[test]
+    fn the_model_is_the_picked_one_with_its_name() {
+        let option = |current: Option<&str>| SelectOption {
+            id: "model".into(),
+            current: current.map(str::to_string),
+            values: vec![
+                ("gpt-6-astra".into(), "GPT-6 Astra".into()),
+                ("plain".into(), "plain".into()),
+            ],
+        };
+        let said = |current| serde_json::to_value(Model::picked(&option(current))).unwrap();
+        assert_eq!(
+            said(Some("gpt-6-astra")),
+            json!({"id": "gpt-6-astra", "name": "GPT-6 Astra"})
+        );
+        assert_eq!(said(Some("plain")), json!({"id": "plain"}));
+        assert_eq!(said(Some("unlisted")), json!({"id": "unlisted"}));
+        assert_eq!(said(None), Value::Null);
     }
 
     #[test]

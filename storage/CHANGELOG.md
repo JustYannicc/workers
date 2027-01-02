@@ -15,6 +15,20 @@
   `next_cursor` says where to go on. Folders more than 64 deep aren't named: `deeper` says there are some.
   Agents may call it without asking.
 
+### Changed
+
+- The email of a bucket's Google service account and an account or access key ID kept in the
+  configuration are covered in the settings until you point at them.
+
+### Fixed
+
+- **A confirmed upload to a local bucket survives a power cut.** The worker had the disk write the
+  bytes of a file before it answered, but not its metadata file nor the names of both. For some
+  seconds a power cut could take an upload that was answered, and with an overwrite the version
+  before it too. The same goes for `copyObject`, `moveObject`, `uploadFinish`, signed uploads and
+  `deleteObject`, which also left an object that could be neither read nor deleted when it was
+  interrupted halfway. An upload takes one write of the disk more for its metadata and one for its folder.
+
 ## 0.4.0
 
 ### Added
@@ -54,6 +68,8 @@
 - `deleteObjects` counts a repeated key once against its limit of 1,000.
 - A worker bucket's provider may answer `cache_control` in `headObject`; copies and moves
   through the worker then keep it.
+- The explorer loads when you open Storage and keeps the bucket and folder lists while it
+  updates them after a workspace switch.
 
 ### Fixed
 

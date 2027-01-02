@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { IIIClient } from 'iii-sdk'
 import { defaultConfig } from '../src/config.js'
@@ -129,6 +131,9 @@ function fake() {
     },
   }
 }
+const metadataOf = (f: ReturnType<typeof fake>, id: string) =>
+  f.registrations.get(id)?.metadata as { internal?: boolean; needs_human?: boolean } | undefined
+
 const controlPlanes: Array<Awaited<ReturnType<typeof registerControlPlane>>> = []
 afterEach(async () => {
   for (const controlPlane of controlPlanes.splice(0)) await controlPlane.dispose()
@@ -157,13 +162,35 @@ function question(
 }
 
 describe('worker functions without an engine', () => {
+  it('serves the page body as a module', async () => {
+    const dir = await mkdtemp(join(process.cwd(), '.ui-test-'))
+    try {
+      await writeFile(join(dir, 'page.js'), 'export default () => {}')
+      const content = 'export default () => null'
+      await writeFile(join(dir, 'page-body.js'), content)
+      const f = fake()
+      controlPlanes.push(await registerControlPlane(f.iii, [dir]))
+      const path = 'control-plane/page-body.js'
+      expect(f.observers).toContainEqual({
+        source: { function_id: 'ade::ui::asset', args: { path, kind: 'module' } },
+        target: 'control-plane::ui-content',
+      })
+      expect(await f.invoke('control-plane::ui-content', { path })).toEqual({
+        content,
+        content_type: 'text/javascript',
+      })
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('registers all read contracts, the configuration, source events, and tolerates missing UI/optional workers', async () => {
     vi.stubEnv('III_CONFIG_NAME', undefined)
     const f = fake()
     controlPlanes.push(await registerControlPlane(f.iii, ['/missing/control-plane-ui']))
     expect(
       [...f.handlers.keys()].filter(
-        (id) => !f.registrations.get(id)?.metadata && id !== 'control-plane::on-changed',
+        (id) => !metadataOf(f, id)?.internal && id !== 'control-plane::on-changed',
       ),
     ).toEqual([
       'control-plane::overview',
@@ -237,6 +264,34 @@ describe('worker functions without an engine', () => {
     expect(untyped).toEqual([])
   })
 
+  it('says of every function whether a person must allow each call an agent makes', async () => {
+    const f = fake()
+    controlPlanes.push(await registerControlPlane(f.iii))
+    const marks = [...f.registrations.keys()].map((id) => [
+      id,
+      metadataOf(f, id)?.needs_human ?? null,
+    ])
+    expect(Object.fromEntries(marks)).toEqual({
+      'control-plane::on-changed': null,
+      'control-plane::overview': null,
+      'control-plane::needs-you::list': null,
+      'control-plane::runs::list': null,
+      'control-plane::prs::list': null,
+      'control-plane::decided::list': null,
+      'control-plane::assumptions::list': null,
+      'control-plane::watch': null,
+      'control-plane::summary::refresh': null,
+      'control-plane::source-changed': null,
+      'control-plane::turn-started': null,
+      'control-plane::turn-completed': null,
+      'control-plane::controller::open': null,
+      'control-plane::digest': null,
+      'control-plane::configuration-id': false,
+      'control-plane::config-updated': null,
+      'control-plane::availability-updated': null,
+    })
+  })
+
   it('ensures, observes and reloads the Compose configuration id', async () => {
     const id = 'workers-qa-qa-control-plane'
     vi.stubEnv('III_CONFIG_NAME', ` ${id} `)
@@ -273,7 +328,7 @@ describe('worker functions without an engine', () => {
     f.runtime.config.controller = { model: 'openai::controller-model' }
     controlPlanes.push(await registerControlPlane(f.iii))
     for (const id of f.handlers.keys()) {
-      if (f.registrations.get(id)?.metadata || id === 'control-plane::on-changed') continue
+      if (metadataOf(f, id)?.internal || id === 'control-plane::on-changed') continue
       if (id === 'control-plane::configuration-id') {
         expect(f.invoke(id, { _caller_worker_id: 'ade-9' })).toHaveProperty('id')
         expect(() => f.invoke(id, { surprise: true })).toThrow()

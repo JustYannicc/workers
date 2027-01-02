@@ -61,6 +61,12 @@ async fn call_with(world: &mut SessionWorld, function: String, step: &Step) {
     world.call_pure(&function, payload).await;
 }
 
+#[when(regex = r#"^an agent calls "([^"]+)" with:$"#)]
+async fn agent_calls_with(world: &mut SessionWorld, function: String, step: &Step) {
+    let payload = docstring_payload(world, step);
+    world.call_as_agent(&function, payload).await;
+}
+
 #[given(regex = r#"^I call "([^"]+)" with "\{\}"$"#)]
 #[when(regex = r#"^I call "([^"]+)" with "\{\}"$"#)]
 async fn call_empty(world: &mut SessionWorld, function: String) {
@@ -178,6 +184,12 @@ async fn fresh_marker(world: &mut SessionWorld, alias: String) {
     world
         .aliases
         .insert(alias, uuid::Uuid::new_v4().simple().to_string());
+}
+
+#[given(regex = r#"^a text of (\d+) characters as "([^"]+)"$"#)]
+async fn long_text(world: &mut SessionWorld, length: usize, alias: String) {
+    let text = "word ".repeat(length.div_ceil(5));
+    world.aliases.insert(alias, text[..length].to_string());
 }
 
 #[given(regex = r"^the clock is at (\d+)$")]

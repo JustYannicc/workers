@@ -1,3 +1,6 @@
+import { askOnReturn } from '@/lib/engine-return'
+import { holdReload } from '@/lib/reload-hold'
+
 /**
  * Any server-held JSON object that is replaced wholesale on write — the
  * `console` configuration entry, the workspace layout document, …
@@ -17,6 +20,8 @@ interface PendingConfigWrite {
 
 export interface SerializedConfigWriterOptions {
   readRemote: () => Promise<SerializedValue | null>
+  /** What a change is computed from, when that is not what a query reads. */
+  readForWrite?: () => Promise<SerializedValue | null>
   /** `base` is the remote value `value` was computed from. */
   writeRemote: (value: SerializedValue, base: SerializedValue) => Promise<void>
   readCached: () => SerializedValue | null | undefined
@@ -27,6 +32,8 @@ export interface SerializedConfigWriterOptions {
   /** The write failed because another writer moved the document after it
    *  was read: read again and re-apply the same change. */
   retryOn?: (error: unknown) => boolean
+  /** Writes one change may take while `retryOn` says so. */
+  maxAttempts?: number
 }
 
 /**
@@ -41,8 +48,9 @@ export interface SerializedConfigWriterOptions {
  */
 export class SerializedConfigWriter {
   private readonly pending: PendingConfigWrite[] = []
-  private tail: Promise<void> = Promise.resolve()
+  private tail: Promise<boolean> = Promise.resolve(true)
   private optimistic: SerializedValue | undefined
+  private known: SerializedValue | null = null
   private issuedRevision = 0
   private settledRevision = 0
 
@@ -67,6 +75,7 @@ export class SerializedConfigWriter {
     this.pending.push(entry)
     this.options.cancelReads?.()
     this.tail = this.tail.then(() => this.commit(entry))
+    holdReload(this.tail)
     return optimistic
   }
 
@@ -82,7 +91,14 @@ export class SerializedConfigWriter {
     if (crossedLocalWrite || this.pending.length > 0) {
       return this.optimistic ?? this.options.readCached() ?? remote
     }
+    this.known = remote
     return remote
+  }
+
+  /** The document as it was last read or stored, without any change that is
+   *  not stored; `null` before that. */
+  lastKnown(): SerializedValue | null {
+    return this.known
   }
 
   /** Makes tests (and future explicit flush callers) wait for the queue. */
@@ -90,9 +106,15 @@ export class SerializedConfigWriter {
     await this.tail
   }
 
-  private async commit(entry: PendingConfigWrite): Promise<void> {
+  /** Whether the change queued last was stored, once it has been tried. */
+  lastStored(): Promise<boolean> {
+    return this.tail
+  }
+
+  private async commit(entry: PendingConfigWrite): Promise<boolean> {
     try {
-      const committed = await this.write(entry.transform)
+      // Changed without a connection: it counts once that is back.
+      const committed = await askOnReturn(() => this.write(entry.transform))
 
       this.removePending(entry.revision)
       this.settledRevision = entry.revision
@@ -107,6 +129,7 @@ export class SerializedConfigWriter {
       // rebased optimistic value.
       this.options.cancelReads?.()
       this.options.publish(visible)
+      return true
     } catch {
       this.removePending(entry.revision)
       this.settledRevision = entry.revision
@@ -115,18 +138,23 @@ export class SerializedConfigWriter {
       // owner re-reads (`onCommitError`), or its next refresh reconciles the
       // optimistic cache.
       this.options.onCommitError?.()
+      return false
     }
   }
 
   private async write(transform: ConfigTransform): Promise<SerializedValue> {
     for (let attempt = 1; ; attempt++) {
-      const current = (await this.options.readRemote()) ?? {}
+      const read = this.options.readForWrite ?? this.options.readRemote
+      const current = (await read()) ?? {}
+      this.known = current
       const committed = transform(current)
       try {
         await this.options.writeRemote(committed, current)
+        this.known = committed
         return committed
       } catch (error) {
-        if (attempt >= MAX_WRITE_ATTEMPTS || !this.options.retryOn?.(error)) {
+        const most = this.options.maxAttempts ?? MAX_WRITE_ATTEMPTS
+        if (attempt >= most || !this.options.retryOn?.(error)) {
           throw error
         }
       }

@@ -1306,8 +1306,16 @@ only its own runs. The console's Workflow section calls it.
 | Function | Args | Filter on | Event |
 |---|---|---|---|
 | `workflow::on-run-completed` | `{ run_id? }`: one run, replayed if it already ended; omitted: every run | `input.run_id`, `input.status` (no replay) | `RunCompletedEvent { run_id, status: completed \| failed \| cancelled, result, result_error, failed_nodes?, loop_ends?, acceptance? }` |
+| `workflow::on-run-changed` | none | `input.run_id`, `input.status`, `input.paused` | `RunChangedEvent { run_id, status, paused, revision }` |
 
-The function is private (only this worker calls it; anyone may observe it) and
+The worker calls `workflow::on-run-changed` after storing a new run or a
+change to its status, pause flag or steps, and after it collected a run. One
+write sends at most one event, even if several steps changed. The revision increases until the worker
+restarts. Delivery is best effort, with no replay. The event and
+`workflow::list-all` are refused to agents and guests, like the other lists
+over all chats.
+
+`workflow::on-run-completed` is private (only this worker calls it; anyone may observe it) and
 returns the event it is called with. The worker calls it once per terminal run,
 at least once (a crash mid-finalize re-fires it), and only while an observer
 wants that run; dedup on `run_id`. `failed_nodes` lists the
@@ -1348,10 +1356,37 @@ These targets and the queued `workflow::tick` are registered with
 
 ## Console UI
 
-The worker ships its console UI into any running console (the injectable-UI
-protocol): a Workflow section in the chat's Context panel, which lists the
-chat's runs with `workflow::list` and follows each with `workflow::status`, and
-the chat cards for `workflow::start`, `workflow::status`, `workflow::stop` and
+Open **Workflows** to see runs across chats, including runs started outside a
+chat. Runs waiting for approval come first, then active runs, then ended runs,
+newest first in each group. Each row shows when the run started, how many
+steps are done and why it failed, if it did. Expand a run to see its steps.
+Choose **Review in chat** to decide on a request there. Runs stay on the page
+until the worker collects them, 24 hours after they end.
+
+**Continue in a new chat** is there for every ended run, also one that no chat
+started. It opens an unsent message with how the run ended, its steps and at most
+6,000 characters of its result, quoted. The message holds the run's text as plain
+text. Nothing starts until the person sends it, and a run that nobody continues
+gets no chat.
+
+The page reads 16 runs at a time with the internal `workflow::list-all { offset }`.
+It checks approval holds once for the list, with the same limits as
+`workflow::status`. If the check fails, the reply includes `approvals_unknown: true`.
+The page warns that runs needing approval may look like they're running and
+offers **Try again**. Without an approval gate, the field and warning stay absent.
+Only expanded runs request live step details.
+
+While visible, the list observes `workflow::on-run-changed` and the approval
+gate's `approval::on-pending-created` and `approval::on-pending-resolved`.
+Only an expanded live run follows its steps' harness turns for usage and
+whether a step is parked. The page reads again when its observer becomes
+active, on focus and on reconnect. It checks once a minute while the run
+observer is unavailable (including on an older worker) or a list or approval
+read needs another try. The order can change between pages.
+
+The Workflow section in the chat's Context panel lists the chat's runs with
+`workflow::list` and follows each with `workflow::status`. The worker also
+ships chat cards for `workflow::start`, `workflow::status`, `workflow::stop` and
 `workflow::node-result`. A running run's row has a Pause button (Resume while it
 is paused, marked `paused`), and each running or pending node row of it a Skip
 button; they call `workflow::pause`, `workflow::resume` and `workflow::skip`,

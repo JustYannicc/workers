@@ -2,6 +2,8 @@ import { Popover as PopoverPrimitive } from '@base-ui/react/popover'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
 import { Check, ChevronDown, LoaderCircle, Search } from '@iii-workers/icons'
 import * as React from 'react'
+import { Popover } from '@/components/shadcn/popover'
+import { part } from '@/lib/parts'
 import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 
@@ -320,15 +322,12 @@ export function Selector<T extends string>({
  locks scrolling to its content, and this list is portalled outside
  it: without a lock of its own on top, every wheel and touch scroll
  over the list is cancelled and a long catalog cannot be reached. */}
-      <PopoverPrimitive.Root
-        open={open}
-        onOpenChange={(next) => setOpen(next)}
-        modal
-      >
+      <Popover open={open} onOpenChange={(next) => setOpen(next)} modal>
         <PopoverPrimitive.Trigger
           render={
             <button
               id={id}
+              {...part('select.trigger')}
               type="button"
               data-field={dataField}
               disabled={disabled}
@@ -377,11 +376,12 @@ export function Selector<T extends string>({
               className="isolate z-50"
             >
               <PopoverPrimitive.Popup
+                {...part('select')}
                 // The filter field, not the list, takes focus as the list opens.
                 initialFocus={() => inputRef.current}
                 className={cn(
                   uiClasses.panel,
-                  'iii-ui-motion-dropdown z-50 flex max-h-[min(28rem,calc(100dvh-1rem))] w-(--anchor-width) max-w-[calc(100vw-1rem)] min-w-[min(18rem,calc(100vw-1rem))] flex-col bg-popover font-inter shadow-floating ring-1 ring-popover-edge',
+                  'iii-ui-motion-dropdown z-50 flex max-h-[min(28rem,calc(100dvh-1rem))] w-(--anchor-width) max-w-[calc(100vw-1rem)] min-w-[min(18rem,calc(100vw-1rem))] flex-col glass bg-popover font-inter shadow-floating ring-1 ring-popover-edge',
                   contentClassName,
                 )}
               >
@@ -426,6 +426,7 @@ export function Selector<T extends string>({
                       aria-selected={value === undefined}
                       data-selected={value === undefined ? true : undefined}
                       data-highlighted={activeIndex === -1 || undefined}
+                      {...part('select.item')}
                       className={cn(uiClasses.listItem, 'cursor-pointer')}
                       onPointerDown={(event) => event.preventDefault()}
                       onPointerMove={() => setActiveIndex(-1)}
@@ -446,7 +447,11 @@ export function Selector<T extends string>({
                         </span>
                       </span>
                       {value === undefined ? (
-                        <Check className="size-4 text-ink" aria-hidden />
+                        <Check
+                          {...part('select.tick')}
+                          className="size-4 text-ink [visibility:var(--selected-tick,inherit)]"
+                          aria-hidden
+                        />
                       ) : null}
                     </div>
                   ) : null}
@@ -457,10 +462,14 @@ export function Selector<T extends string>({
                       key={group.label ?? '__ungrouped'}
                       role="group"
                       aria-label={group.label}
+                      {...part('select.group')}
                       className={uiClasses.listGroup}
                     >
                       {group.label ? (
-                        <div className={uiClasses.listGroupLabel}>
+                        <div
+                          {...part('select.label')}
+                          className={uiClasses.listGroupLabel}
+                        >
                           {group.label}
                         </div>
                       ) : null}
@@ -477,6 +486,7 @@ export function Selector<T extends string>({
                             aria-disabled={option.disabled || undefined}
                             data-selected={optionSelected || undefined}
                             data-highlighted={highlighted || undefined}
+                            {...part('select.item')}
                             className={cn(
                               uiClasses.listItem,
                               !option.disabled && 'cursor-pointer',
@@ -505,7 +515,8 @@ export function Selector<T extends string>({
                             </span>
                             {optionSelected ? (
                               <Check
-                                className="size-4 shrink-0 text-ink"
+                                {...part('select.tick')}
+                                className="size-4 shrink-0 text-ink [visibility:var(--selected-tick,inherit)]"
                                 aria-hidden
                               />
                             ) : null}
@@ -522,6 +533,7 @@ export function Selector<T extends string>({
                       tabIndex={-1}
                       aria-selected="false"
                       data-highlighted={activeIndex === -2 || undefined}
+                      {...part('select.item')}
                       className={cn(uiClasses.listItem, 'cursor-pointer')}
                       onPointerDown={(event) => event.preventDefault()}
                       onPointerMove={() => setActiveIndex(-2)}
@@ -567,7 +579,7 @@ export function Selector<T extends string>({
             </PopoverPrimitive.Positioner>
           </PortalScope>
         </PopoverPrimitive.Portal>
-      </PopoverPrimitive.Root>
+      </Popover>
       {validationMessage ? (
         <p id={validationId} className={uiClasses.fieldError}>
           {validationMessage}

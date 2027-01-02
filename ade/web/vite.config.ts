@@ -3,14 +3,23 @@ import { extname, join, resolve } from 'node:path'
 import { fileURLToPath, URL } from 'node:url'
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
-import type { Plugin } from 'vite'
+import type { Plugin, ProxyOptions } from 'vite'
 import { configDefaults, defineConfig } from 'vitest/config'
 import { directPageOrNoOrigin } from './dev-origin'
+import { mathFonts } from './math-fonts'
 import { notice } from './notice'
 
 // Engine WebSocket URL, same knob as the `ade` binary's `--url`
 // (DEFAULT_ENGINE_URL in src/config.rs).
 const ENGINE_URL = process.env.III_ENGINE_URL ?? 'ws://127.0.0.1:49134'
+
+const checkSocketOrigin: ProxyOptions['bypass'] = (req) =>
+  directPageOrNoOrigin(
+    req.headers.origin,
+    typeof req.headers.host === 'string' ? req.headers.host : undefined,
+  )
+    ? undefined
+    : false
 
 /**
  * Dev-only: serve a worker's injected UI from a local build instead of the
@@ -67,7 +76,13 @@ export default defineConfig({
   // Relative asset paths so the embedded SPA works behind a reverse
   // proxy that mounts the console at an arbitrary subpath.
   base: './',
-  plugins: [react(), tailwindcss(), workerUiOverrides(), notice()],
+  plugins: [
+    react({ compiler: true }),
+    tailwindcss(),
+    workerUiOverrides(),
+    mathFonts(),
+    notice(),
+  ],
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
@@ -75,6 +90,37 @@ export default defineConfig({
     // The Traces package resolves its own node_modules; one React (and one
     // QueryClient context) for the whole page whatever versions it pins.
     dedupe: ['react', 'react-dom', '@tanstack/react-query'],
+  },
+  build: {
+    rolldownOptions: {
+      output: {
+        // A page that loads later shares much with the start. By itself the
+        // bundler then cuts the start into a file for each set of pages that
+        // share a part, and every visit has to fetch them all.
+        codeSplitting: { groups: [{ name: 'start', tags: ['$initial'] }] },
+      },
+    },
+  },
+  build: {
+    rolldownOptions: {
+      output: {
+        // What every visit starts with stays one script and one stylesheet.
+        // Without this, code a late screen shares with the chat is cut into
+        // files of its own, and each new screen cuts it smaller.
+        codeSplitting: { groups: [{ name: 'app', tags: ['$initial'] }] },
+      },
+    },
+  },
+  build: {
+    rolldownOptions: {
+      output: {
+        // What the start needs and a part loaded later uses too, in one file.
+        // Without it every such part splits the start into more of them.
+        codeSplitting: {
+          groups: [{ name: 'app', tags: ['$initial'], minShareCount: 2 }],
+        },
+      },
+    },
   },
   test: {
     exclude: [...configDefaults.exclude, 'e2e/**'],
@@ -94,6 +140,13 @@ export default defineConfig({
     host: '0.0.0.0',
     allowedHosts: true,
     proxy: {
+      // ADE checks the page's Origin against its Host. Keep both and the path.
+      '/ws/copy-id': {
+        target: process.env.III_CONSOLE_URL ?? 'http://127.0.0.1:3113',
+        ws: true,
+        changeOrigin: false,
+        bypass: checkSocketOrigin,
+      },
       // iii-browser-sdk hits ws(s)://${host}/ws by default; the proxy
       // forwards to the engine WebSocket. In prod the `ade` worker
       // exposes the same /ws contract.
@@ -106,13 +159,7 @@ export default defineConfig({
         // directPageOrNoOrigin); `false` answers 404. The engine refuses a
         // browser Origin on a listener without rbac, so the header is then
         // dropped, as the binary's proxy dials without one.
-        bypass: (req) =>
-          directPageOrNoOrigin(
-            req.headers.origin,
-            typeof req.headers.host === 'string' ? req.headers.host : undefined,
-          )
-            ? undefined
-            : false,
+        bypass: checkSocketOrigin,
         configure: (proxy) => {
           proxy.on('proxyReqWs', (proxyReq) => proxyReq.removeHeader('origin'))
         },

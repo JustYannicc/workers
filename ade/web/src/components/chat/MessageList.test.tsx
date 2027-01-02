@@ -1,5 +1,7 @@
-import { renderToStaticMarkup } from 'react-dom/server'
+import { renderToReadableStream, renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
+import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { parseHarnessSwitch } from '@/lib/sessions/handover'
 import type {
   AssistantMessage,
   FunctionCallMessage,
@@ -13,6 +15,7 @@ import {
   resolveEmptyState,
   unloadedEntryIds,
 } from './MessageList'
+import { type SteerMarks, SteerMarksContext } from './steer-mark'
 
 function call(id: string): FunctionCallMessage {
   return {
@@ -72,6 +75,67 @@ function transcript(): Message[] {
     assistant('final', 'The update is complete.', 'end'),
   ]
 }
+
+describe('MessageList handover', () => {
+  it('draws one line with the recorded model and the new agent’s first reply model', async () => {
+    const stream = await renderToReadableStream(
+      <MessageList
+        messages={[
+          { ...assistant('a', 'First', 'end'), model: 'gpt-5' },
+          {
+            id: 'move',
+            role: 'system',
+            kind: 'harness-switch',
+            content: 'Handed over.',
+            createdAt: 1,
+            harnessSwitch:
+              parseHarnessSwitch('harness_switch', {
+                from: 'iii',
+                to: 'claude-code',
+                state: 'done',
+                old_agent: { name: 'iii', model: { name: 'Astra' } },
+              }) ?? undefined,
+          },
+          {
+            ...assistant('b', 'Second', 'end'),
+            model: 'claude-opus-5-6',
+            agent: 'claude-code',
+          },
+        ]}
+      />,
+    )
+    const html = await new Response(stream).text()
+    expect(html.match(/data-handover="done"/g)).toHaveLength(1)
+    expect(html).not.toContain('data-harness-switch')
+    expect(html).toContain(' · Astra')
+    expect(html).toContain(' · Opus 5.6')
+  })
+})
+
+describe('MessageList footer', () => {
+  it('stands under the last message, above the waiting indicator', () => {
+    const html = renderToStaticMarkup(
+      <MessageList
+        messages={[assistant('final', 'The last answer.', 'end')]}
+        footer={<p>The footer</p>}
+        isThinking
+      />,
+    )
+    const at = ['The last answer.', 'The footer', 'chat-waiting-slot'].map(
+      (part) => html.indexOf(part),
+    )
+    expect(at).not.toContain(-1)
+    expect(at).toEqual([...at].sort((a, b) => a - b))
+  })
+
+  it('shows in a chat without a message to show', () => {
+    expect(
+      renderToStaticMarkup(
+        <MessageList messages={[]} footer={<p>The footer</p>} />,
+      ),
+    ).toContain('The footer')
+  })
+})
 
 describe('MessageList function-call groups', () => {
   it('keeps an observe call visible with its antenna marker when collapsed', () => {
@@ -237,6 +301,43 @@ describe('MessageList function-call groups', () => {
     )
   })
 
+  it('marks the notice of a standing rule that joined the turn, alone and beside its fire', () => {
+    const notice: UserMessage = {
+      id: 'e_fire_obs_1_1',
+      role: 'user',
+      content: '[notification] build: {"ok":true}',
+      createdAt: 0,
+      notification: true,
+    }
+    const fired: Message = {
+      id: 'e_obsfired_obs_1_1',
+      role: 'system',
+      kind: 'observer-fired',
+      content: 'build · notified this chat',
+      observer: {
+        observer_id: 'obs_1',
+        target: 'harness::send',
+        once: false,
+        retired: false,
+        fired_at: 1,
+      },
+      createdAt: 0,
+    }
+    for (const messages of [[notice], [notice, fired]]) {
+      const drawn = (marks: SteerMarks) =>
+        renderToStaticMarkup(
+          <TooltipProvider>
+            <SteerMarksContext.Provider value={marks}>
+              <MessageList messages={messages} focusMessageId={notice.id} />
+            </SteerMarksContext.Provider>
+          </TooltipProvider>,
+        )
+      const marked = drawn(new Map([[notice.id, 'read']]))
+      expect(marked.match(/data-steer-mark="read"/g)).toHaveLength(1)
+      expect(drawn(new Map())).not.toContain('data-steer-mark')
+    }
+  })
+
   it('exposes a pending approval as a focusable, named action target', () => {
     const pending: FunctionCallMessage = {
       ...call('approval'),
@@ -352,6 +453,18 @@ describe('MessageList paged history', () => {
     } satisfies FunctionCallMessage
   }
 
+  it('counts a failure whose result is not loaded', () => {
+    const html = renderToStaticMarkup(
+      <MessageList
+        messages={[
+          { ...unloadedCall('a', 'e_1'), failed: true },
+          unloadedCall('b', 'e_2'),
+        ]}
+      />,
+    )
+    expect(html).toContain('data-failed-count="1"')
+  })
+
   it('says when earlier messages are loading', () => {
     const html = renderToStaticMarkup(
       <MessageList
@@ -382,6 +495,24 @@ describe('MessageList paged history', () => {
         />,
       )
     expect(at(false)).toContain('>Started by the schedule “Morning check”<')
+    expect(at(false)).not.toContain('beginning of conversation')
+    expect(at(true)).not.toContain('Started by')
+  })
+
+  it('names there the chat that started it, as a button', () => {
+    const at = (hasMore: boolean) =>
+      renderToStaticMarkup(
+        <MessageList
+          messages={transcript()}
+          history={{ hasMore }}
+          startedBy={{ sessionId: 's_1', title: 'Fix login bug' }}
+          onLoadOlder={() => {}}
+        />,
+      )
+    expect(at(false)).toContain('>Started by <')
+    expect(at(false)).toMatch(
+      /<button[^>]*data-chat-name="s_1"[^>]*>Fix login bug<\/button>/,
+    )
     expect(at(false)).not.toContain('beginning of conversation')
     expect(at(true)).not.toContain('Started by')
   })
@@ -445,14 +576,14 @@ describe('MessageList paged history', () => {
     const loading = renderToStaticMarkup(
       <MessageList messages={[]} transcriptHydrated={false} />,
     )
-    expect(loading).not.toContain('What would you like to build?')
+    expect(loading).not.toContain('What should we work on?')
     expect(loading).toContain('data-transcript-opening=""')
     expect(loading).toContain('data-transcript-loading=""')
 
     const hydrated = renderToStaticMarkup(
       <MessageList messages={[]} transcriptHydrated />,
     )
-    expect(hydrated).toContain('What would you like to build?')
+    expect(hydrated).toContain('What should we work on?')
     expect(hydrated).not.toContain('data-transcript-loading=""')
   })
 

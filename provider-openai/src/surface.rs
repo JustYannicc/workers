@@ -44,7 +44,7 @@ pub const IMAGE_READ_DESC: &str = "Read back an image saved by image::generate (
      harness result cap) or the full bytes. Refuses any path outside that folder.";
 
 pub const COUNT_TOKENS_ID: &str = "provider::openai::count_tokens";
-pub const COUNT_TOKENS_DESC: &str = "Count prompt tokens for {model, system_prompt?, tools?, messages, response_format?} with \
+pub const COUNT_TOKENS_DESC: &str = "Count prompt tokens for {model, system_prompt?, tools?, messages, response_format?, tool_choice?} with \
      OpenAI's Responses input_tokens route, falling back to the local tiktoken tokenizers on \
      Chat Completions endpoints or when that route fails; never runs the model and costs nothing.";
 
@@ -125,5 +125,10 @@ pub const INPUTS: &[llm_router::types::inputs::InputMapping] = {
         InputMapping::new("chat_completions", InputKind::Image, InputTransport::Inline),
         InputMapping::new("responses", InputKind::Text, InputTransport::Inline),
         InputMapping::new("responses", InputKind::Image, InputTransport::Inline),
+        InputMapping::new("responses", InputKind::Audio, InputTransport::Inline),
     ]
 };
+
+/// The media blocks the token counter accepts: none. The router sends it
+/// none, and the local estimate it falls back to could not count a recording.
+pub const COUNT_INPUTS: &[llm_router::types::inputs::InputMapping] = &[];

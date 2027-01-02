@@ -31,6 +31,11 @@
             "description": "The conversation's background shells and monitors, in `<id>::background::list|read|stop|on-changed` with acp-client's wire (chat-harnesses H26): the Chat shows its background tray when the four are listed. This harness keeps the flag and passes it on; iii's own are the jobs of `shell::exec_bg` ([`crate::background`]).",
             "type": "boolean"
           },
+          "clear": {
+            "default": false,
+            "description": "The `/clear` command: a fresh session in the same chat, whose history stays. iii draws a line in its own transcript; another harness's worker lets go of its agent session first (`<namespace>::harness::release`).",
+            "type": "boolean"
+          },
           "compact": {
             "default": false,
             "description": "The `/compact` command. iii compacts its own transcript; another harness that names it gets `/compact` as its turn's message and its agent compacts. Without it, `harness::send` refuses `/compact`.",
@@ -44,6 +49,11 @@
           "effort": {
             "default": false,
             "description": "The effort (thinking) control.",
+            "type": "boolean"
+          },
+          "follows_folder": {
+            "default": false,
+            "description": "Its agent works in the folder each turn names (`cwd`). Without it a conversation stays in the folder of its first turn, so a client does not offer to move it.",
             "type": "boolean"
           },
           "instructions": {
@@ -134,6 +144,10 @@
               "null"
             ]
           },
+          "follows_chat_mode": {
+            "description": "The agent asks as the chat's permission mode says, and a turn with `follow_chat_mode: true` has it do so in a chat that was handed over. Of any other, nobody knows what it does without asking.",
+            "type": "boolean"
+          },
           "icon_svg": {
             "description": "The harness's own mark: one monochrome `<svg>` document, for a client that carries none for it.",
             "type": [
@@ -213,6 +227,13 @@
             "type": "string"
           }
         ]
+      },
+      "SwitchWhen": {
+        "description": "When a switch happens.",
+        "enum": [
+          "next_message"
+        ],
+        "type": "string"
       }
     },
     "properties": {
@@ -226,11 +247,19 @@
           "$ref": "#/definitions/HarnessEntry"
         },
         "type": "array"
+      },
+      "switch_when": {
+        "description": "What `harness::switch` takes as `when`. A harness that does not say so ignores `when` and moves the chat at once.",
+        "items": {
+          "$ref": "#/definitions/SwitchWhen"
+        },
+        "type": "array"
       }
     },
     "required": [
       "default",
-      "harnesses"
+      "harnesses",
+      "switch_when"
     ],
     "title": "HarnessesListResponse",
     "type": "object"

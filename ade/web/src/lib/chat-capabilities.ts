@@ -9,16 +9,29 @@
  * | `patchMeta`      | `session::patch-meta`       | read-modify-write through `session::set-meta` |
  * | `folders`        | `harness::folders::list`    | the old `harness::projects::*` folder catalogue |
  * | `projects`       | `harness::projects::create` | no projects UI; the list groups by folder     |
+ * | `cloneProjects` | `harness::projects::clone`    | "Git URL" and the services say the harness needs an update |
+ * | `createNewProjects` | `harness::projects::create-new` | "New project" says the same             |
+ * | `cloneRepositories` | `shell::repository::clone` | "Git URL" says the IDE worker needs an update |
+ * | `cloneWithAccount` | `shell::repository::clone-with-account` | GitHub clones with this computer's Git sign-in |
+ * | `createRepositories` | `shell::repository::create` | "New project" says the same               |
+ * | `repositorySources` | `<worker>::repo::view`   | GitHub and GitLab clone by address; no row for another service |
+ * | `createWorktrees` | `shell::worktree::create`  | a new chat offers no worktree of its own                           |
  * | `setDescription` | `harness::set-description`  | no Session descriptions setting               |
  * | `contextItems`   | `harness::context-items`    | the pane parses the loaded transcript         |
  * | `links`          | `harness::link`             | no "Link" button; links are shown, not written |
  * | `chatSettings`   | `harness::chat-settings::get` | no Auto-compact or Claude Code settings     |
  * | `sideChats`      | `harness::side-chat::open`  | the ADE's own client-side fork, one per chat  |
+ * | `stopAndHold`    | `harness::stop_and_hold`    | Stop takes queued messages back into the composer |
+ * | `sendQueued`     | `harness::send_queued`      | no Queue or Steer setting; a waiting message can only be moved to the front |
+ * | `holdQueued`     | `harness::hold_queued`      | a queued message is taken out of the queue while it is edited |
+ * | `repickQueued`   | `harness::repick_queued`    | a queued message keeps the model it was sent with |
+ * | `resume`         | `harness::resume`           | no Resume in the send button; held messages keep theirs |
  * | `harnessRetry`   | `harness::retry`            | today's Claude Code screens (phase 4)         |
+ * | `limits`         | `harness::usage-limits::list`     | a chat at its usage limit only shows its failure |
  * | `tmuxAccounts`   | `tmux::accounts::list`      | "Install tmux" (with `harnessRetry`)          |
  * | `tmuxCredential` | `tmux::accounts::credential`| "Update tmux" (with the two above)            |
  * | `autocompact`    | `harness::autocompact::models` | no Auto-compact setting, section, row, tick or chip (phase 3, D168) |
- * | `harnesses`      | `harness::harnesses::list`  | no Harness chip, marks or Settings section; every chat is iii's (chat harnesses M2) |
+ * | `harnesses`      | `harness::harnesses::list`  | no harnesses in the model picker, marks or Settings section; every chat is iii's (chat harnesses M2) |
  * | `harnessModels`  | `harness::harnesses::models` | the model picker reads `llm-router` directly (chat harnesses D15) |
  * | `adoptHarnesses` | `<harness>::harness::adopt` | an import is never offered to continue in the agent |
  * | `sessionHarnesses` | `<harness>::harness::sessions` | the import dialog lists no agent's own sessions |
@@ -39,15 +52,24 @@
  * `on-changed` events are in the default list, so the catalogue is read with
  * `include_internal: true`, as the apps' AgentCaps and the mention runtime do.
  *
- * One store for the whole tab: the catalogue is read once, then again (after a
- * short settle) on every `engine::on-functions-changed` and
- * `engine::on-workers-changed`, the console's presence watch. A failed read
- * keeps the last answer. Mock and Storybook backends never read; stories set
+ * One store for the whole tab. It never reads the whole catalogue, which is
+ * megabytes on an engine with many workers, but asks for the functions named
+ * here (`CAPABILITY_QUESTIONS`), and again when the catalogue changed. A
+ * failed read keeps the last answer. Mock and Storybook backends never read; stories set
  * the answer they want with `setChatCapabilitiesForTests`.
  */
 import { useEffect, useSyncExternalStore } from 'react'
 import { BACKGROUND_FUNCTION_SUFFIXES } from '@/components/chat/background/background-items'
 import { AGENT_OPTIONS_SUFFIXES } from '@/lib/backend/acp-options'
+import {
+  askEngineFunctions,
+  type EngineFunctionQuestion,
+  onEngineFunctionsChanged,
+} from '@/lib/engine-functions'
+import {
+  type RepositorySource,
+  repositorySourcesIn,
+} from '@/lib/backend/repositories'
 import { getIiiClient } from '@/lib/iii-client'
 
 export interface ChatCapabilities {
@@ -56,14 +78,39 @@ export interface ChatCapabilities {
   patchMeta: boolean
   folders: boolean
   projects: boolean
+  /** `harness::projects::clone`: a project from a repository's address. */
+  cloneProjects: boolean
+  /** `harness::projects::create-new`: a project from nothing but a name. */
+  createNewProjects: boolean
+  /** `shell::repository::clone`: an IDE worker that can do the harness's part of it. */
+  cloneRepositories: boolean
+  /** `shell::repository::clone-with-account`: with a service's signed-in account. */
+  cloneWithAccount: boolean
+  /** `shell::repository::create`: the same for a new project. */
+  createRepositories: boolean
+  /** `shell::worktree::create`: an IDE worker that makes a chat its own checkout. */
+  createWorktrees: boolean
   setDescription: boolean
   contextItems: boolean
   /** `harness::link`: pull requests and issues linked to a chat by hand. */
   links: boolean
   chatSettings: boolean
   sideChats: boolean
+  /** `harness::stop_and_hold`: Stop leaves the queue where it is, paused. */
+  stopAndHold: boolean
+  /** `harness::send_queued`: a message can wait for the end of the turn, and one that
+   *  waits can be sent at once. */
+  sendQueued: boolean
+  /** `harness::hold_queued`: a queued message stays in the queue while it is edited. */
+  holdQueued: boolean
+  /** `harness::repick_queued`: a queued message runs on the model picked since. */
+  repickQueued: boolean
+  /** `harness::resume`: a chat that stopped can go on, in every harness. */
+  resume: boolean
   /** `harness::retry`: phase 4's harness (the limit card's re-run). */
   harnessRetry: boolean
+  /** `harness::usage-limits::list`: chats wait at a usage limit and say so. */
+  limits: boolean
   /** `tmux::accounts::list`: a tmux worker with Claude Code accounts. */
   tmuxAccounts: boolean
   /** `tmux::accounts::credential`: a tmux worker new enough for the Chat. */
@@ -104,6 +151,8 @@ export interface ChatCapabilities {
    * the composer calls the first three and observes the last.
    */
   optionHarnesses: string[]
+  /** `<worker>::repo::view`: the services a repository can be looked up at. */
+  repositorySources: RepositorySource[]
 }
 
 /** The flags named by one function; `claudeAccounts` is three of them. */
@@ -115,18 +164,31 @@ type FunctionCapability = Exclude<
   | 'sessionHarnesses'
   | 'backgroundHarnesses'
   | 'optionHarnesses'
+  | 'repositorySources'
 >
 
 export const CAPABILITY_FUNCTIONS = {
   patchMeta: 'session::patch-meta',
   folders: 'harness::folders::list',
   projects: 'harness::projects::create',
+  cloneProjects: 'harness::projects::clone',
+  createNewProjects: 'harness::projects::create-new',
+  cloneRepositories: 'shell::repository::clone',
+  cloneWithAccount: 'shell::repository::clone-with-account',
+  createRepositories: 'shell::repository::create',
+  createWorktrees: 'shell::worktree::create',
   setDescription: 'harness::set-description',
   contextItems: 'harness::context-items',
   links: 'harness::link',
   chatSettings: 'harness::chat-settings::get',
   sideChats: 'harness::side-chat::open',
+  stopAndHold: 'harness::stop_and_hold',
+  sendQueued: 'harness::send_queued',
+  holdQueued: 'harness::hold_queued',
+  repickQueued: 'harness::repick_queued',
+  resume: 'harness::resume',
   harnessRetry: 'harness::retry',
+  limits: 'harness::usage-limits::list',
   tmuxAccounts: 'tmux::accounts::list',
   tmuxCredential: 'tmux::accounts::credential',
   autocompact: 'harness::autocompact::models',
@@ -142,12 +204,24 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   patchMeta: false,
   folders: false,
   projects: false,
+  cloneProjects: false,
+  createNewProjects: false,
+  cloneRepositories: false,
+  cloneWithAccount: false,
+  createRepositories: false,
+  createWorktrees: false,
   setDescription: false,
   contextItems: false,
   links: false,
   chatSettings: false,
   sideChats: false,
+  stopAndHold: false,
+  sendQueued: false,
+  holdQueued: false,
+  repickQueued: false,
+  resume: false,
   harnessRetry: false,
+  limits: false,
   tmuxAccounts: false,
   tmuxCredential: false,
   claudeAccounts: false,
@@ -161,10 +235,51 @@ export const NO_CHAT_CAPABILITIES: ChatCapabilities = {
   sessionHarnesses: [],
   backgroundHarnesses: [],
   optionHarnesses: [],
+  repositorySources: [],
 }
 
-const ADOPT_SUFFIX = '::harness::adopt'
-const SESSIONS_SUFFIX = '::harness::sessions'
+/** What a harness names its own functions: `<harness><suffix>`. */
+const HARNESS_SUFFIXES = {
+  adopt: { adopt: '::harness::adopt' },
+  sessions: { sessions: '::harness::sessions' },
+  background: BACKGROUND_FUNCTION_SUFFIXES,
+  options: AGENT_OPTIONS_SUFFIXES,
+} as const satisfies Record<string, Record<string, string>>
+
+/** Up to the last `::` that all of `ids` share, or the id when there is one. */
+function sharedPrefix(ids: string[]): string {
+  if (ids.length === 1) return ids[0]
+  const parts = ids[0].split('::')
+  let shared = ''
+  for (const part of parts) {
+    const longer = `${shared}${part}::`
+    if (!ids.every((id) => id.startsWith(longer))) break
+    shared = longer
+  }
+  return shared
+}
+
+/**
+ * What to ask the engine so that its answers hold every function named above:
+ * one question for each worker, and one for each kind of harness function
+ * (`::harness::`, `::background::`), whichever worker has it.
+ */
+export const CAPABILITY_QUESTIONS: readonly EngineFunctionQuestion[] = (() => {
+  const byWorker = new Map<string, string[]>()
+  for (const id of Object.values(CAPABILITY_FUNCTIONS)) {
+    const worker = id.split('::')[0]
+    byWorker.set(worker, [...(byWorker.get(worker) ?? []), id])
+  }
+  const kinds = new Set(
+    Object.values(HARNESS_SUFFIXES)
+      .flatMap((suffixes) => Object.values(suffixes))
+      .map((suffix) => `::${suffix.split('::')[1]}::`),
+  )
+  return [
+    ...[...byWorker.values()].map((ids) => ({ prefix: sharedPrefix(ids) })),
+    ...[...kinds].map((search) => ({ search })),
+  ].map((question) => ({ ...question, include_internal: true }))
+})()
 
 /** The harnesses with a function `<harness><suffix>` in the catalogue, sorted. */
 function harnessesWith(ids: Set<string>, suffix: string): string[] {
@@ -180,23 +295,17 @@ function harnessesWith(ids: Set<string>, suffix: string): string[] {
  */
 function harnessesWithAll(
   ids: Set<string>,
-  suffixes: Record<string, string>,
+  kind: keyof typeof HARNESS_SUFFIXES,
 ): string[] {
-  const [first, ...rest] = Object.values(suffixes)
+  const [first, ...rest] = Object.values<string>(HARNESS_SUFFIXES[kind])
   return harnessesWith(ids, first).filter((harness) =>
     rest.every((suffix) => ids.has(`${harness}${suffix}`)),
   )
 }
 
-const WATCH_FN = 'ade::chat-capabilities-watch'
-/** Internal functions included: the control plane is internal (D37). */
-export const CATALOG_REQUEST = { include_internal: true } as const
-const SETTLE_MS = 300
-
 let current: ChatCapabilities = NO_CHAT_CAPABILITIES
 let started = false
 let frozen = false
-let settleTimer: ReturnType<typeof setTimeout> | null = null
 let readSeq = 0
 const listeners = new Set<() => void>()
 
@@ -208,7 +317,8 @@ function same(a: ChatCapabilities, b: ChatCapabilities): boolean {
   return (Object.keys(a) as (keyof ChatCapabilities)[]).every((key) => {
     const [x, y] = [a[key], b[key]]
     // A fresh catalogue read builds a new list: compare its ids, not the array.
-    if (Array.isArray(x) && Array.isArray(y)) return x.join() === y.join()
+    if (Array.isArray(x) && Array.isArray(y))
+      return JSON.stringify(x) === JSON.stringify(y)
     return x === y
   })
 }
@@ -234,12 +344,24 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     patchMeta: ids.has(CAPABILITY_FUNCTIONS.patchMeta),
     folders: ids.has(CAPABILITY_FUNCTIONS.folders),
     projects: ids.has(CAPABILITY_FUNCTIONS.projects),
+    cloneProjects: ids.has(CAPABILITY_FUNCTIONS.cloneProjects),
+    createNewProjects: ids.has(CAPABILITY_FUNCTIONS.createNewProjects),
+    cloneRepositories: ids.has(CAPABILITY_FUNCTIONS.cloneRepositories),
+    cloneWithAccount: ids.has(CAPABILITY_FUNCTIONS.cloneWithAccount),
+    createRepositories: ids.has(CAPABILITY_FUNCTIONS.createRepositories),
+    createWorktrees: ids.has(CAPABILITY_FUNCTIONS.createWorktrees),
     setDescription: ids.has(CAPABILITY_FUNCTIONS.setDescription),
     contextItems: ids.has(CAPABILITY_FUNCTIONS.contextItems),
     links: ids.has(CAPABILITY_FUNCTIONS.links),
     chatSettings: ids.has(CAPABILITY_FUNCTIONS.chatSettings),
     sideChats: ids.has(CAPABILITY_FUNCTIONS.sideChats),
+    stopAndHold: ids.has(CAPABILITY_FUNCTIONS.stopAndHold),
+    sendQueued: ids.has(CAPABILITY_FUNCTIONS.sendQueued),
+    holdQueued: ids.has(CAPABILITY_FUNCTIONS.holdQueued),
+    repickQueued: ids.has(CAPABILITY_FUNCTIONS.repickQueued),
+    resume: ids.has(CAPABILITY_FUNCTIONS.resume),
     harnessRetry: ids.has(CAPABILITY_FUNCTIONS.harnessRetry),
+    limits: ids.has(CAPABILITY_FUNCTIONS.limits),
     tmuxAccounts: ids.has(CAPABILITY_FUNCTIONS.tmuxAccounts),
     tmuxCredential: ids.has(CAPABILITY_FUNCTIONS.tmuxCredential),
     claudeAccounts:
@@ -252,59 +374,66 @@ export function capabilitiesFromCatalog(response: unknown): ChatCapabilities {
     sessionPreview: ids.has(CAPABILITY_FUNCTIONS.sessionPreview),
     agentSignIn: ids.has(CAPABILITY_FUNCTIONS.agentSignIn),
     regenerateTitle: ids.has(CAPABILITY_FUNCTIONS.regenerateTitle),
-    adoptHarnesses: harnessesWith(ids, ADOPT_SUFFIX),
-    sessionHarnesses: harnessesWith(ids, SESSIONS_SUFFIX),
-    backgroundHarnesses: harnessesWithAll(ids, BACKGROUND_FUNCTION_SUFFIXES),
-    optionHarnesses: harnessesWithAll(ids, AGENT_OPTIONS_SUFFIXES),
+    adoptHarnesses: harnessesWithAll(ids, 'adopt'),
+    sessionHarnesses: harnessesWithAll(ids, 'sessions'),
+    backgroundHarnesses: harnessesWithAll(ids, 'background'),
+    optionHarnesses: harnessesWithAll(ids, 'options'),
+    repositorySources: repositorySourcesIn(ids),
   }
 }
 
-/** Read the catalogue now; a newer read wins and a failed one keeps the last answer. */
+const catalogReaders = new Set<() => void>()
+
+/** Tells each time the engine was asked again, so that what else is known of
+ *  its functions counts as old then, without a watch of its own. */
+export function onCatalog(read: () => void): () => void {
+  catalogReaders.add(read)
+  return () => {
+    catalogReaders.delete(read)
+  }
+}
+
+/** Ask the engine now; a newer answer wins and a failed one keeps the last. */
 export async function refreshChatCapabilities(): Promise<ChatCapabilities> {
   if (frozen) return current
   const seq = ++readSeq
   try {
-    const client = await getIiiClient()
-    const response = await client.call(
-      'engine::functions::list',
-      CATALOG_REQUEST,
+    const answers = await Promise.all(
+      CAPABILITY_QUESTIONS.map((question) => askEngineFunctions(question)),
     )
-    if (seq === readSeq && !frozen) set(capabilitiesFromCatalog(response))
+    // The first answer counts even when a newer read has begun: until then
+    // nothing is known at all.
+    if ((seq === readSeq || !current.loaded) && !frozen) {
+      set(
+        capabilitiesFromCatalog({
+          functions: answers.flatMap((answer) => answer?.functions ?? []),
+        }),
+      )
+      for (const read of catalogReaders) read()
+    }
   } catch {
     // keep the last known answer
   }
   return current
 }
 
-function scheduleRefresh(): void {
-  if (settleTimer) clearTimeout(settleTimer)
-  settleTimer = setTimeout(() => {
-    settleTimer = null
-    void refreshChatCapabilities()
-  }, SETTLE_MS)
+function refresh(): void {
+  void refreshChatCapabilities()
 }
 
 /**
  * Start watching the engine (real backend only). Idempotent: the first call
- * reads the catalogue and creates the two observers for the life of the tab.
+ * reads the catalogue and follows its changes for the life of the tab.
  */
 export function startChatCapabilities(): void {
   if (started || frozen) return
   started = true
-  void refreshChatCapabilities()
-  void (async () => {
-    try {
-      const client = await getIiiClient()
-      const localFnId = `${WATCH_FN}::${Math.random().toString(36).slice(2, 10)}`
-      client.on(localFnId, () => scheduleRefresh())
-      const target = `${localFnId}::${client.browserId}`
-      client.observe('engine::on-functions-changed', target)
-      client.observe('engine::on-workers-changed', target)
-    } catch {
-      // No engine yet: the next start (a reconnect remounts) tries again.
-      started = false
-    }
-  })()
+  onEngineFunctionsChanged(refresh)
+  refresh()
+  getIiiClient().catch(() => {
+    // No engine yet: the next start (a reconnect remounts) tries again.
+    started = false
+  })
 }
 
 export function getChatCapabilities(): ChatCapabilities {

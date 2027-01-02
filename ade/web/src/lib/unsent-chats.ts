@@ -9,6 +9,7 @@
  */
 import { newSessionId } from '@/lib/session-id'
 import type { Attachment, Conversation } from '@/types/chat'
+import { goingChatOf } from './going-chats'
 import { isKept, markKept } from './unsent-files'
 
 const KEY_PREFIX = 'iii-unsent-chat:'
@@ -20,7 +21,13 @@ const CHOICES = [
   'model',
   'thinkingLevel',
   'speed',
+  'modelOptions',
+  'seatedBy',
   'workingDir',
+  'workingDirPrefilled',
+  'workingDirAwaits',
+  'keepFolder',
+  'pickedWorktree',
   'noProject',
   'projectId',
   'harness',
@@ -49,6 +56,12 @@ export interface UnsentChat extends UnsentChoices {
 const seen = new Map<string, string | null>()
 /** Chats the browser had no room for: they last as long as the tab. */
 const onlyInTab = new Set<string>()
+
+/** Chats whose first model is settled: written in, they aren't moved again. */
+const started = new Set<string>()
+
+export const markStarted = (id: string): void => void started.add(id)
+export const hasStarted = (id: string): boolean => started.has(id)
 
 export const isOnlyInTab = (id: string): boolean => onlyInTab.has(id)
 
@@ -110,11 +123,13 @@ export function unsentConversation(
   { text, files, ...kept }: UnsentChat,
 ): Conversation {
   if (files) markKept(files)
+  started.add(kept.id)
   return {
     ...blank,
     // The chat's own choice, also where it made none.
     noProject: undefined,
     placedDraft: undefined,
+    seatedBy: undefined,
     ...kept,
     draftText: text,
     draftAttachments: files?.length ? files : undefined,
@@ -272,13 +287,16 @@ export function forgetLegacyUnsentText(): void {
   }
 }
 
-/** Hear that another tab of this browser changed an unsent chat's record. */
+/** Hear that another tab of this browser changed an unsent chat's record, or
+ *  began or ended sending it. */
 export function subscribeUnsentChats(
   onChange: (id: string) => void,
 ): () => void {
   const onStorage = (event: StorageEvent) => {
-    if (!event.key?.startsWith(KEY_PREFIX)) return
-    onChange(event.key.slice(KEY_PREFIX.length))
+    const going = goingChatOf(event.key)
+    if (going !== null) onChange(going)
+    else if (event.key?.startsWith(KEY_PREFIX))
+      onChange(event.key.slice(KEY_PREFIX.length))
   }
   window.addEventListener('storage', onStorage)
   return () => window.removeEventListener('storage', onStorage)

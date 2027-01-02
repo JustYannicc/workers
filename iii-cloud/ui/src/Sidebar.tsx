@@ -13,10 +13,12 @@ import {
   PageBody,
 } from '@iii-dev/console-ui'
 import { useContainerNarrow } from '@iii-dev/console-ui/hooks'
+import { PrivateEmails, splitEmails, withoutEmails } from '@iii-dev/console-ui/private-text'
 import { ArrowLeftRight, Bell, ChevronsUpDown, ExternalLink, LogOut, Plus } from '@iii-workers/icons'
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from 'react'
-import { AlertRows, useAlerts } from './AlertOverlay'
+import { AlertRows } from './AlertOverlay'
 import { type Cloud, Feeds, useCloud } from './api'
+import { useBell } from './bell'
 import * as cl from './cloud'
 import { nextAction, servingOf } from './EnvOverview'
 import { blockingCount } from './findings'
@@ -33,6 +35,7 @@ import {
   type Tone,
   whatWaits,
   whoLine,
+  whoName,
 } from './model'
 import { NewEnvDialog, newEnvironmentWhy } from './NewEnvDialog'
 import { Dot, Fresh, InShell, moving, NewTabHint, Notice, useSwitch, waitingElsewhere } from './parts'
@@ -50,6 +53,32 @@ type Feed = Cloud<DeploymentList>
 
 const envNameOf = (p: NonNullable<Status['project']>, id: string) =>
   p.environments.find((e) => e.id === id)?.name ?? 'environment'
+
+/** Who is signed in. An entry of the menu, so that the keys, a finger and a screen reader reach it: it shows the email
+ *  and hides it again. A label of a group is hidden from all three. */
+function WhoItem({ lines }: { lines: string[] }) {
+  const [shown, setShown] = useState(false)
+  const isCovered = lines.some((line) => splitEmails(line).some(({ hidden }) => hidden))
+  if (!isCovered)
+    return (
+      <div className="iii-cloud-selwho">
+        <span>Signed in as</span>
+        {lines.map((line) => (
+          <span key={line}>{line}</span>
+        ))}
+      </div>
+    )
+  return (
+    <DropdownMenuItem closeOnClick={false} className="iii-cloud-selwho" onSelect={() => setShown(!shown)}>
+      <span>Signed in as</span>
+      {lines.map((line) => (
+        <span key={line}>
+          <PrivateEmails nested shown={shown} text={line} />
+        </span>
+      ))}
+    </DropdownMenuItem>
+  )
+}
 
 /** Reads one environment's `/deployments` and hands it up: the shell reads each once per refresh. */
 export function FeedReader({
@@ -169,6 +198,47 @@ const HOME_LABEL: Record<HomeTab, string> = {
   account: 'Account',
 }
 
+function AccountBell({ host, menuClass }: { host: Host; menuClass: string }) {
+  const book = useBell(host)
+  const alerts = book.data?.alerts ?? []
+  return (
+    <DropdownMenu defaultOpen={false}>
+      <DropdownMenuTrigger
+        className="cl-iconbtn"
+        aria-label={
+          book.error
+            ? 'Alerts: could not update'
+            : alerts.length
+              ? `Alerts: ${alerts.length} from iii cloud`
+              : book.fresh
+                ? 'Alerts: none'
+                : 'Alerts: updating'
+        }
+      >
+        <Bell aria-hidden />
+        {alerts.length ? <span className="cl-bell-n">{alerts.length}</span> : null}
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className={`${menuClass} cl-bellmenu`} aria-label="Alerts">
+        {book.error ? (
+          <>
+            <div className="iii-cloud-desc iii-cloud-menunote" role="alert">
+              {book.error}
+            </div>
+            <DropdownMenuItem onSelect={book.refresh}>Retry</DropdownMenuItem>
+          </>
+        ) : !book.fresh ? (
+          <div className="iii-cloud-desc iii-cloud-menunote">Updating…</div>
+        ) : null}
+        {alerts.length ? (
+          <AlertRows host={host} alerts={alerts} disabled={!book.fresh || !!book.error} />
+        ) : book.fresh && !book.error ? (
+          <div className="iii-cloud-desc iii-cloud-menunote">Nothing from iii cloud right now</div>
+        ) : null}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
 /**
  * The cloud's frame around every place but Add a project: its 56 px header (the mark, the team / project /
  * environment switchers, Find, Open in iii cloud, the bell, the account) and the scope tabs under it (an
@@ -220,8 +290,6 @@ export function ProjectShell({
         : { ...m, [scope]: { ...m[scope], ...next } },
     )
   }, [])
-  // The bell counts the worker's own alerts: a second reader of the book the overlay draws.
-  const alerts = useAlerts(host, 'bell')
   const project = status.project
   const selectedEnv = project?.environment?.id ?? ''
   const restarting = useRestarting(selectedEnv)
@@ -297,11 +365,12 @@ export function ProjectShell({
           {c.api_key ? (
             <DropdownMenuLabel>{`API key ${c.api_key.secret}`}</DropdownMenuLabel>
           ) : (
-            <DropdownMenuLabel className="iii-cloud-selwho">
-              <span>Signed in as</span>
-              <span>{c.user?.name || c.user?.email || 'you'}</span>
-              {c.user?.name && c.user.email ? <span>{c.user.email}</span> : null}
-            </DropdownMenuLabel>
+            <WhoItem
+              lines={[
+                whoName(c, 'you'),
+                ...(c.user?.name && c.user.email && c.user.name !== c.user.email ? [c.user.email] : []),
+              ]}
+            />
           )}
           {c.teams.map((t) => (
             <DropdownMenuRadioItem
@@ -497,37 +566,37 @@ export function ProjectShell({
       </a>
     </Button>
   ) : null
-  const bell = (
-    <DropdownMenu defaultOpen={false}>
-      <DropdownMenuTrigger
-        className="cl-iconbtn"
-        aria-label={alerts.length ? `Alerts: ${alerts.length} from iii cloud` : 'Alerts: none'}
-      >
-        <Bell aria-hidden />
-        {alerts.length ? <span className="cl-bell-n">{alerts.length}</span> : null}
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className={`${menuClass} cl-bellmenu`} aria-label="Alerts">
-        {alerts.length ? (
-          <AlertRows host={host} alerts={alerts} />
-        ) : (
-          <div className="iii-cloud-desc iii-cloud-menunote">Nothing from iii cloud right now</div>
-        )}
-      </DropdownMenuContent>
-    </DropdownMenu>
-  )
   const who = (c.user?.name || c.user?.email || (c.api_key ? 'K' : '?')).slice(0, 1).toUpperCase()
   const connected = c.status === 'connected'
+  const bell = connected ? (
+    <AccountBell
+      key={JSON.stringify([
+        c.method,
+        c.user?.id ?? c.api_key?.secret,
+        c.api_key?.team_id,
+        c.api_key?.environment_id,
+        teamId,
+        c.teams.map((t) => t.id).sort(),
+      ])}
+      host={host}
+      menuClass={menuClass}
+    />
+  ) : null
   const account = (
     <DropdownMenu defaultOpen={false}>
-      <DropdownMenuTrigger className="cl-avatar" aria-label={`Account: ${whoLine(status)}`}>
+      <DropdownMenuTrigger className="cl-avatar" aria-label={`Account: ${withoutEmails(whoLine(status))}`}>
         {who}
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className={menuClass} aria-label="Account menu">
         <DropdownMenuGroup>
-          <DropdownMenuLabel className="iii-cloud-selwho">
-            <span>{c.api_key ? 'Using' : 'Signed in as'}</span>
-            <span>{c.api_key ? `API key ${c.api_key.secret}` : whoLine(status)}</span>
-          </DropdownMenuLabel>
+          {c.api_key ? (
+            <DropdownMenuLabel className="iii-cloud-selwho">
+              <span>Using</span>
+              <span>{`API key ${c.api_key.secret}`}</span>
+            </DropdownMenuLabel>
+          ) : (
+            <WhoItem lines={[whoLine(status)]} />
+          )}
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <DropdownMenuGroup>
@@ -554,7 +623,7 @@ export function ProjectShell({
           ) : null}
           {connected ? <DropdownMenuSeparator /> : null}
           {connected ? (
-            <DropdownMenuItem disabled={!!busy} onSelect={() => void signOut()}>
+            <DropdownMenuItem risky={false} disabled={!!busy} onSelect={() => void signOut()}>
               <LogOut aria-hidden />
               Sign out
             </DropdownMenuItem>

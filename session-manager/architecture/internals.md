@@ -25,15 +25,16 @@ in-process.
 | [src/error.rs](../src/error.rs) | `SessionError` — every variant renders as `code: message` with a stable `session/*` code; `From<SessionError> for Error` puts that string on the bus. |
 | [src/store/mod.rs](../src/store/mod.rs) | `SessionStore` trait (`attachment_owners` with a scanning default, `add_attachment` naming a new file, the uploads in parts with defaults that take none; `stored_sizes` stats a session's log and attachment files) + `StoredSize` + `StoreError` (maps to `session/storage`). |
 | [src/store/fs.rs](../src/store/fs.rs) | Filesystem backend (JSONL per session). |
+| [src/store/changes.rs](../src/store/changes.rs) | `ChangeLog`: which sessions were written, numbered, the 1,000 that changed last, in memory under the store's cache lock. Every write is numbered, by `Cache::wrote` or after a snapshot rewrite; a trim is not, it changes nothing anybody reads. |
 | [src/trim_timer.rs](../src/trim_timer.rs) | The timer that alone starts the trims of the fs backend, on the live runtime's store (§5.2). |
 | [src/store/uploads.rs](../src/store/uploads.rs) | The uploads in parts the fs backend stages on disk, and the one place a session's file gets its name. |
 | [src/store/bridge.rs](../src/store/bridge.rs) | Bridge backend (defers to a main instance's `session::store::*`). |
 | [src/service.rs](../src/service.rs) | **All domain logic.** Per-session locks, id/clock injection, cursors, active-path walks, fork copying. Returns `(response, Vec<EmittableEvent>)` — never emits itself. |
 | [src/service/uploads.rs](../src/service/uploads.rs) | The `session::upload-*` operations: what a request may ask, and what each refusal says. |
 | [src/events.rs](../src/events.rs) | The six private event functions (`register_event_functions`), their event payloads and `WithSessionMetadata`, `Emitter` (calls a function only while it is observed), `EventDeliverer` / `IiiDeliverer`, `EventEnvelope`, `EventSink` (`Emitter` / `RemotePublisher`), the internal `session::store::on-events` feed, `attach_bridge_relay` / `BridgeRelay`. |
-| [src/functions/mod.rs](../src/functions/mod.rs) | `Deps { service, sink }` built per call from the live `AppState` runtime (so a hot-reload is picked up without re-registering), generic typed registration helper, `register_all` (the 37 `session::*` functions; `session::read-attachment`'s handler also holds an `EngineBus`: `document::to-markdown` for an office document, `engine::functions::info` per recipe function). |
+| [src/functions/mod.rs](../src/functions/mod.rs) | `Deps { service, sink }` built per call from the live `AppState` runtime (so a hot-reload is picked up without re-registering), generic typed registration helper, `register_all` (the 38 `session::*` functions; `session::read-attachment`'s handler also holds an `EngineBus`: `document::to-markdown` for an office document, `engine::functions::info` per recipe function). |
 | [src/functions/<verb>.rs](../src/functions) | One file per function: request/response structs (serde + JsonSchema, doc comments become schema descriptions) and a thin `pub async fn handle(deps, req)` = service call + `sink.publish_all(events)`. |
-| [src/functions/store_protocol.rs](../src/functions/store_protocol.rs) | The internal `session::store::*` protocol (27 raw store functions, `stored-sizes` among them, + `publish_events`). Registered unconditionally but mode-gated per call: served only while in fs mode, so it follows adapter hot-reloads (bridge mode rejects). |
+| [src/functions/store_protocol.rs](../src/functions/store_protocol.rs) | The internal `session::store::*` protocol (28 raw store functions, `stored-sizes` and `changes` among them, + `publish_events`). Registered unconditionally but mode-gated per call: served only while in fs mode, so it follows adapter hot-reloads (bridge mode rejects). |
 | [tests/](../tests) | Cucumber BDD (`tests/bdd.rs`, `harness = false`) + `tests/manifest.rs` subprocess test. See §10. |
 
 Layering rule that keeps everything testable: **handlers are thin, the service
@@ -76,7 +77,7 @@ State per session (logical model, independent of backend):
   `session::set-harness` in the same record, copied by `fork`), optional app
   `metadata` (the tenancy hook), optional
   `forked_from`, optional `draft` (unsent composer input, written only by the
-  event-silent `session::set-draft`), `created_at`, `updated_at`,
+  event-silent `session::set-draft`) with its `draft_revision`, `created_at`, `updated_at`,
   `message_count`.
 - Entries — `SessionEntry::Message { id, parent_id, timestamp, revision, origin, message }`
   or `SessionEntry::Custom { ..., custom_type, data }`.
@@ -362,7 +363,22 @@ has none) for the tenancy filter: `session::on-meta-updated` carries the
 metadata. A `kind:"custom"` entry's `session::on-message-added` event
 carries `custom` and no `message`, so a role filter never matches it.
 
-All six carry `trace_hidden` metadata and are called inside an
+`session::on-message-streamed` is a seventh, for what a write to a streaming
+reply changed ([src/events/streamed.rs](../src/events/streamed.rs)). No
+mutation produces it and no envelope carries it: the `Emitter` derives it from
+the `session::on-message-updated` events that pass through it, holding the last
+sent content of the replies that stream right now (at most 64, none while
+nothing observes the function). So every instance serves its own observers,
+whatever version its main has. Its handler returns the event without
+`session_metadata`, which observers can still filter on.
+
+`session::on-result-brief` is an eighth, for a function result as its reader's
+closed row needs it ([src/events/results.rs](../src/events/results.rs),
+[src/brief.rs](../src/brief.rs)). The `Emitter` derives it too, from the added
+and updated events of results, and holds nothing for it. Its handler leaves
+`session_metadata` out as well.
+
+All eight carry `trace_hidden` metadata and are called inside an
 `iii.tag.hidden` baggage scope: every mutation (every streaming delta) calls
 one, so trace UIs hide them by default.
 
@@ -472,11 +488,11 @@ Boot rules (see `main.rs` header for the full sequence):
 - **Invalid bridge `config` ⇒ fatal.** A bridge without a `url` fails at parse
   time, so a misconfigured bridge never silently falls back to writing a local
   fs store.
-- Registration order: the six event functions + the internal
-  `session::store::on-events` feed (both registered unconditionally, even in
+- Registration order: the eight event functions + the internal
+  `session::store::on-events` feed (all registered unconditionally, even in
   bridge mode, so a later bridge→fs reload has them ready) → `build_runtime`
   for the boot adapter → the `session::store::*` protocol (mode-gated) → the
-  37 functions → `session::on-config-change` and its observer of
+  38 functions → `session::on-config-change` and its observer of
   `configuration::on-updated` → `session::config-status`.
   Handlers read the live runtime from `AppState` per call, so registration
   happens once and never needs to repeat across a reload.

@@ -10,24 +10,25 @@ use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message as Frame;
 
 use super::*;
+use crate::types::turn::TurnStatus;
 
 const FIRST: &str = "Read src/webhooks/retry.ts and tell me what nextDelay does";
 const REPLY: &str =
     "`nextDelay` doubles the delay per attempt, capped at 60 s (src/webhooks/retry.ts:47-51).";
 const TITLE: &str = "How nextDelay backs off";
 
-fn user(entry_id: &str, text: &str) -> Value {
+pub(super) fn user(entry_id: &str, text: &str) -> Value {
     json!({ "entry_id": entry_id, "message": {
         "role": "user", "content": [{ "type": "text", "text": text }], "timestamp": 1 } })
 }
 
-fn assistant(entry_id: &str, text: &str) -> Value {
+pub(super) fn assistant(entry_id: &str, text: &str) -> Value {
     json!({ "entry_id": entry_id, "message": {
         "role": "assistant", "content": [{ "type": "text", "text": text }],
         "stop_reason": "end", "model": "claude-haiku-5-5", "provider": "anthropic", "timestamp": 2 } })
 }
 
-fn entries(values: &[Value]) -> Vec<LoadedEntry> {
+pub(super) fn entries(values: &[Value]) -> Vec<LoadedEntry> {
     values
         .iter()
         .map(|v| serde_json::from_value(v.clone()).unwrap())
@@ -172,11 +173,11 @@ fn skips_external_and_automation_conversations() {
 // ── the whole job, over a fake engine ──
 
 #[derive(Default)]
-struct Data {
-    meta: Value,
-    messages: Vec<Value>,
+pub(super) struct Data {
+    pub(super) meta: Value,
+    pub(super) messages: Vec<Value>,
     /// What `router::title` answers; `Err` is the error's code.
-    written: Option<Result<Value, String>>,
+    pub(super) written: Option<Result<Value, String>>,
     /// What `session::list` lists.
     sessions: Vec<Value>,
     /// The `next_cursor` every `session::list` page carries.
@@ -184,6 +185,8 @@ struct Data {
     /// Applied to `meta` when `router::title` is called (top-level keys,
     /// `metadata` merged): someone writing while the model answers.
     on_write: Option<Value>,
+    /// What the IDE worker answers about a branch; an error by its code.
+    branch: Option<Result<Value, &'static str>>,
     state: BTreeMap<(String, String), Value>,
     calls: Vec<(String, Value)>,
     /// What `secrets` keeps.
@@ -212,7 +215,14 @@ impl Data {
                 let meta = self.sessions.iter().find(other).unwrap_or(&self.meta);
                 json!({ "meta": meta })
             }
-            "session::messages" => json!({ "messages": self.messages }),
+            NAME_BRANCH_FN => match self.branch.clone() {
+                Some(Ok(answer)) => answer,
+                Some(Err(code)) => return Err((code.into(), "no".into())),
+                None => return Err(("function_not_found".into(), "no".into())),
+            },
+            "session::messages" | "session::messages-tail" => {
+                json!({ "messages": self.messages })
+            }
             "session::patch-meta"
                 if p["expected_title"].is_string() && p["expected_title"] != self.meta["title"] =>
             {
@@ -256,7 +266,7 @@ impl Data {
                 self.calls.pop();
                 return self.rpc(function, p);
             }
-            "router::title" => match self.written.clone() {
+            "router::title" | "router::draft" => match self.written.clone() {
                 Some(Ok(answer)) => answer,
                 Some(Err(code)) => return Err((code, "no title".into())),
                 None => Value::Null,
@@ -267,9 +277,9 @@ impl Data {
     }
 }
 
-struct Fake {
-    deps: Deps,
-    data: Arc<Mutex<Data>>,
+pub(super) struct Fake {
+    pub(super) deps: Deps,
+    pub(super) data: Arc<Mutex<Data>>,
     server: tokio::task::JoinHandle<()>,
 }
 
@@ -281,7 +291,7 @@ impl Drop for Fake {
 }
 
 impl Fake {
-    async fn new(meta: Value) -> Self {
+    pub(super) async fn new(meta: Value) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("ws://{}", listener.local_addr().unwrap());
         let data = Arc::new(Mutex::new(Data {
@@ -364,7 +374,7 @@ impl Fake {
         Self { deps, data, server }
     }
 
-    fn calls_to(&self, function: &str) -> Vec<Value> {
+    pub(super) fn calls_to(&self, function: &str) -> Vec<Value> {
         self.data
             .lock()
             .unwrap()
@@ -392,7 +402,7 @@ fn provisional() -> Value {
     meta
 }
 
-fn untitled() -> Value {
+pub(super) fn untitled() -> Value {
     json!({ "session_id": "s_main", "title": "", "description": "", "metadata": {},
             "message_count": 3, "created_at": 1, "updated_at": 2 })
 }
@@ -829,4 +839,206 @@ async fn root_summaries_read_one_page() {
     assert_eq!(lists[0]["limit"], crate::clients::session::ROOT_PAGE);
     assert_eq!(lists[0]["roots"], true);
     assert!(lists[0].get("cursor").is_none());
+}
+
+impl Fake {
+    fn turn_status(&self, status: TurnStatus) -> crate::types::turn::TurnRecord {
+        let mut record = crate::types::turn::tests::record();
+        record.session_id = "s_main".into();
+        record.status = status;
+        let key = (crate::state::TURN_SCOPE.into(), record.session_id.clone());
+        self.data.lock().unwrap().state.insert(key, json!(record));
+        record
+    }
+
+    async fn finished(meta: Value) -> Self {
+        let fake = Self::new(meta).await;
+        fake.turn_status(TurnStatus::Completed);
+        fake
+    }
+
+    async fn worktree(foreign: bool) -> Self {
+        let mut meta = provisional();
+        meta["metadata"]["fs_scope"] = json!({ "root": "/w/shop.chat-1a2b3c4d" });
+        if foreign {
+            meta["harness"] = json!("acp-fake");
+        }
+        let fake = Self::new(meta).await;
+        let mut known = crate::discovery::snapshot_of(Vec::new());
+        known.generation = 1;
+        known.internal_ids.insert(NAME_BRANCH_FN.into());
+        *fake.deps.functions.write().await = Arc::new(known);
+        fake.data.lock().unwrap().branch = Some(Ok(json!({ "renamed": true })));
+        fake
+    }
+
+    fn foreign_status(&self, status: TurnStatus) {
+        let key = (crate::functions::ext_turn::SCOPE.into(), "s_main".into());
+        let row = json!({ "session_id": "s_main", "turn_id": "t_1", "harness": "acp-fake",
+            "namespace": "acp-fake", "name": "Fake", "worker": "fake", "started_at": 1,
+            "status": status });
+        self.data.lock().unwrap().state.insert(key, row);
+    }
+
+    async fn expect_branch(&self, title: &str) {
+        for _ in 0..200 {
+            if self.meta()["metadata"][BRANCH_NAMED].is_string() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert_eq!(
+            self.calls_to(NAME_BRANCH_FN),
+            [json!({ "path": "/w/shop.chat-1a2b3c4d", "title": title })]
+        );
+        assert_eq!(
+            self.meta()["metadata"][BRANCH_NAMED],
+            "/w/shop.chat-1a2b3c4d"
+        );
+    }
+}
+
+// Prevents: a chat that only ever answers in JSON, named by the person, whose
+// branch keeps `chat-1a2b3c4d`.
+#[tokio::test]
+async fn a_chat_that_answers_in_json_has_its_branch_named_too() {
+    let fake = Fake::new(json!({ "session_id": "s_main", "title": "Retry delays",
+        "metadata": { "title_by": "client", "title_manual": true,
+            "fs_scope": { "root": "/w/shop.chat-1a2b3c4d" } } }))
+    .await;
+    let renamed = json!({ "branch": "retry-delays", "renamed": true });
+    fake.data.lock().unwrap().branch = Some(Ok(renamed));
+    let mut record = fake.turn_status(TurnStatus::Completed);
+    record.options.output = crate::types::output::OutputContract::Json { schema: None };
+    after_turn(&fake.deps, &record);
+    fake.expect_branch("Retry delays").await;
+    assert!(fake.calls_to(WRITE_ID).is_empty());
+}
+
+#[tokio::test]
+async fn a_title_ready_during_a_turn_leaves_the_branch_until_the_end() {
+    for status in [TurnStatus::Running, TurnStatus::AwaitingFunctions] {
+        let fake = Fake::worktree(false).await;
+        fake.turn_status(status);
+        title_job(&fake.deps, "s_main").unwrap().await;
+        assert_eq!(fake.meta()["title"], TITLE);
+        assert!(fake.calls_to(NAME_BRANCH_FN).is_empty());
+        let done = fake.turn_status(TurnStatus::Completed);
+        after_turn(&fake.deps, &done);
+        fake.expect_branch(TITLE).await;
+    }
+}
+
+#[tokio::test]
+async fn a_foreign_turn_keeps_its_branch_until_it_ends() {
+    let fake = Fake::worktree(true).await;
+    fake.foreign_status(TurnStatus::Running);
+    title_job(&fake.deps, "s_main").unwrap().await;
+    assert_eq!(fake.meta()["title"], TITLE);
+    assert!(fake.calls_to(NAME_BRANCH_FN).is_empty());
+    fake.foreign_status(TurnStatus::Completed);
+    after_foreign_turn(&fake.deps, "s_main").await;
+    fake.expect_branch(TITLE).await;
+}
+
+#[tokio::test]
+async fn a_title_that_finishes_after_the_turn_names_the_branch() {
+    let fake = Fake::worktree(false).await;
+    let done = fake.turn_status(TurnStatus::Completed);
+    after_send(&fake.deps, &done.session_id);
+    after_turn(&fake.deps, &done);
+    fake.expect_branch(TITLE).await;
+}
+
+#[tokio::test]
+async fn a_missing_or_unreadable_turn_leaves_the_branch_alone() {
+    for foreign in [false, true] {
+        let fake = Fake::worktree(foreign).await;
+        title_job(&fake.deps, "s_main").unwrap().await;
+        assert_eq!(fake.meta()["title"], TITLE);
+        assert!(fake.calls_to(NAME_BRANCH_FN).is_empty());
+        let scope = if foreign {
+            crate::functions::ext_turn::SCOPE
+        } else {
+            crate::state::TURN_SCOPE
+        };
+        let key = (scope.into(), "s_main".into());
+        fake.data.lock().unwrap().state.insert(key, json!({}));
+        title_job(&fake.deps, "s_main").unwrap().await;
+        assert!(fake.calls_to(NAME_BRANCH_FN).is_empty());
+    }
+}
+
+// Prevents: the IDE worker asked after every turn of every chat, or for a title
+// that is only the beginning of the message.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chats_branch_is_named_once_after_its_title() {
+    let meta = |title: &str, by: &str| {
+        json!({ "session_id": "s_main", "title": title, "description": "",
+            "metadata": { "title_by": by, "fs_scope": { "root": "/w/shop.chat-1a2b3c4d" } } })
+    };
+    let fake = Fake::finished(meta("Retry delays", "agent")).await;
+    let renamed = json!({ "branch": "retry-delays", "renamed": true });
+    fake.data.lock().unwrap().branch = Some(Ok(renamed));
+    tokio::join!(
+        name_branch(&fake.deps, "s_main"),
+        name_branch(&fake.deps, "s_main")
+    );
+    let asked = json!({ "path": "/w/shop.chat-1a2b3c4d", "title": "Retry delays" });
+    assert_eq!(fake.calls_to(NAME_BRANCH_FN), [asked]);
+    name_branch(&fake.deps, "s_main").await;
+    assert_eq!(fake.calls_to(NAME_BRANCH_FN).len(), 1);
+    // In the worktree it moves to later it has another branch.
+    fake.data.lock().unwrap().meta["metadata"]["fs_scope"]["root"] = json!("/w/shop.chat-5e6f7a8b");
+    for _ in 0..2 {
+        name_branch(&fake.deps, "s_main").await;
+    }
+    let asked = fake.calls_to(NAME_BRANCH_FN);
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[1]["path"], "/w/shop.chat-5e6f7a8b");
+
+    // A side chat works on its chat's branch, which is not called after it.
+    let mut side = meta("Why is this slow?", "agent");
+    side["metadata"]["side_chat_of"] = json!("s_other");
+    let fake = Fake::finished(side).await;
+    name_branch(&fake.deps, "s_main").await;
+    assert!(fake.calls_to(NAME_BRANCH_FN).is_empty());
+
+    // The person's own, over the console's provisional one.
+    let mut own = meta("Retry delays", "client");
+    own["metadata"]["title_manual"] = json!(true);
+    let fake = Fake::finished(own).await;
+    name_branch(&fake.deps, "s_main").await;
+    assert_eq!(fake.calls_to(NAME_BRANCH_FN).len(), 1);
+
+    // One that works in no worktree is not asked about again either.
+    let fake = Fake::finished(meta("Retry delays", "harness")).await;
+    fake.data.lock().unwrap().branch = Some(Err("S210"));
+    for _ in 0..2 {
+        name_branch(&fake.deps, "s_main").await;
+    }
+    assert_eq!(fake.calls_to(NAME_BRANCH_FN).len(), 1);
+
+    // An IDE worker that is not there, or not new enough: perhaps later.
+    let fake = Fake::finished(meta("Retry delays", "harness")).await;
+    for _ in 0..2 {
+        name_branch(&fake.deps, "s_main").await;
+    }
+    assert_eq!(fake.calls_to(NAME_BRANCH_FN).len(), 2);
+    // Once the harness knows that nobody has the function, nobody is asked.
+    let mut known = crate::discovery::snapshot_of(Vec::new());
+    known.generation = 1;
+    *fake.deps.functions.write().await = Arc::new(known);
+    name_branch(&fake.deps, "s_main").await;
+    assert_eq!(fake.calls_to(NAME_BRANCH_FN).len(), 2);
+
+    let fake = Fake::finished(meta("Read src/webhooks", "client")).await;
+    name_branch(&fake.deps, "s_main").await;
+    let fake2 = Fake::finished(
+        json!({ "session_id": "s_main", "title": "Retry delays", "description": "",
+        "metadata": { "title_by": "agent" } }),
+    )
+    .await;
+    name_branch(&fake2.deps, "s_main").await;
+    assert!(fake.calls_to(NAME_BRANCH_FN).is_empty() && fake2.calls_to(NAME_BRANCH_FN).is_empty());
 }

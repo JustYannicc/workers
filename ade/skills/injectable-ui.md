@@ -60,7 +60,15 @@ observer, hashes and serves those bytes, then pushes changes to open tabs.
 Tabs `import()` scripts and call their default `setup(host)`; styles load as
 scoped `<link>` assets; modules load only when a script calls
 `host.importModule(path)`. A new observer of a path hot-reloads it. Observing
-is deployment; disconnect is teardown.
+is deployment; disconnect is teardown. After a break in the connection of a
+second or more the tab stays and calls `setup(host)` again, so a page reads its
+data anew without noticing the break; keep nothing of the engine's in module
+variables, and report unsaved work with `setDirty`: then the browser asks first.
+Pages, forms, overlays and what stands in the composer mount anew. A renderer in
+the transcript can stay mounted: name `host` in the dependencies of an effect
+that reads. A call whose answer
+was lost in the break rejects with `connectionLost: true`: ask a read again, and
+look before you repeat a write.
 
 ## Project layout
 
@@ -90,7 +98,7 @@ installed from a registry.
    devDependencies — the workspace `catalog:` in `pnpm-workspace.yaml` pins
    every toolchain version once.
 3. `ui/tsconfig.json` is `{ "extends": "@iii-dev/console-ui/tsconfig.worker-ui.json", "include": ["page.tsx", "src"] }`.
-4. `ui/build.mjs` is the whole driver call: `import { buildWorkerUi } from '@iii-dev/console-ui/build-worker-ui'`, then `await buildWorkerUi({ scope: 'mywork' })`.
+4. `ui/build.mjs` is the whole driver call: `import { buildWorkerUi } from '@iii-dev/console-ui/build-worker-ui'`, then `await buildWorkerUi({ scope: 'mywork', lint: { strict: 'all' } })`: a new page has nothing old to excuse, so every rule fails its build (Lint, below).
 5. A Rust worker adds `iii-console-ui = { path = "../crates/console-ui" }` to `<worker>/Cargo.toml`.
 
 `@iii-dev/console-ui`'s root is types-only at build time; the console serves
@@ -183,14 +191,18 @@ consoles: feature-detect them.
 
 | Surface | What it is |
 |---|---|
-| `host.pages` | `register({ id, title, configurationId?, render })` registers a page the workspace opens through `host.panels.open` or `ade::workspace::open { screen: "ext:<id>" }`, plus a nav entry. `host.panels.openScreen({ screen, relativeTo?, direction?, sizes? })` places any workspace screen, built-in ones like `traces` included, in this browser's tab without a bus round trip (optional on older consoles: feature-detect, fall back to `ade::workspace::open`); `#/worker/<scope>[/<id>]` renders it alone (Testing below). `render` receives `PageRenderProps` (below). Set `configurationId` when the worker has a configuration entry; the host places the one settings action in `PageHeader`. Never mount `WorkerConfigurationDialog` yourself. |
-| `host.functionCalls` | Chat/trace renderers. Match only the worker's function ids; return `null` to fall through. `message.description` is the harness's short activity label. `metadata: { display: true }` keeps a successful rich artifact visible while raw details stay collapsed. If raw data can contain secrets, implement a pure, total, cycle-safe `redactRaw`; the raw tab and copy action otherwise expose the original input/output. `rowSummary` returns plain text for the collapsed row's title and the line under it, for calls whose function id says little (acp-client's `agent::execute` names the command and its exit code), and `failed: true` gives a settled call the error status when its output is no `{ error }` envelope (a command that exited nonzero); the agent's description, a pending approval and a gate denial still win. |
+| `host.pages` | `register({ id, title, configurationId?, resumable?, render })` registers a page the workspace opens through `host.panels.open` or `ade::workspace::open { screen: "ext:<id>" }`, plus a nav entry. `host.panels.openScreen({ screen, relativeTo?, direction?, sizes? })` places any workspace screen, built-in ones like `traces` included, in this browser's tab without a bus round trip (optional on older consoles: feature-detect, fall back to `ade::workspace::open`); `#/worker/<scope>[/<id>]` renders it alone (Testing below). `render` receives `PageRenderProps` (below). Set `configurationId` when the worker has a configuration entry; the host places the one settings action in `PageHeader`. Never mount `WorkerConfigurationDialog` yourself. |
+| `host.windowId?` | The id of this browser tab of the console: the same after a reload and in a reopened tab, new in a duplicate and a new window. Key what one window holds by it. |
+| `host.functionCalls` | Chat/trace renderers. Match only the worker's function ids; return `null` to fall through. `message.description` is the harness's short activity label. `metadata: { display: true }` keeps a successful rich artifact visible while raw details stay collapsed. If raw data can contain secrets, implement a pure, total, cycle-safe `redactRaw`; the raw tab and copy action otherwise expose the original input/output. `rowSummary` words the collapsed row, see *Say what happened* below. |
 | `host.observerRenderers?` | Layered observer presentation; see below. |
 | `host.configForms` | The deliberate form for one configuration entry in global Settings. There is no schema-generated fallback: every configurable worker registers one. The host owns dirty tracking, validation, save, reset and the SaveBar; honor `focusField`. `{ layout: 'full' }` only for a workbench that owns its scrolling. Form anatomy and primitives: `ade/design-console-ui` › Configuration forms. |
 | `host.providerConfigForms?` | Replace the form body for one exact `llm-router` provider id inside the model picker; provider-owned OAuth, device flow or companion login. Never solicit a plaintext API key. Props: `ProviderConfigFormProps`. |
-| `host.chat?` | `registerSessionChip`, `registerTurnSummary?`, `registerContextSection?`, `registerMessageBlockRenderer?`, `registerComposerAction?`, `registerComposerControl?`, `registerTranscriptRenderer?`, `compose?`, `openDraft?`, `selectConversation?`, `openConversation?`, `composerModel?`, `requestWorkingDirectoryChange?`, `requestThinkingLevelChange?`. Feature-detect each method. `registerComposerControl` puts a compact per-session setting beside the model picker; it gets the session's `metadata` and a `setMetadata(patch)` the console persists through its own writer (never call `session::set-meta` yourself), and the value applies from the next turn like the model (the judge's provider picker). With `placement: 'project'` the control sits in the working-directory strip after the folder instead, only where that strip shows, for what belongs to the folder (the ide's worktree switcher); with `placement: 'agent'` it sits right after the agent picker, for what belongs to the chat's agent profile (iii-directory's run settings gear), and in the footer where the chat has no agent picker; every control also gets the session's `workingDir`, and moves it with `requestWorkingDirectoryChange`. Every control also gets `agentProfile` (`{ id, name?, icon?, color? }`, the chat's selected Directory agent, a draft's included), absent when none. `setMetadata` merges top-level keys only, so a nested value is written whole. A control's optional `label` names it when the composer folds its pickers into a list; a control without one fills its row alone, and takes no row when it renders `null`. `registerContextSection({ id, title, order?, render })` adds a section to the chat's Context side panel: the console draws the header (title, worker unless it reads the same as the title, count, live mark, fold, drag handle) and keeps the user's order; the panel's own sections rank 100 to 900 in this default order: Subagents, Pull requests and issues, Links, Attachments, Images, Tracking, Project, Tickets, Observers (a worker section without `order` lands at 1000); `render` gets `{ sessionId, workingDir?, active, open?, isStreaming, setSummary }`, reads only while `active`, skips detail reads while folded (`open === false`; absent on older consoles means open), and reports `setSummary({ count, brief, tone, live, empty })`, where `live` (`2 running`) shows with a pulsing dot folded or not and `empty: true` leaves the section out. `registerMessageBlockRenderer({ tag, render })` draws a block the worker writes into a user message: a `<tag name="value" …>` line, the body and a `</tag>` line, standing as their own paragraph (`tag` matches `^[a-z][a-z0-9_-]*$`); the console cuts every such block out of the bubble and renders each below it, in order, with `{ tag, attributes, body, sessionId? }`, and keeps the copy of the whole message. A tag nobody registered, or one inside code, stays text; the last registration of a tag wins. Treat `body` as data (the workflow worker's `<workflow_input>` is untrusted upstream output). `selectConversation` jumps the sidebar to a session; `openConversation` opens or reuses a pane pinned to it: a workspace tab already showing the session is activated, otherwise a pane opens beside the chat, and a host without workspace panes selects the session instead (`(chat.openConversation ?? chat.selectConversation)?.(id)`). |
+| `host.chat?` | `registerSessionChip`, `registerTurnSummary?`, `registerContextSection?`, `registerMessageBlockRenderer?`, `registerComposerAction?`, `registerComposerControl?`, `registerReplyAction?`, `registerTranscriptRenderer?`, `compose?`, `openDraft?`, `selectConversation?`, `openConversation?`, `composerModel?`, `requestWorkingDirectoryChange?`, `requestThinkingLevelChange?`. Feature-detect each method. `registerComposerControl` puts a compact per-session setting beside the model picker; it gets the session's `metadata` and a `setMetadata(patch)` the console persists through its own writer (never call `session::set-meta` yourself), and the value applies from the next turn like the model (the judge's provider picker). With `placement: 'project'` the control sits beside the chat's folder instead, for what belongs to the folder (the ide's branch picker): under the composer in a new chat, and in the Context pane's Project section once it has started; it can be mounted in both at once; with `placement: 'agent'` it sits right after the agent picker, for what belongs to the chat's agent profile (iii-directory's run settings gear), and in the footer where the chat has no agent picker; every control also gets the session's `workingDir`, and moves it with `requestWorkingDirectoryChange`. Every control also gets `agentProfile` (`{ id, name?, icon?, color? }`, the chat's selected Directory agent, a draft's included), absent when none. `setMetadata` merges top-level keys only, so a nested value is written whole. A control's optional `label` names it when the composer folds its pickers into a list; a control without one fills its row alone, and takes no row when it renders `null`. `registerReplyAction({ id, order?, render })` puts an icon button under each finished text of a reply, after "Copy reply" (reading it aloud); `render` gets `{ sessionId, messageId, textId, text, element, reveal }`: the entry's id, a mark that tells an entry's texts apart until the chat is read again, the Markdown, the element that text is drawn in (read only, `null` while the reply isn't on the page; a code block's header and buttons are in it too) and a way to bring it into view. A reply that is scrolled away leaves the page with its button, so keep what is under way outside of the component; `element()` and `reveal()` go on working. `null` takes no room. `registerContextSection({ id, title, order?, render })` adds a section to the chat's Context side panel: the console draws the header (title, worker unless it reads the same as the title, count, live mark, fold, drag handle) and keeps the user's order; the panel's own sections rank 100 to 900 in this default order: Related chats, Pull requests and issues, Links, Attachments, Images, Tracking, Project, Tickets, Observers (a worker section without `order` lands at 1000); `render` gets `{ sessionId, workingDir?, active, open?, isStreaming, setSummary }`, reads only while `active`, skips detail reads while folded (`open === false`; absent on older consoles means open), and reports `setSummary({ count, brief, tone, live, empty })`, where `live` (`2 running`) shows with a pulsing dot folded or not and `empty: true` leaves the section out. `registerMessageBlockRenderer({ tag, render })` draws a block the worker writes into a user message: a `<tag name="value" …>` line, the body and a `</tag>` line, standing as their own paragraph (`tag` matches `^[a-z][a-z0-9_-]*$`); the console cuts every such block out of the bubble and renders each below it, in order, with `{ tag, attributes, body, sessionId? }`, and keeps the copy of the whole message. A tag nobody registered, or one inside code, stays text; the last registration of a tag wins. Treat `body` as data (the workflow worker's `<workflow_input>` is untrusted upstream output). `selectConversation` jumps the sidebar to a session; `openConversation` opens or reuses a pane pinned to it: a workspace tab already showing the session is activated, otherwise a pane opens beside the chat, and a host without workspace panes selects the session instead (`(chat.openConversation ?? chat.selectConversation)?.(id)`). |
 | `host.panels?` | `open({ pageId, context })` places or reuses a registered page beside chat and delivers `panelContext`. Pass opaque ids; fetch bodies from the worker. |
 | `host.mentions?` | `registerRenderer({ provider, Preview })` draws the hover preview of the worker's own `@<provider>(id="…")` chat mentions from the mention view (`view.data`); `Preview` gets `{ provider, view, open }`. The provider itself is declared by the worker's backend, not here (`ade/mentions`). A renderer that throws falls back to the generic card. |
+| `[data-message-list]` | The scrolling list of a chat. It follows its end while `data-tail-scroll` is `following`. A worker that shows a place further up dispatches a cancelable `CustomEvent('iii:stop-following')` on it before it scrolls: the list stays where it is and offers the way back to the end. `dispatchEvent` then returns `false`; `true` is a console from before. |
+| `[data-chat-session-id]` | One pane's chat, with the id of its session. In it, `[data-message-row]` names the messages that a row shows, with spaces between them: `<entry>:<n>` is block `n` of a transcript entry. The text of a reply is `.chat-prose` in `[data-message-role="assistant"]`; in it, a block of code is a `[data-code-block]`, and a button that opens a file is a `.chat-prose-link` or a `.chat-inline-file-button`. They are there to find where something is shown, as the voice worker does to light up the word it says. Read them and change nothing. A row is only on the page while it is near the view. |
+| `host.chat.registerComposerAction?` | `registerComposerAction({ id, render, command?, pending? })` puts an icon beside the attach button. One without `command` is one nobody can start. `pending: true` says that the worker does not know yet whether it can offer it: whoever waits for the action (the console does while it installs Voice) goes on waiting for what takes its place. |
 | `host.overlays?` | `register({ id, render })` — a floating layer over the workspace (the browser's live preview, the learn-iii tour). `render` receives `{ conversationId }`, the active chat. A worker command registered with `host.commands` is listed whether or not its page exists, so an overlay-only worker keeps its palette row. Fall back to the page when absent. |
 | `host.palette?` | `registerSource({ id, title, kind, prefix?, minQuery?, search })` adds live rows to the command palette; `open({ query? })`. |
 | `host.commands?` | `register(pageId, commands)` — palette rows for a page that may not be open yet (`run` usually calls `panels.open`). A mounted page contributes keys through `PageRenderProps.commands`. |
@@ -203,7 +215,10 @@ navigation on the outer edge); `tabId` and `paneId?` (key persisted UI state
 and per-instance resources on `paneId` — the same page can be open in two
 columns of one tab — falling back to `tabId` on older consoles);
 `visible?` (dismiss portals when `false`, including behind another pane tab
-or in a hidden mobile column, and handle browser visibility separately);
+or in a hidden mobile column, and handle browser visibility separately;
+another workspace on screen is not told here: the page starts over, or, with
+`resumable: true`, its effects are cleaned up and run again later with its
+state kept. What that asks of a page is in `packages/console-ui/README.md`);
 `onRequestClose?` (wire to `PageHeader.onClose`); `workingDir?` (the active
 conversation's live directory, for filesystem-shaped pages only);
 `panelContext?` and `conversationId?`; `setDirty?` (report unsaved work) and
@@ -257,6 +272,60 @@ describes the future event:
 Observe receipts and active-observer surfaces show `label`; show `action`
 only when `activity.kind === 'fired'`. Action affects presentation only.
 
+### Say what happened: `rowSummary`
+
+Word every call your worker's agents make. A row says in plain words what
+happened, names the thing it happened to, and lets the reader click it:
+
+```ts
+import { actionTitle, callState } from '@iii-dev/console-ui/row-words'
+
+rowSummary(message) {
+  const card = cardOf(message.input) // your own reader; the shape is not checked
+  if (!card) return null
+  return {
+    title: actionTitle(callState(message), ['move', 'moving', 'moved'], card.title),
+    link: { text: card.title, to: { page: 'kanban', context: { card: card.id } } },
+  }
+}
+```
+
+- `callState` reads the call: `waiting` (for the person's approval), `running`,
+  `done`, `failed`, `declined` (refused, it never ran), `stopped` (cut off, its
+  effects are unknown), `unread` (it ended in an error that is not loaded yet)
+  and `unanswered` (the turn ended first, it may never have started).
+  `actionTitle` puts the verb in that tense: "Moving Ship it", "Moved
+  Ship it", "Failed to move Ship it", "Declined to move Ship it", "Stopped
+  moving Ship it".
+- `title` replaces the function id and the agent's own `description`, which
+  then follows it. Return `null` when you cannot say it better, and the
+  description leads again.
+- `subtitle` follows the title, such as `exit 1`. Leave it out and a
+  failed call says why, one the turn left without a result says that, any other
+  shows the agent's description. A pending approval and a denial always keep the
+  console's line.
+- `failed: true` is for a settled call whose output is no `{ error }` envelope,
+  such as a command that exited nonzero. Look for these in your output: a
+  success that holds a failure must not read as done.
+- `link.text` is the part of the title to click, word for word. `link.to` is
+  one of `{ session }`, `{ file, line? }` (opens in the IDE), `{ page, context? }`
+  and `{ url }` (http or https). Where the target cannot be opened, the text
+  stays plain.
+- `rowFromBrief: ['orders::list']` names the functions whose closed row says the
+  same without the whole output. The console then fetches a long result only
+  when its row is opened, and calls `rowSummary` with a brief of it: numbers and
+  short texts as they are, long texts cut to their first and last line, lists at
+  their full length but empty after the first 20 items. Prove it per function:
+  `rowSummary({ ...call, output: briefOf(output) })` equals
+  `rowSummary({ ...call, output })`, with `briefOf` from
+  `@iii-dev/console-ui/result-brief` and an output over 2 kB. Leave out a
+  function that returns pictures: the side panel lists them from the output.
+- For calls on files, `namedFiles(paths)` gives the name with its link, or "3
+  files". `failedEntries(results)` finds what failed in a batch that itself
+  succeeded.
+- The input can be half written while the call streams, and the output missing.
+  Everything is plain text; the console cuts it to one line.
+
 ### Shared components, hooks, format, icons
 
 `packages/console-ui/index.d.ts` is the only list of runtime exports: page
@@ -277,19 +346,33 @@ class recipes (`list*`, `tree*`, `card*`, `panel*`, `chip`, `table*`,
 `statusbar`, `spin`, `pulse`) and `tokens` the CSS variable inventory. When
 to use each: `ade/design-system` › Shared components.
 
-Three subpaths **bundle** (React-free code):
+These subpaths **bundle** (code the console itself uses):
 
 - `@iii-dev/console-ui/hooks` — `useContainerNarrow({ below? })` (attach
   `ref` to the pane root; `narrow` while the pane is below the shared default
   from `ade/design-system` › Numbers or your `below`; synchronous first
   measure, resizes observed, zero widths ignored), `usePaneState(key,
   initial)` (`localStorage`-mirrored, best effort), `useCopyFlash(text, ms?)`,
-  `useWorkerLive({ iii, sources, fetch, pollMs?, handlerId })`.
+  `useWorkerLive({ iii, sources, fetch, pollMs?, handlerId, remember?, onEvent? })`
+  reads after observed calls, one read at a time (`refresh()` always at once);
+  `onEvent(data, event)` puts a changed row in without a read;
+  `remember: ['orders::list', { shop }]` (the read and everything its answer
+  depends on) shows the last answer at once on the next visit, `fresh: false`
+  until this visit's arrives; disable what acts on the data until `fresh`, and
+  never pass it for secrets or sign-ins.
 - `@iii-dev/console-ui/format` — `formatRelative`, `formatDuration`,
   `formatBytes`, `errorMessage`, `errorCode`, `copyText`.
+- `@iii-dev/console-ui/row-words` — `callState`, `actionTitle`, `namedFiles`,
+  `failedEntries` (*Say what happened* above).
+- `@iii-dev/console-ui/page-from-module` — `pageFromModule` (Pages that load
+  when opened, below).
 - `@iii-dev/console-ui/chat` — `sendInChat(host.chat, { sessionId, text })`:
   shows that chat, waits for it to open and hands the text over to be sent;
   `false` when it did not open.
+- `@iii-dev/console-ui/private-text` — `PrivateText`, `PrivateSentence`,
+  `PrivateEmails`, `withoutEmails`: an email, a phone number, an IP address or an account's ID,
+  covered until the pointer is on it. Never write one out, also not in a
+  tooltip.
 
 Literal shapes (`@iii-dev/console-ui/index.d.ts`, `hooks.d.mts`):
 
@@ -300,8 +383,8 @@ SelectProps<T extends string = string>: { value: T | undefined; options?: Select
 Select: <T extends string = string>(props: SelectProps<T>) => React.ReactNode
 CheckboxProps: Omit<React.InputHTMLAttributes<HTMLInputElement>, 'children' | 'className' | 'type'> & { className?: string; label?: React.ReactNode; indeterminate?: boolean }
 Checkbox: React.ComponentType<CheckboxProps & React.RefAttributes<HTMLInputElement>>
-WorkerLiveOptions<T>: { iii: ExtensionIii; sources: readonly (string | ObserveSource)[]; fetch: () => Promise<T>; pollMs?: number /* deprecated, ignored */; handlerId: string }
-WorkerLive<T>: { data: T | null; loading: boolean; error: string | null; live: boolean; refresh: () => void }
+WorkerLiveOptions<T>: { iii: ExtensionIii; sources: readonly (string | ObserveSource)[]; fetch: () => Promise<T>; pollMs?: number /* deprecated, ignored */; handlerId: string; remember?: readonly JsonValue[]; onEvent?: (data: T, event: unknown) => T | undefined }
+WorkerLive<T>: { data: T | null; loading: boolean; error: string | null; live: boolean; refresh: () => void; fresh: boolean; readAt: number | null }
 useWorkerLive: <T>(options: WorkerLiveOptions<T>) => WorkerLive<T>
 ```
 
@@ -313,6 +396,41 @@ from 'lucide-react'`. Never hand-write SVG icons (the lint flags them) and
 never add another icon dependency. Sizes: `ade/design-system` › Numbers.
 Never bundle Monaco, CodeMirror, a diff renderer, or an ANSI parser; use
 `CodeEditor`, `FileDiff`, and the terminal atoms.
+
+### Broadcast mode
+
+Somebody who shares their screen can hide personal details. The console then
+paints over what it finds by its form in the text of worker pages too, open
+shadow roots included: emails, IP addresses, phone numbers with a country
+code, amounts of money, keys and tokens with a known prefix, and what stands
+behind a label such as `password:` in the same line. Pictures, videos,
+canvases, embedded pages and xterm.js terminals go blank.
+
+It can't know the rest, so a page covers that itself for as long as
+`<html data-broadcast>` is there, and doesn't show it on hover either:
+
+- a detail without such a form: a customer's name, an account's ID, a phone
+  number without its country, a key of a plain hex string;
+- a secret whose label is in another line or cell, such as `<dt>Password</dt>`
+  beside its `<dd>`, and one split over the lines of `AnsiText` or
+  `TerminalStream`, which are text like any other;
+- a CSS background and an SVG `<image>` in which somebody can be recognised.
+
+Two attributes say it the other way round, or for a field:
+
+- `data-broadcast-safe` on an `<img>`, `<video>` or `<canvas>` with nothing
+  personal in it (a logo, a waveform) keeps it visible.
+- `data-broadcast-field` on a field whose secret can be shown keeps it covered.
+
+Follow it in the style sheet, or with a `MutationObserver` on the attribute
+where a script has to know. Only the console sets it. Hide by style alone:
+what is copied and sent stays the same.
+
+```css
+[data-iii-ui="mywork"] .mywork-customer:is([data-broadcast] *) {
+  visibility: hidden;
+}
+```
 
 ### Lazy modules
 
@@ -341,6 +459,64 @@ worker serves a module only once its registration lands: register modules before
 the scripts that import them (`ConsoleUi` does), and retry a rejected import
 with backoff, since the registration may still be landing (the ide terminal
 does).
+
+### Pages that load when opened
+
+Every tab downloads and runs every worker's `page.js` at startup, opened or
+not. When the page is most of that script, ship its body as a `module` asset
+and keep only the registrations in `page.js`: commands, palette rows, chat
+cards, overlays and settings forms must exist before anybody opens the page.
+`database` does this. A worker without a page, or whose page is small beside
+the rest, gains nothing.
+
+```tsx
+// ui/page-body.tsx
+export { MyworkPage as default } from './src/page'
+
+// ui/page.tsx, in setup(host)
+host.pages.register({
+  id: 'mywork-manager',
+  title: 'Mywork',
+  configurationId: 'mywork',
+  render: pageFromModule<typeof import('./page-body')>(host, 'mywork/page-body.js', {
+    title: 'Mywork',
+    icon: <Boxes />,
+    className: 'mywork-ui-shell',
+  }),
+})
+```
+
+`pageFromModule` (`@iii-dev/console-ui/page-from-module`, bundled) loads the
+body when the page first opens, once for all its panes, and passes it `host`
+and the live `PageRenderProps`. Until then it shows the page's header with a
+working ✕. Give it the title, icon and class names the page's own `PageShell`
+and `PageHeader` use, so nothing moves when the body arrives. A failed load
+says so and offers to try again. Browsers answer a failed import from memory,
+so on an ADE that does not ask under a new address only a reload helps: after a
+second failure the page offers that too.
+
+1. Name the body in `buildWorkerUi({ scope, pageModules: { 'page-body.tsx': [] } })`
+   and add it to `include` in `ui/tsconfig.json`.
+2. Embed `dist/page-body.js`, list it in `build.rs` and register it with
+   `.module(path, …)`. The stylesheet stays one `style` asset.
+3. Import the body in `page.tsx` only as a type.
+
+**The script and the body are two bundles: a module both import exists twice.**
+A store, a cache, a React context or a counter at module level is then two, and
+the halves stop seeing each other. The build fails on every module in both
+bundles that `pageModules` does not list, which also catches a page that slid
+back into the script. List a module (`'src/lib/rpc.ts'`, or `'zod'` for a
+package) only after checking that it keeps no state. Create shared state in
+`setup` and hand it over:
+
+```tsx
+const Page = pageFromModule<typeof import('./page-body')>(host, 'mywork/page-body.js', { title: 'Mywork' })
+host.pages.register({ id, title, render: (props) => <Page {...props} controller={controller} /> })
+```
+
+The build also writes the body's hash into `page.js`, so a changed body reloads
+the script, and open pages with it. `host.importModule` exists since ADE 1.9.49,
+before `ade::ui::asset` (1.10.0): an ADE that serves the page can load its body.
 
 ## 2. The style asset (`ui/styles.css`)
 
@@ -392,6 +568,7 @@ attribute** — the console mounts each render inside
 |---|---|---|
 | `scope` | required | The `data-iii-ui` value — first asset path segment, normally the worker name |
 | `entryPoints` | `['page.tsx', 'styles.css']` | Extra scripts each need their own `script` asset observer and a default `setup`; a lazy module needs a `module` asset observer and no `setup` |
+| `pageModules` | `{}` | Page bodies that load when opened, each with the modules it may share with the script |
 | `outdir`, `root` | `'dist'`, `process.cwd()` | Pass `root: import.meta.dirname` when invoked from elsewhere |
 | `keyframePrefixes` | `[scope, "<scope>-ui"]` | Allowed `@keyframes` name prefixes |
 | `allowUnscopedSelectors` | `[]` | Selector prefixes that are global on purpose (a portal root, vendor CSS such as `.xterm`) |
@@ -408,7 +585,7 @@ Six specifiers stay external because the console's import map serves them:
 `react`, `react-dom`, `react-dom/client`, `react/jsx-runtime`,
 `@iii-dev/console-ui`, `lucide-react`. The driver matches them **exactly**
 (`workerUiExternalsPlugin`) because esbuild's `external` list would also
-externalize `@iii-dev/console-ui/format` and `/hooks`, which must bundle.
+externalize `@iii-dev/console-ui/format`, `/row-words` and `/hooks`, which must bundle.
 Everything else bundles in. Only those six exist in the import map: a
 dependency importing another bare react-family specifier (`react-dom/server`)
 fails at `import()` time. A custom pipeline imports
@@ -422,7 +599,8 @@ the same checks; dropping the `react` external there bundles a second React
 `lintWorkerUi({ root, scope, strict, disable, allow })` scans `styles.css`,
 `page.tsx` and `src/**` (never `dist/` or tests); errors fail the build,
 warnings print. `strict: true` promotes warnings (`browser`, `iii-directory`,
-`ide`; every migrated worker turns it on); `disable: ['rule']` drops a rule;
+`ide`; every migrated worker turns it on), `strict: 'all'` the `new` rules too
+(every page that starts now); `disable: ['rule']` drops a rule;
 `allow: { rule: ['substring', /re/] }` ignores matching excerpts; a
 `lint-allow <rule>` comment on the finding's line or the one above does the
 same in place — always with a reason.
@@ -430,6 +608,7 @@ same in place — always with a reason.
 | Rule | Level | Flags |
 |---|---|---|
 | `no-window-dialogs` | error | `window.confirm/alert/prompt(` — use `useConfirm()`/`ConfirmDialog` |
+| `console-root` | error | a script that sets a style, a class or the theme on `document.documentElement` or `body`: they are the console's and every other page's |
 | `icon-size` | error | Lucide `size`, `<svg width/height>` or `size-3`/`w-3 h-3` classes below the icon baseline |
 | `accent-selection` | error | `var(--color-accent…)` in a selected/active/current rule (focus excepted) |
 | `no-inline-svg` | warning | `<svg` in a `.tsx` outside `icons.tsx`/`icons/` — import from `lucide-react` |
@@ -444,11 +623,25 @@ same in place — always with a reason.
 | `keyframes-shared` | warning | `@keyframes …spin/pulse/shimmer/fade` — use `uiClasses.spin`/`uiClasses.pulse` |
 | `viewport-media` | warning | `@media (max-width|min-width …)` — use `@container` |
 | `tailwind-in-worker` | warning | `className` strings with several Tailwind utilities |
+| `zod-import` | warning | `import { z } from 'zod'` or `import z from 'zod'` bundles zod's error texts in every language (200 kB) — use `import * as z from 'zod'` |
+| `plain-control` | new | a `<button>`, `<input>`, `<textarea>` or `<select>` — use the shared part, or `Pressable` for one with a look of its own, read from `host.components.Pressable` with a `<button>` to fall back to: older consoles lack it, and a page that imports a missing name doesn't load. Hidden fields and file fields are fine |
+| `control-name` | new | a button or a field with no words, `aria-label`, `id` or label around it. People who hear the page and agents find a control by its name |
+| `risky-control` | new | a button that starts with "Delete", "Remove", "Revoke", "Uninstall", "Sign out", "Log out", "Publish", "Deploy", "Pay" or "Send" and has no `risky` |
+| `drawn-color` | new | a colour written out: `white`, `oklch(…)`, or any in a script or a `style`. A theme only changes tokens. A value for when a token is missing is fine, and so are logos |
 
 The baseline, floor and radius the rules check are the values in
 `ade/design-system` › Numbers. CLI: `node
-packages/console-ui/lint-worker-ui.mjs <worker>/ui [--strict] [--json]`;
+packages/console-ui/lint-worker-ui.mjs <worker>/ui [--strict | --strict=all] [--json]`;
 `--all` from the repo root prints one row per worker.
+
+A `new` rule came when pages had many findings already, so it fails no build
+but one with `strict: 'all'`. Run `node packages/console-ui/lint-new.mjs` before you
+hand a page over: it shows what your branch adds to these rules. CI warns about
+the same, and fails when the page itself is new. It doesn't read `build.mjs`:
+what may stay needs a comment, not `allow` or `disable`. Where a whole file is
+the exception (it draws a picture, say), one comment at its top is enough:
+`lint-allow-file <rule>: <reason>`. It covers that rule only, and counts only
+with a reason.
 
 ## 4. Registration (the worker side)
 
@@ -501,7 +694,7 @@ reconnect.
 | Path rules | lowercase `[a-z0-9._-]` segments, no leading slash, no `.`/`..` segments, ≤ 512 chars; extension must match the kind (`.js` for scripts and modules, `.css`); **convention: first segment = worker name** — it becomes the `data-iii-ui` scope and the only human-readable attribution |
 | Content function | input `{ "path": string }` → output `{ "content": string, "content_type"?: string }` |
 | Size cap | 8 MiB per asset — a larger asset's observer is rejected (the driver fails first) |
-| Reload | a new observer of the same path with a changed content hash replaces the asset (the old observer is rejected as `UI_ASSET_SUPERSEDED`); unchanged content is a no-op |
+| Reload | a new observer of the same path and target replaces the asset (the old observer is rejected as `UI_ASSET_SUPERSEDED`). The same observer with unchanged content is a no-op |
 
 ## The dev loop (hot reload)
 
@@ -531,6 +724,7 @@ end.
 | "Invalid hook call" in the tab | a second React in the bundle — a custom build dropped an external |
 | `import()` fails on a bare specifier | a dependency imports a react-family subpath outside the six shared specifiers |
 | `host.importModule` rejects | nothing is served at `/ui/<path>`: a typo, the module is not registered, or its worker's UI is disabled |
+| Build exits 1 on `both contain` | a page's body slid back into `page.js`, or the two share a new module: import it only in the body, or list it under `pageModules` if it keeps no state |
 | Styles apply on the page but not in a custom portal | a custom `document.body` portal must carry `data-iii-ui="<worker>"` on its root |
 | Whole console restyled | unscoped rules reached the console — check `warnings` in the manifest |
 | Registered but absent | inspect `workers[].enabled` and `injectableUi.disabledWorkers` in the manifest |
@@ -562,8 +756,8 @@ Validate all four layers; a green build alone is not enough.
 
 **The page alone: `<url>/#/worker/<scope>[/<page-id>][?context=<json>]`, with `url` from `ade::status`.** The
 console renders that one page over the full viewport — no tab strip, chat or
-palette; the tab title is `iii - <scope>` — and never reads or writes the
-shared workspace layout, so a Playwright or `browser`-worker session can open
+palette; the tab title is `iii - <scope>` — and never reads or writes a
+workspace layout, so a Playwright or `browser`-worker session can open
 a worker's page directly for screenshots and drive-through. `scope` is the
 worker's asset namespace (`browser/page.js` → `browser`, the `data-iii-ui`
 value); omit the page id for the worker's first page. `context` replays a

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { getIiiClient, type IiiClient } from '@/lib/iii-client'
+import { getIiiClient } from '@/lib/iii-client'
+import { oneRead, WORKERS_SETTLE_MS } from '@/lib/one-read'
 import { useWorkersChanged } from './use-workers-changed'
 
 /**
@@ -22,6 +23,8 @@ export interface WorkerPresence {
   present: boolean
   /** Initial presence probe in flight. */
   loading: boolean
+  /** The engine has answered: `present: false` is a fact, not a failed probe. */
+  answered: boolean
 }
 
 /** Whether an `engine::workers::list` answer lists a worker named `name`. */
@@ -35,12 +38,17 @@ export function workerListed(response: unknown, name: string): boolean {
   )
 }
 
-async function checkWorkerPresent(
-  client: IiiClient,
-  name: string,
-): Promise<boolean> {
-  return workerListed(await client.call('engine::workers::list', {}), name)
-}
+/**
+ * The engine's workers, read once for all hooks that follow them. An answer
+ * that got lost with the connection must not hold up the next read for long.
+ */
+export const readWorkers = oneRead(async () =>
+  (await getIiiClient()).call(
+    'engine::workers::list',
+    {},
+    { timeoutMs: 10_000 },
+  ),
+)
 
 export interface UseWorkerPresenceOptions {
   /** Engine worker name to probe, e.g. `shell` or `approval-gate`. */
@@ -61,6 +69,7 @@ export function useWorkerPresence({
 }: UseWorkerPresenceOptions): WorkerPresence {
   const [present, setPresent] = useState<boolean>(!enabled)
   const [loading, setLoading] = useState<boolean>(enabled)
+  const [answered, setAnswered] = useState<boolean>(!enabled)
 
   // Overlapping reads can resolve out of order: a reply older than one
   // already applied is dropped so it never overwrites newer presence.
@@ -76,8 +85,9 @@ export function useWorkerPresence({
     const seq = ++reads.current.issued
     void (async () => {
       try {
-        const client = await getIiiClient()
-        applyPresence(seq, await checkWorkerPresent(client, workerName))
+        const workers = await readWorkers(WORKERS_SETTLE_MS)
+        applyPresence(seq, workerListed(workers, workerName))
+        setAnswered(true)
       } catch {
         // keep the last known presence
       }
@@ -97,9 +107,10 @@ export function useWorkerPresence({
     const seq = ++reads.current.issued
     void (async () => {
       try {
-        const client = await getIiiClient()
-        const found = await checkWorkerPresent(client, workerName)
-        if (!cancelled) applyPresence(seq, found)
+        const found = workerListed(await readWorkers(), workerName)
+        if (cancelled) return
+        applyPresence(seq, found)
+        setAnswered(true)
       } catch {
         if (!cancelled) applyPresence(seq, false)
       } finally {
@@ -111,7 +122,10 @@ export function useWorkerPresence({
     }
   }, [enabled, workerName, applyPresence])
 
-  return useMemo(() => ({ present, loading }), [present, loading])
+  return useMemo(
+    () => ({ present, loading, answered }),
+    [present, loading, answered],
+  )
 }
 
 /**

@@ -95,9 +95,11 @@ iii.observe(
 Streaming an assistant reply uses the same primitives: append an
 (initially empty) assistant message, then call `session::update-message`
 as tokens arrive — each update calls `session::on-message-updated` with an
-incremented `revision`.
+incremented `revision`. A client that renders them live observes
+`session::on-message-streamed` for the new text alone (see
+[A reply while it streams](#a-reply-while-it-streams)).
 
-The full function surface (37 `session::*` functions: lifecycle,
+The full function surface (38 `session::*` functions: lifecycle,
 messages, branching/fork, attachments, archive) is documented in the spec and on each
 function's registered schema — see `iii call engine::workers::info name=session-manager`.
 
@@ -151,7 +153,7 @@ ancestor (followed through `parent_session_id`, else `side_chat_of`, each a
 non-empty string; a cycle or a missing parent ends the walk) has the key.
 Only these two functions write it: `session::patch-meta` (`set` or `unset`),
 `session::create`, `session::ensure` (when it creates) and
-`session::set-harness` (`unset`) refuse `archived_at` with
+`session::set-harness` (`set` or `unset`) refuse `archived_at` with
 `session/invalid_request`; `session::set-meta` keeps the stored value
 whatever map it is given, and `session::fork` drops it.
 
@@ -171,6 +173,33 @@ answers the count alone. A cursor carries the keys of its order as they were
 `archived_desc`, pages can skip or repeat a session whose size or archive
 date changed between calls, so dedupe by id.
 
+`session::changes { since?, limit? }` is for a client that keeps a list of
+sessions and may have missed events, because it was disconnected or asleep.
+It answers `{ cursor, reset, sessions, deleted }`: every session created or
+changed in any way since `since` (the `cursor` of an earlier answer), as it is
+now and archived ones too, and the ids of the deleted ones. `reset: true` means
+that it can't tell: no `since`, one from before a restart, more than `limit`
+changed (default and cap as `session::list`), or so long ago that more than
+1,000 other sessions changed. It never sends a part. `session::list` hands the
+first cursor along with `include_changes_cursor: true`, taken before it reads,
+so nothing falls in between:
+
+```text
+session::list { include_changes_cursor: true, … }
+                                       -> { sessions: […], changes_cursor: "….812" }
+  (disconnected, connected again)
+session::changes { since: "….812" }    -> { cursor: "….815", reset: false, sessions: [2 rows], deleted: ["s_9"] }
+```
+
+A row can arrive that the client already has, never the other way round. The
+worker keeps in memory which sessions changed, nothing more; a bridged instance
+asks its main (`session::store::changes`), and answers `reset` without a cursor
+when that one is older or can't say.
+
+It covers all sessions, also after a `session::list` that was filtered: a client
+that lists only some of them checks the rows itself and ignores ids in `deleted`
+that it doesn't know.
+
 `session::sizes { session_ids }` (at most 500) answers `{ sizes: { [id]:
 { bytes, transcript_bytes, attachment_bytes, sessions } } }` for each known
 id: the session's tree (itself, its sub-agents and side chats, found by
@@ -188,18 +217,26 @@ characters; anything else is `session/invalid_request`) and store it only
 when they create the session; afterwards only `session::set-harness` changes
 it (harness::switch calls it between turns), `fork` copies the current value,
 and `session::on-created` carries it. `iii` is the harness worker's own loop.
+In a fork, the entry that a `harness_switch` line names (`details.earlier.before_entry_id`)
+is the copy's own, or absent when it was not copied, and a line that still says
+`handing_over` or `failed` only says that the chat moved: nobody finishes that move
+in the copy.
+`metadata.pending_handover`, the agent a person picked for the chat's next
+message (harness::switch), stays with that chat: `fork` does not copy it, and
+`session::archive` drops it.
 A session created without one (every session written before the field, and
 those an older caller creates) runs in the harness its `metadata.agent`
 names (`claude-code`, `pi` and `devin` write it), else in `iii`.
 `session::list { harnesses: [...] }` matches on that same reading, so
 `harnesses: ["iii"]` finds the old chats too; `[]` matches nothing.
 
-`session::set-harness { session_id, harness, unset? }` moves a session to
+`session::set-harness { session_id, harness, unset?, set? }` moves a session to
 another harness. It is internal (harness::switch calls it) and denied to
 agents. It validates `harness` as `session::create` does
 (`session/invalid_request`; an unknown session is `session/not_found`),
 removes the `unset` metadata keys as `patch-meta` does (a switch removes
-`model`, `thinking_level` and `speed`), bumps `updated_at`, calls
+`model`, `thinking_level` and `speed`), then writes the `set` ones (what was
+picked for the new harness), bumps `updated_at`, calls
 `session::on-meta-updated` (which carries `harness` on every meta write) and
 answers `{ meta }`. A call that changes nothing writes nothing.
 
@@ -210,7 +247,8 @@ message_count }]`, each harness once, in the order they last ran the session
 session's when it left that harness, which is how the next move knows
 whether the current one ran: with no message added since, it is not
 recorded, so neither picking another harness for an empty chat nor passing
-through one is a handoff. A session without a recorded harness records what
+through one is a handoff. The harness's lines of such moves (`harness_switch`,
+`harness_switch_failed`) are messages that `message_count` leaves out. A session without a recorded harness records what
 it read as (`metadata.agent`, then `iii`). A session that came back to a
 harness has the current one in the list too; leave it out when you show the
 earlier ones. `session::list`, `session::get`, `session::on-created` and
@@ -290,6 +328,16 @@ hold the query as it stands. Such a hit has `matched_in: "branch"` and the
 `fs_scope.root`, is read at each search, and is left out under an `origin`
 filter. A query that reads as a pull request is never looked for as a branch.
 
+For the console, the phone and the terminal, and for the harness's own agents,
+the search also finds a chat by the branches of the pull requests linked to it,
+those it worked on before among them. The harness knows these, so the search asks
+it (`harness::links::by-branch`) beside its own work, when the query is one name
+of several words without a space (`login-fix`). Only the whole name counts, in
+any case, and ranks as the chat's own does; the hit's `branch` is then that one.
+A chat is found by its own links, not by a side chat's copy. Where there is no
+such function in the harness, or no answer within half a second, the search
+answers with what it found itself.
+
 Each hit also says where it sits, so a client can nest sub-agents and side
 chats under their conversation: `parent_session_id` (`metadata.parent_session_id`,
 else `metadata.side_chat_of`; `null` when it has neither), `root_session_id`
@@ -322,6 +370,21 @@ sessions by title words or id (top-level chats before sub-agents, e2e
 sessions and the asking session left out) and `session::mention::get`
 returns the pill, preview card and agent summary — never the parked
 draft — and declares the provider, whose details call is `session::get`.
+
+**A draft stays a draft until it is sent.** What a person has typed or attached
+in the composer is parked with `session::set-draft`. A call made for an agent,
+one with the harness's `__harness_session` in its metadata or one through `fp`,
+`code-runner`, `sandbox-code-runner`, `mcp-server` or `queue`, reads a session
+without `draft` and `draft_attachments`, and a file that is parked and in no
+message is not there for it: `session::list-attachments` and the `@attachment`
+search leave it out, and reading it by its id answers `null`. Apps, the CLI and
+other workers read all of it, the harness itself included. Once a message holds
+the file, an agent reads it like any other. An agent's own `session::set-draft`
+is refused, and its `session::delete-attachment` leaves a parked file alone.
+This is no wall against an agent with a shell. A file that was uploaded and
+never parked is not known to be a draft and is listed. A call through `bridge`,
+`http` or `mesh`, or from a connection whose name the engine doesn't know yet,
+counts as an app's.
 
 A file attached to a chat is mentioned as `@attachment(id="a_…")`, its
 stored attachment id. `session::attachments::mention::search` lists only the
@@ -398,7 +461,98 @@ deletion.
 | `session::on-status-changed` | none; filter on `input.session_id`, `input.session_metadata.<key>` | Status moves between idle/working/done/error, or its reason changes | `{ session_id, status, previous_status, status_reason?, timestamp, session_metadata? }` |
 | `session::on-meta-updated` | none; filter as `session::on-status-changed` | Title/description/metadata or harness change | `{ session_id, title, description, metadata?, harness?, earlier_harnesses?, timestamp, session_metadata? }` |
 | `session::on-deleted` | none; filter as `session::on-status-changed` | A session and its entries are removed | `{ session_id, timestamp, session_metadata? }` |
+| `session::on-message-streamed` | none; filter on `input.session_id`, `input.session_metadata.<key>` | A streaming assistant message is written, except by the write that ends it | `{ event_id, session_id, entry_id, revision, after?, blocks, changes, timestamp }`; no `session_metadata` |
+| `session::on-result-brief` | none; filter on `input.session_id`, `input.message.function_id`, `input.session_metadata.<key>` | A function result is appended or its content changes | `{ event_id, session_id, entry_id, parent_id?, message, elided?, brief?, revision, origin?, timestamp }`; no `session_metadata` |
 | `session::store::on-events` | none | Internal, fs-mode instances only: once per event, for bridged instances (see Storage adapters) | `{ function_id, payload, session_metadata? }`: `function_id` names the event function, `payload` is its event without `session_metadata` |
+
+### A reply while it streams
+
+`session::on-message-updated` carries the whole message on every write, so
+what a client is sent for one reply grows with the square of its length.
+`session::on-message-streamed` carries the difference:
+
+```json
+{ "event_id": "s_1/e_7:12", "session_id": "s_1", "entry_id": "e_7", "revision": 12, "after": 11, "blocks": 2,
+  "changes": [{ "index": 1, "at": 240, "append": " and the tests pass" }], "timestamp": 1717800000000 }
+```
+
+- `event_id` names this change by session, entry and revision: an event
+  delivered again has the same one.
+- `changes` name content blocks by `index`: `append` goes on the block's
+  `text` at `at` (its length before, in UTF-16 units), `block` replaces the
+  block or adds one. The message has `blocks` blocks afterwards.
+- They apply to revision `after`. A client that holds another one, because an
+  event was lost or it came in the middle, reads the message once with
+  `session::get-message`, which answers its `revision`, and drops events up to
+  that one. Without `after`, `changes` holds every block.
+- They carry the content alone. `usage` and whatever else a write changed come
+  with the end, or with `session::get-message`.
+- The write that ends the reply calls `session::on-message-updated` alone, with
+  the whole message. It is what counts, whatever the pieces said.
+
+The two are separate observers, so each client chooses. One that takes the
+pieces leaves the whole copies out while a message streams:
+
+```rust
+iii.observe(
+    Source::function("session::on-message-updated")
+        .filters(json!({
+            "input.session_id": { "$eq": session_id },
+            "input.message.streaming": { "$ne": true },
+        }))
+        .capture([Capture::Output]),
+    "my-ui::on-message-updated",
+);
+```
+
+Writes that don't pass `streaming: true` are no streaming writes: they arrive
+as `session::on-message-updated`, with that filter too.
+
+### Long results in brief
+
+A window that shows a result as one closed row doesn't need 200 kB of output
+for it. `session::on-result-brief` is sent for every function result, appended
+or changed. Failed results stay whole, as do results with a picture in
+`content` or `details` (including batches) or a `details.status` too long to keep
+verbatim. Other results over 2 kB that fit in half the space have empty
+`content`, null `details` and `elided: true`, and a `brief` with
+both cut down (texts to their first and last line, lists to their first items,
+no pictures) and the full size in `bytes`. It is the item
+`session::messages-tail` and `session::messages-range` return for
+`brief_results`. Whoever opens the row reads the whole result with
+`session::messages-range { entry_ids }`.
+
+The observer names the functions whose brief is enough for it, and leaves them
+out of the whole copies. Observe the briefs first, and leave the functions out
+once that observer is active: before that, a result would reach neither. With an
+older session-manager it never becomes active.
+
+```rust
+let brief = json!(["shell::exec"]);
+iii.observe(
+    Source::function("session::on-result-brief")
+        .filters(json!({
+            "input.session_id": { "$eq": session_id },
+            "input.message.function_id": { "$in": brief },
+        }))
+        .capture([Capture::Output]),
+    "my-ui::on-result-brief",
+);
+for event in ["session::on-message-added", "session::on-message-updated"] {
+    iii.observe(
+        Source::function(event)
+            .filters(json!({
+                "input.session_id": { "$eq": session_id },
+                "input.message.function_id": { "$nin": brief },
+            }))
+            .capture([Capture::Output]),
+        "my-ui::on-message",
+    );
+}
+```
+
+`$nin` also matches what has no `function_id`: user and assistant messages and
+custom entries still arrive.
 
 A custom entry (`kind: "custom"`) carries `custom` and no `message`, so a
 filter on `input.message.role` never matches it; a custom *message* has
@@ -497,8 +651,8 @@ trip through the main — the same fire-and-forget, unordered delivery as on
 any instance.)
 
 The `session::store::*` functions are deployment plumbing served only
-by fs-mode instances — deny them to agents like every other mutating
-surface.
+by fs-mode instances. A call made for an agent is refused; deny them to
+agents in the permissions too, like every other mutating surface.
 
 ## Configuration
 

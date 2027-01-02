@@ -21,9 +21,6 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
     ACP agents, Permission requests: "Allow every request"), or put the chat
     on Full. Without that, a chat nobody watches, such as a delegated one,
     waits at its first permission request until someone answers the card.
-  - This covers the requests an agent sends, not whether it asks. Codex in
-    its default mode, Auto review, lets a second model decide and sends
-    none, so no card shows for it on Manual either.
   - `true`, `"edits"` and `false` mean what they did, and win over the chat's
     mode. A mode picked in the agent's own list still makes that chat ask.
   - The new value `"chat"` is the default written out. An acp-client from
@@ -31,6 +28,19 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   - The options view's `auto_allow_level` can be `"chat"`.
   - An ADE from before this change shows a missing `auto_allow` as "Allow
     every request" in the form, though it no longer does that.
+- **The chat's permission mode sets Codex's own mode.** Codex starts in Auto
+  review, where a second model decides and no card shows. With no
+  `auto_allow` in the entry, a chat on Manual now runs it in Workspace access,
+  where it asks before it writes outside the chat's folder or uses the
+  network, a chat on Auto in Auto review, and a chat on Full in the mode it
+  started in. So a Codex chat nobody watches, such as a delegated one, waits
+  for a card at its first use of the network, `iii call` included. A mode
+  picked in Codex's Mode list, a `mode` in its entry and an `auto_allow` of
+  `true`, `"edits"` or `false` leave its mode alone, and so does an engine
+  without approval-gate. If approval-gate goes away, a chat whose mode it had set
+  counts as Manual. Other agents
+  keep their own mode. The options view has a new `mode_follows`, and with it
+  `mode_says`: what Manual and Auto mean for such an agent, for the permission picker.
 - **A permission request that needs a card while one is open waits for its
   own.** It was declined with a notice before, so an agent that asks for
   several tools at once lost all but the first.
@@ -64,14 +74,27 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   program that runs anything, out of the sandbox with no request, it doesn't:
   `limits_detail` names the rule and its file, and a turn fails with the same words
   unless the person knows (`unheld`).
+- **A message the agent never got is said to be so.** A turn that fails or is
+  stopped before its prompt went out ends with `undelivered: true`, so the
+  harness hands the message over again when the person goes on, instead of
+  telling the agent to continue something it never read.
 - **The agents' descriptions say that a file's name in the sentence is read**
   (`capabilities.attachment_mentions`), so an app can write
   `@attachment(id="…")` where the person put the file.
+- **Codex continues after a command it left running ends.** The built-in Codex
+  keeps its process and command card after the turn. Completion starts a new
+  turn with the command's result and the path of a file containing its output.
+  Commands of one turn that end together make one notice. After Stop the chat
+  does not go on for them, and one that still runs ends. Other agents are as
+  before.
 - **What a client says of a conversation** (`instructions` of a turn) ends the note
   on iii. The description declares `instructions` where the agent gets that note.
 - **What was said aloud in a conversation** (`said` of a turn and of a steer) is a
   block of its own after the person's message, for every agent. The description
   declares `said`.
+- **The harness hears whether a message sent while Codex works was read.** A harness
+  that asks (`confirm_read`) gets it in `harness::turn::report`, as `read` or `lost`,
+  and shows it under the message. The notice about a lost message is then left out.
 - **Files in a reply open on a click.** The note on iii asks for each file a
   reply names as a link to its absolute path, with the line, as
   `[retry.ts:47](/abs/path/retry.ts:47)`. The console opens that without
@@ -197,16 +220,29 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   when the agent lists a command named `compact`. The message goes to the
   agent as it is, and the earlier messages a new agent session is owed wait
   for the next message, as for any slash command.
+- **The harness hears when an agent has read the earlier messages of a chat.** A
+  turn's reports say `earlier: taken`, `refused` or `owed`, so a chat that was
+  handed over is shown as handed over only once its new agent has it, and
+  `model { id, name? }`, the model the turn runs on. An error on the prompt that
+  carried them no longer counts as read, also when the agent wrote its reason as
+  a message first, as Codex does at its usage limit: they come again with the
+  next message. Only when the prompt is too long for the agent do they not.
 - **Compaction notices.** When the agent compacts the conversation, the
   transcript gets one notice line as the compaction ends, saying it was
   done or why it failed, also in a sub-agent's transcript. A `/compact`
   that the agent runs without a word no longer gets the empty-turn line.
+- A message another chat's agent sends into a running turn is written to the
+  transcript with its sender, and without the line that tells the agent of it.
 - **Notices from version 1 agents.** Version 1 agents are told the worker
   takes notices and compaction updates, so their notices now show as lines
   in the transcript, cut to 300 characters. One sent while a session loads
   or resumes on version 1 is not written, as it may be replayed history. A
   turn in which the agent sent only a notice no longer also gets the
   empty-turn line.
+- **`/clear` starts a fresh session in the same chat.** Every agent declares the
+  capability `clear`. The harness ends the agent's session with the same
+  `release` as before a switch, and the next message opens one that gets nothing
+  from before. The command itself never reaches the agent.
 - **Why a turn ended early.** A turn the agent ended because it refused the
   request, hit the token limit or hit its limit of model requests ends with a
   notice line that says which. Before, it looked like any other end.
@@ -270,6 +306,10 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   shows. A permission request between turns that is answered `cancelled`
   gets a notice line in the chat. The notice of a declined request in a turn
   no longer points to the acp-client settings for the mode.
+- **A chat that asked keeps asking when it moves between ACP agents.**
+  The new agent gets the chat's permission mode when it can follow it.
+  A stricter pick carries over until you pick a mode there, reset the
+  options or put a chat that follows its mode on Full.
 - **Effort from a `thinking` option.** An agent with no option of category
   `thought_level` gets its effort from a select of category `thinking`, as
   Mistral Vibe sends it, when that select offers an effort level other than
@@ -300,6 +340,9 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **A command of Codex that does several things shows without its shell.** Its row and card read
   `cat a.txt && rg todo`, not `/bin/zsh -lc 'cat a.txt && rg todo'`. A command that is more than a
   shell and its script stays whole.
+- **Deleting a chat stops its agent process.** A running turn is cancelled
+  and an open question is withdrawn. Previously the process could stay up
+  until the idle timeout, longer while a sub-agent worked.
 - **A Codex chat follows your trust in its folder.** Codex uses a folder's own
   settings (`.codex`) once you trust the folder there. A chat now looks that
   answer up and gives it to the adapter: in a folder you have not trusted, Codex
@@ -318,13 +361,27 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   saved when the original can't be fetched, or is a picture that agents don't
   open, such as a phone's HEIC that the app converted: `IMG_1.HEIC` is then
   `IMG_1.jpg` on the disk.
+- **The harness hears who ended a turn it did not stop.** When the agent ends its turn
+  as cancelled by itself, the report says `stopped_by: "agent"`, so a harness that reads
+  it goes on with the messages that wait. When the person said no to a card in that turn,
+  it says `person`, such a harness holds them, and the chat says that the agent ended the
+  turn after the no.
 - **A warning an agent gives twice in a row shows once.** Codex gives some for each
   session it opens, as a `/review` does.
+- **A turn shows under its chat in the console's Traces.** Turns of an agent
+  this worker runs were missing there. Each one now has a span of its own,
+  `acp turn`, with the chat, the turn, the first characters of the message and
+  how it ended, and the calls the worker makes for the turn hang under it.
+  Those calls now name the chat they are made for (`iii.session.id`), as the
+  calls of the harness's own turns do.
 - **An engine URL with a path or a fragment is no longer passed to agents.** It
   may hold a secret, and `iii call` refuses it. As with a user name, a password
   or a query string, agents get no `III_URL` and no note: their `iii` tool then
   uses the entry's own `env.III_URL` if it has one, else the project's compose
   file or the local default engine.
+- **Codex runs commands in a folder reached through a link on macOS.** Its sandbox
+  refuses every command there when it's told the link's path, so the built-in
+  Codex gets the folder's own.
 - **Text typed for a choice with no free text is no longer dropped.** A choice the agent
   gave no free-text field to (a dropdown, say) showed the card's "Something else" row, and
   what the person typed there never reached the agent. Such a question now takes only its
@@ -332,14 +389,16 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
   knows the field. A text field that is not one choice's own free text (required, extending
   no choice, or one of several that extend the same choice) is a question of its own; before,
   the whole form was not shown.
+- **A sub-agent keeps the name you gave it.** The agent's next title for it
+  replaced a name typed by a person, and its description too.
 - **A permission card takes only the agent's options.** It showed the "Something else" row,
   and what the person typed there never reached the agent: it declined the request. The
   card says `free_text: false`, and the row is gone, with a harness worker that knows the
   field.
 - **A turn the agent stops itself no longer says "stopped by user."** An agent that ends its
-  prompt as cancelled with no stop sent to it (omp after a declined or unanswered question)
-  left the chat's "stopped by user." line. The chat now says "The agent stopped the turn
-  itself."; the turn still ends as cancelled.
+  prompt as cancelled with no stop sent to it (omp after an unanswered question) left the
+  chat's "stopped by user." line. The chat now says "The agent stopped the turn itself.",
+  or that it ended the turn after the person's no; the turn still ends as cancelled.
 - **A command's output is shown once.** An agent that sends a tool call's result text and
   the same text again as the next content item (omp, for its shell tool) had the output
   twice in the call's card. A text that only repeats the item before it, give or take the

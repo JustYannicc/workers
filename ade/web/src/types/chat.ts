@@ -1,6 +1,14 @@
+import type {
+  ProviderOptionDescriptor,
+  ProviderOptionSelection,
+} from '@/components/chat/model-picker/lib/types'
 import type { SystemPromptState } from '@/components/chat/system-prompt-selection'
 import type { CompactionFacts } from '@/lib/autocompact'
+import type { HeldCall } from '@/lib/backend/types'
 import type { MemoryNote } from '@/lib/memory-note'
+import type { ResultBrief } from '@/lib/sessions/types'
+import type { HarnessSwitchEntry } from '@/lib/sessions/handover'
+import type { ChatSender, MessageSender } from '@/lib/sessions/sender'
 
 /** Composite `provider::<catalog_model_id>` (matches harness models-catalog). */
 export const CATALOG_MODEL_KEY_SEP = '::' as const
@@ -31,6 +39,15 @@ export interface ModelOption {
    * and the picker shows no Speed choice.
    */
   speeds?: SpeedOption[]
+  /**
+   * Everything that can be chosen for the model, as one list. Absent from a
+   * router or worker that only sends the fields above.
+   */
+  optionDescriptors?: ReadonlyArray<ProviderOptionDescriptor>
+  /** A model its provider keeps for those who still use it: folded away. */
+  older?: boolean
+  /** Who made it, where one agent runs several makers' models. */
+  maker?: string
 }
 
 /** One speed tier a model advertises (`router::models::list` `speeds`). */
@@ -54,6 +71,10 @@ export const DEFAULT_SPEED: SpeedLevel = SPEED_STANDARD
 
 export interface ReasoningEffortOption {
   effort: string
+  /** What the picker calls it, when not by its name: `default (medium)`. */
+  label?: string
+  /** The model runs at this level when a request names none. */
+  default?: boolean
   description?: string
   /** Shown but not selectable: the catalog could not confirm it works. */
   disabled?: boolean
@@ -153,6 +174,12 @@ export interface Attachment {
 interface BaseMessage {
   id: string
   createdAt: number
+  /**
+   * The folder the harness worked in when it wrote this, null for none. Absent
+   * on what the person wrote, on entries from before the harness recorded it,
+   * and on those of other agents.
+   */
+  root?: string | null
 }
 
 export interface UserMessage extends BaseMessage {
@@ -166,6 +193,12 @@ export interface UserMessage extends BaseMessage {
    * from the deterministic `e_fire_*` / `e_expire_*` entry id.
    */
   observerId?: string
+  /**
+   * The chat or the worker that sent it, when the harness saw one do it. Such
+   * a message is not the person's. Absent proves nothing: older messages have
+   * none.
+   */
+  sender?: MessageSender
   /** An observer's task delivered into this session — machine-sent, not typed. */
   reaction?: boolean
   /** A direct `harness::spawn` task seeding this session — machine-sent, not typed. */
@@ -228,6 +261,8 @@ export interface AssistantMessage extends BaseMessage {
    */
   provider?: string
   streaming?: boolean
+  /** The transcript still calls it streaming: maybe its writer died. */
+  unfinished?: boolean
   /**
    * Why the provider ended this assistant entry. `function_call` marks an
    * intermediate update that continues into function calls; `end` marks the turn's
@@ -260,8 +295,9 @@ export interface ThoughtMessage extends BaseMessage {
   durationMs: number
   streaming?: boolean
   /**
-   * Client clock when this window first saw the thought stream. Held only
-   * while it streams; settling turns it into `durationMs`.
+   * When it began: `createdAt` for one that opens its reply, else this
+   * device's clock when the window first saw it. Held only while it streams;
+   * settling turns it into `durationMs`.
    */
   startedAt?: number
 }
@@ -308,12 +344,22 @@ export interface FunctionCallMessage extends BaseMessage {
   identityInherited?: boolean
   /** awaiting user approval before execution; lifecycle: pending → running → done */
   pendingApproval?: boolean
+  /** The harness holds this call itself and asks about it on this card. The
+   *  row shows the card and nothing of its own. */
+  heldCall?: HeldCall
   /** iii function_call_id — set on pending entries so the approve/deny UI can resolve. */
   functionCallId?: string
   /** iii session_id owning this call — paired with functionCallId for approval::resolve. */
   sessionId?: string
+  /** The turn a held call belongs to, as the gate names it. Only on rows the page made for the gate. */
+  turnId?: string
   /** Engine namespace of a held call — shown in the prompt and echoed on approval::resolve. */
   namespace?: string
+  /**
+   * The namespace the agent named for the call. It may run on another
+   * machine, so a path in it is not one the IDE here can open.
+   */
+  calledNamespace?: string
   /**
    * Present when this pending call is a filesystem-access grant request rather
    * than a plain function-call approval — renders `FilesystemAccessPrompt`
@@ -336,9 +382,13 @@ export interface FunctionCallMessage extends BaseMessage {
    * sits inside a collapsed activity run. The card draws a skeleton in
    * place of the panes; opening the card or expanding the group fetches the
    * whole entries and this flag goes away. `input` is `undefined` while it
-   * is set.
+   * is set, unless only the result is missing.
    */
   unloaded?: boolean
+  /** On an `unloaded` call: what its closed row can say of the result. */
+  brief?: ResultBrief
+  /** The revision of the result that `output` or `brief` is from. */
+  resultRevision?: number
   /**
    * The call's result was an error: the one fact an elided result keeps
    * (`is_error`), so an unloaded row still knows it.
@@ -456,6 +506,8 @@ export interface SystemMessage extends BaseMessage {
   role: 'system'
   content: string
   tone?: 'info' | 'warn' | 'error'
+  /** It names files to attach again, and nothing else does: "New chat" leaves it there. */
+  namesFiles?: true
   /**
    * `notice` is the one-line operational status (compaction progress, an
    * attachment that could not be read, a worktree that landed). `turn-failure`
@@ -473,6 +525,7 @@ export interface SystemMessage extends BaseMessage {
     | 'skills'
     | 'model-note'
     | 'harness-switch'
+    | 'turn-stopped'
   /** User-facing remediation supplied by a structured lifecycle record. */
   nextActions?: string[]
   /** Diagnostic context kept behind a collapsed disclosure. */
@@ -493,6 +546,9 @@ export interface SystemMessage extends BaseMessage {
   provisional?: boolean
   summaryText?: string
   tokensBefore?: number
+  /** A `compaction` record that draws the line of a fresh session (`/clear`)
+   *  instead of summing up. */
+  cleared?: boolean
   /**
    * A `compaction` record's phase-3 fields (trigger, threshold, rule, the
    * context before and after, chat-projects contract C). Absent from older
@@ -502,7 +558,9 @@ export interface SystemMessage extends BaseMessage {
   /** Present on `kind: 'observer-fired'`. */
   observer?: ObserverFiredData
   /** Present on kind: 'harness-switch'. */
-  harnessSwitch?: { from: string; to: string }
+  harnessSwitch?: HarnessSwitchEntry
+  /** Present on kind: 'turn-stopped': the chat that stopped the run. */
+  turnStopped?: { by: ChatSender; turnId: string | null }
 }
 
 export interface SystemNoticeTechnicalDetails {
@@ -655,6 +713,7 @@ export interface ConversationMetadataEdits {
   model?: ModelId | null
   thinkingLevel?: ThinkingLevel
   speed?: SpeedLevel
+  modelOptions?: ProviderOptionSelection[] | undefined
   workingDir?: string | null
   memoryBank?: string | null
   systemPrompt?: SystemPromptState
@@ -761,6 +820,12 @@ export interface Conversation {
    */
   speed?: SpeedLevel
   /**
+   * What was chosen for the model beside its effort and speed (its context
+   * window, Ultracode), persisted as session metadata `model_options`. Absent
+   * until something was: then a send names none, and the model's own stand.
+   */
+  modelOptions?: ProviderOptionSelection[]
+  /**
    * Per-session filesystem scope root. Confines this chat's shell/coder
    * operations to one project directory. Chosen explicitly (no silent default),
    * shown as a full-path banner, and re-scopable mid-conversation.
@@ -772,6 +837,35 @@ export interface Conversation {
    * picking a folder clears it.
    */
   noProject?: boolean
+  /**
+   * Who chose the model of an unsent chat: the person (`picked`: it stays), or
+   * the setting for new chats (`default`: it follows that). Local to the
+   * draft; absent is neither, the model that was used last.
+   */
+  seatedBy?: 'picked' | 'default'
+  /**
+   * This chat works in `workingDir` and nowhere else, such as a worktree
+   * (session metadata `keep_folder`): a new one gets none of its own, and when
+   * the folder is gone the chat says so instead of going on in the default
+   * one. Picking another folder clears it.
+   */
+  keepFolder?: boolean
+  /**
+   * What the person picked for this new chat before its first message: `true`
+   * a worktree of its own, `false` for the folder itself. Absent, the settings
+   * decide. Local to the draft.
+   */
+  pickedWorktree?: boolean
+  /**
+   * `workingDir` was only filled in for this unsent chat. Absent once
+   * somebody picked it, so nothing moves the chat away from their pick.
+   */
+  workingDirPrefilled?: boolean
+  /**
+   * The project whose clone is to bring that folder. The folder goes when this
+   * project does, as it may never have been made.
+   */
+  workingDirAwaits?: string
   /**
    * Named memory bank for this chat (session metadata `memory_bank`). The
    * memory worker injects that bank's rules + recalled memories into every
@@ -851,6 +945,8 @@ export interface Conversation {
    * Absent for root/orchestrator chats. Drives the sidebar tree grouping.
    */
   parentId?: string
+  /** The session `session::fork` copied this one from (`SessionMeta.forked_from`). */
+  forkedFrom?: string
   /** Parent function call that created this sub-agent session. */
   parentFunctionCallId?: string
   /** Spawn depth: 0 = root orchestrator (from `metadata.depth`). */
@@ -873,7 +969,7 @@ export interface Conversation {
   /**
    * Live observers that will notify this session (`harness::observers::waiting`):
    * a finished chat that has them is waiting on an observation, not idle.
-   * Joined onto the list by the chat panel; absent when none.
+   * Shared by the sidebar and Related chats. Absent when none.
    */
   waitingOn?: ObserverWaiting
   /** An unsent chat a page opened in a column with its own words: not the
@@ -884,6 +980,11 @@ export interface Conversation {
    * Joined onto the list by the chat panel; absent when nothing does.
    */
   needsYou?: ChatNeed
+  /**
+   * When its status changed (epoch ms), as the session says; from a
+   * session-manager without `status_since`, as far as this tab heard it.
+   */
+  statusChangedAt?: number
   /** When the current status began, for a change this tab heard. */
   statusSince?: StatusSince
   /** Local-only until the first send creates the session server-side. */

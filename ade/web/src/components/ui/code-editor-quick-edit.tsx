@@ -34,6 +34,7 @@ import {
 } from '@/components/shadcn/tooltip'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
 import { formatBinding } from '@/lib/keybindings/bindings'
+import { isTakenOver } from '@/lib/level-notes'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { cn } from '@/lib/utils'
 
@@ -86,9 +87,10 @@ export function loadQuickEditModel(): {
   thinkingLevel: string
 } {
   try {
+    const effort = localStorage.getItem(QUICK_EDIT_EFFORT_KEY)
     return {
       model: localStorage.getItem(QUICK_EDIT_MODEL_KEY),
-      thinkingLevel: localStorage.getItem(QUICK_EDIT_EFFORT_KEY) || 'default',
+      thinkingLevel: effort && isTakenOver(effort) ? effort : 'default',
     }
   } catch {
     return { model: null, thinkingLevel: 'default' }
@@ -280,6 +282,7 @@ export function QuickEditCard({
   }, [rootRef])
 
   // Grow with the instruction, up to a handful of lines.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the height is read from the box, which has the new text only once `instruction` changed.
   React.useLayoutEffect(() => {
     const input = inputRef.current
     if (!input) return
@@ -384,12 +387,18 @@ export function QuickEditCard({
               type="button"
               variant="secondary"
               size="sm"
+              data-iii-must-show="approval"
               onClick={onReject}
             >
               Reject
               <span className="text-xs text-ink-faint">esc</span>
             </Button>
-            <Button type="button" size="sm" onClick={onAccept}>
+            <Button
+              type="button"
+              size="sm"
+              data-iii-must-show="approval"
+              onClick={onAccept}
+            >
               Accept
               <span className="text-xs opacity-70">⏎</span>
             </Button>
@@ -432,6 +441,7 @@ export function QuickEditCard({
                     <button
                       type="button"
                       aria-label="Stop"
+                      data-iii-must-show="stop"
                       onClick={onStop}
                       className="inline-flex size-7 items-center justify-center rounded-md bg-muted text-ink hover:bg-surface-active focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
                     >
@@ -498,8 +508,12 @@ function QuickEditModelPicker({
 }) {
   const ctx = useConversationsCtxOptional()
   const options = ctx?.modelOptions ?? []
+  const chosen = React.useRef(model)
   const latest = React.useRef({ onChange, thinkingLevel })
-  latest.current = { onChange, thinkingLevel }
+  React.useEffect(() => {
+    chosen.current = model
+    latest.current = { onChange, thinkingLevel }
+  })
   React.useEffect(() => {
     if (model !== null || options.length === 0) return
     const saved = loadQuickEditModel()
@@ -526,12 +540,15 @@ function QuickEditModelPicker({
       thinkingLevel={thinkingLevel}
       onChange={(next, level) => {
         const effort = level ?? thinkingLevel
+        chosen.current = next
         saveQuickEditModel(next, effort)
         onChange(next, effort)
       }}
       onThinkingLevelChange={(level) => {
-        if (model) saveQuickEditModel(model, level)
-        if (model) onChange(model, level)
+        // The effort of a model just picked comes before it is rendered.
+        if (!chosen.current) return
+        saveQuickEditModel(chosen.current, level)
+        onChange(chosen.current, level)
       }}
       loading={ctx.catalogLoading}
       showRefresh={false}

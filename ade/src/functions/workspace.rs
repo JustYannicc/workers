@@ -3,9 +3,11 @@
 //!
 //! The workspace layout (tabs, columns, screens, active pointer) is
 //! server-persisted in `<data_dir>/workspace.json` ([`WorkspaceStore`]). Every
-//! write calls `ade::workspace::on-changed`, which each connected browser
-//! observes to re-read at once, so a caller that writes it is showing the
-//! human something next to the conversation. It is ephemeral per-instance
+//! write calls `ade::workspace::on-changed`. Each console window has its own
+//! layout; the stored one is that of the window used last, named by its
+//! `windowId`, and only that window observes the call and re-reads at once. So
+//! a caller that writes it is showing the human something next to the
+//! conversation, in one window. It is ephemeral per-instance
 //! state — deliberately NOT part of the `console` configuration entry, whose
 //! YAML is meant to be committed. These functions wrap the read-modify-write
 //! with the same placement rules the SPA uses (`web/src/lib/workspace-tabs.ts`);
@@ -39,7 +41,7 @@ use crate::workspace_store::{self, WorkspaceStore};
 pub const CHAT_SCREEN: &str = "chat";
 pub const CHAT_SESSION_SCREEN_PREFIX: &str = "chat:";
 pub const EXT_SCREEN_PREFIX: &str = "ext:";
-pub const ROUTED_SCREENS: [&str; 2] = ["traces", "workers"];
+pub const ROUTED_SCREENS: [&str; 4] = ["traces", "workers", "pull-requests", "issues"];
 pub const MAX_COLUMNS: usize = 64;
 
 const CODE_INVALID_SCREEN: &str = "WORKSPACE_INVALID_SCREEN";
@@ -132,9 +134,12 @@ impl Tab {
             .position(|s| s.as_deref() == Some(screen))
     }
 
+    /// The chat alone, as a fresh workspace has it, or beside traces, as one
+    /// had it before.
     fn is_default_layout(&self) -> bool {
         self.screens.first().and_then(Option::as_deref) == Some(CHAT_SCREEN)
-            && self.screens.get(1).and_then(Option::as_deref) == Some("traces")
+            && (self.screens.len() == 1
+                || self.screens.get(1).and_then(Option::as_deref) == Some("traces"))
     }
 
     fn with_layout(
@@ -256,15 +261,15 @@ pub fn default_tabs() -> Vec<Tab> {
     vec![Tab {
         id: "tab-home".to_string(),
         name: None,
-        columns: Some(2),
-        screens: vec![Some(CHAT_SCREEN.to_string()), Some("traces".to_string())],
+        columns: Some(1),
+        screens: vec![Some(CHAT_SCREEN.to_string())],
         sizes: None,
         rest: Map::new(),
     }]
 }
 
-/// The SPA's `resolveActiveTab`: the pointed tab, else the chat + traces
-/// tab, else the first one.
+/// The SPA's `resolveActiveTab`: the pointed tab, else one with a default
+/// layout, else the first one.
 pub fn resolve_active<'a>(tabs: &'a [Tab], pointer: Option<&str>) -> Option<&'a Tab> {
     tabs.iter()
         .find(|t| Some(t.id.as_str()) == pointer)
@@ -597,7 +602,7 @@ fn validated_screen(raw: &str) -> Result<String, Error> {
         Err(remote(
             CODE_INVALID_SCREEN,
             format!(
-                "screen '{screen}' is not `chat`, `chat:<session-id>`, `traces`, `workers`, or `ext:<page-id>`"
+                "screen '{screen}' is not `chat`, `chat:<session-id>`, `traces`, `workers`, `pull-requests`, `issues`, or `ext:<page-id>`"
             ),
         ))
     }
@@ -678,7 +683,7 @@ struct Layout {
 
 impl Layout {
     /// `activate` stamps a function activation even when the pointer stays:
-    /// every browser follows it, not only those whose pointer it moves.
+    /// the window used last follows it also when it was on another tab.
     async fn store(
         self,
         store: &WorkspaceStore,
@@ -744,7 +749,8 @@ pub struct ListOutput {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct OpenInput {
-    /// `chat`, `traces`, `workers`, or `ext:<page-id>` for a worker page.
+    /// `chat`, `traces`, `workers`, `pull-requests`, `issues`, or
+    /// `ext:<page-id>` for a worker page.
     pub screen: String,
     /// With `screen: "chat"`, pin the panel to this conversation session.
     #[serde(default)]
@@ -766,8 +772,8 @@ pub struct OpenInput {
     /// to let the ADE worker share the widths out.
     #[serde(default)]
     pub sizes: Option<Vec<f64>>,
-    /// Make the tab holding the screen the active one in every connected
-    /// browser (default true), even when it already was the active tab.
+    /// Make the tab holding the screen the active one in the console window
+    /// used last (default true), even when it already was the active tab.
     #[serde(default)]
     pub activate: Option<bool>,
     /// `auto` (default) reuses a tab already showing the screen; `new-tab`
@@ -1067,9 +1073,10 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
             }
         })
         .description(
-            "List the console workspace the human sees: every tab with its columns, \
+            "List the console workspace the human sees, in the window used last: every tab with its columns, \
              screens and column widths, plus which tab is active. Screens are `chat`, \
-             `chat:<session-id>`, `traces`, `workers`, or `ext:<page>` for worker pages. \
+             `chat:<session-id>`, `traces`, `workers`, `pull-requests`, `issues`, or \
+             `ext:<page>` for worker pages. \
              Read this before passing `sizes` to `open`, so the widths you send are \
              relative to the layout that is actually up.",
         ),
@@ -1084,7 +1091,8 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
         })
         .description(
             "Show a screen in the console workspace next to the conversation (reusing the tab \
-             that already shows it) and switch every open console to that tab. Screens: \
+             that already shows it) and switch the console window used last to that tab; \
+             other windows stay as they are. Screens: \
              `ext:ide` (files), `ext:browser`, `ext:editor`, `workers`, or \
              `{\"screen\":\"chat\",\"session_id\":\"<id>\"}` for a pinned chat. It lands \
              right of the chat panel unless `relative_to` names another screen, which is \
@@ -1110,7 +1118,7 @@ pub fn register(iii: &Arc<IIIClient>, store: Arc<WorkspaceStore>) {
             }
         })
         .description(
-            "Remove a screen from the console workspace wherever it is shown. Pass `screen: \
+            "Remove a screen from the console window used last, wherever it is shown there. Pass `screen: \
              chat` with `session_id` to close one pinned conversation panel. Idempotent: an \
              unmounted screen returns an empty `tab_ids`.",
         ),
@@ -1143,6 +1151,8 @@ mod tests {
             "chat:child:attempt:2",
             "traces",
             "workers",
+            "pull-requests",
+            "issues",
             "ext:ide",
             "ext:browser",
         ] {
@@ -1505,6 +1515,20 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_or_stale_pointer_lands_on_the_chat_alone() {
+        let home = default_tabs().remove(0);
+        let workers = Tab {
+            id: "tab-workers".to_string(),
+            screens: vec![Some("workers".to_string())],
+            ..home.clone()
+        };
+        let tabs = [workers, home];
+        for pointer in [None, Some("closed")] {
+            assert_eq!(resolve_active(&tabs, pointer).unwrap().id, "tab-home");
+        }
+    }
+
+    #[test]
     fn empty_layouts_never_panic() {
         assert!(resolve_active(&[], Some("x")).is_none());
         let opened = open_screen(
@@ -1536,10 +1560,8 @@ mod tests {
         let next = with_layout(value, &merge_tabs(&[], &default_tabs()), "tab-home", false);
         assert_eq!(next.pointer("/other"), Some(&json!(true)));
         assert_eq!(next.pointer("/activeTabId"), Some(&json!("tab-home")));
-        assert_eq!(
-            next.pointer("/tabs/0/screens"),
-            Some(&json!(["chat", "traces"]))
-        );
+        assert_eq!(next.pointer("/tabs/0/screens"), Some(&json!(["chat"])));
+        assert_eq!(next.pointer("/tabs/0/columns"), Some(&json!(1)));
         // The document is flat: no legacy `workspace` envelope is ever written.
         assert!(next.get("workspace").is_none());
     }
@@ -1614,10 +1636,7 @@ mod tests {
         assert_eq!(reloaded.active_tab_id, "tab-home");
         let doc = store.load().await.unwrap().unwrap();
         assert_eq!(doc["activeTabId"], "tab-home");
-        assert_eq!(
-            doc["tabs"][0]["screens"],
-            json!(["chat", "ext:ide", "traces"])
-        );
+        assert_eq!(doc["tabs"][0]["screens"], json!(["chat", "ext:ide"]));
         assert!(doc.get("workspace").is_none());
         let _ = std::fs::remove_dir_all(store.dir().await);
     }

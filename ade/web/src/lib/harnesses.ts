@@ -7,7 +7,8 @@
  * with iii as the only harness on a real engine.
  *
  * An engine without the catalogue (`harness::harnesses::list` absent) has iii
- * alone: no chip, no marks, no Settings section, and the composer keeps every
+ * alone: no choice in the model picker, no marks, no Settings section, and the
+ * composer keeps every
  * control (`useChatCapabilities().harnesses`).
  *
  * One store for the whole tab. The catalogue is read when the engine has it,
@@ -17,6 +18,7 @@
  */
 import { useEffect, useSyncExternalStore } from 'react'
 import { agentNames } from '@/lib/conversation-import'
+import { onEngineReturned } from '@/lib/engine-return'
 import { getIiiClient } from '@/lib/iii-client'
 import { normalizeProviderIconSvg } from '@/lib/provider-icon'
 import type { SessionMeta } from '@/lib/sessions/types'
@@ -50,6 +52,8 @@ export interface HarnessCapabilities {
    * harness gets it as its turn's message, and its agent compacts (H21).
    */
   compact: boolean
+  /** `/clear`: a fresh session in the same chat. Absent from an older harness. */
+  clear?: boolean
   /** Stopping a running turn. */
   stop: boolean
   /** A chat can leave this harness (`harness::switch`). */
@@ -62,6 +66,16 @@ export interface HarnessCapabilities {
    * chips and the monitor cards, when the engine has those four functions.
    */
   background: boolean
+  /** A message sent while a turn runs can join it (H24). */
+  steer: boolean
+  /**
+   * Its conversations can have side chats (`harness::side-chat::open`): one
+   * that consults the conversation (`side_chats`), or a copy that goes on in
+   * the same agent (`fork`). iii's own always can.
+   */
+  side_chats?: boolean
+  /** A message sent while a turn runs can join it (H24). */
+  steer: boolean
 }
 
 export interface HarnessEntry {
@@ -88,6 +102,12 @@ export interface HarnessCatalog {
   /** The harness a new conversation starts on. */
   default: string
   harnesses: HarnessEntry[]
+  /** The harness takes a switch that counts with the chat's next message. An
+   *  older one would move the chat at once. */
+  switchesWithNextMessage?: true
+  /** The names a chat has for agents this list may lack, by harness id
+   *  (`useKnownAgents`). */
+  names?: Readonly<Record<string, string>>
 }
 
 export const ALL_HARNESS_CAPABILITIES: HarnessCapabilities = {
@@ -102,6 +122,8 @@ export const ALL_HARNESS_CAPABILITIES: HarnessCapabilities = {
   switch_to: false,
   // Only a harness that declares it has background work to show (H26).
   background: false,
+  // An older harness worker doesn't say it, and has no message that waits either.
+  steer: false,
 }
 
 /**
@@ -152,10 +174,16 @@ function capabilitiesOf(value: unknown): HarnessCapabilities {
     attachments: row.attachments === true,
     ...(row.attachment_mentions === true ? { attachment_mentions: true } : {}),
     compact: row.compact === true,
+    ...(row.clear === true ? { clear: true } : {}),
     stop: row.stop === true,
     switch_from: row.switch_from === true,
     switch_to: row.switch_to === true,
     background: row.background === true,
+    steer: row.steer === true,
+    ...(row.side_chats === true || row.fork === true
+      ? { side_chats: true }
+      : {}),
+    steer: row.steer === true,
   }
 }
 
@@ -200,7 +228,14 @@ export function parseHarnessCatalog(response: unknown): HarnessCatalog {
     }
   }
   if (harnesses.length === 0) return BUILT_IN_CATALOG
-  return { default: text(body.default) ?? DEFAULT_HARNESS_ID, harnesses }
+  return {
+    default: text(body.default) ?? DEFAULT_HARNESS_ID,
+    harnesses,
+    ...(Array.isArray(body.switch_when) &&
+    body.switch_when.includes('next_message')
+      ? { switchesWithNextMessage: true as const }
+      : {}),
+  }
 }
 
 /** The harness a session runs on: its own, else the agent that made it, else iii (D6). */
@@ -212,11 +247,62 @@ export function sessionHarnessId(
   return text(meta.metadata?.agent)
 }
 
+/** The gate and harness compare the stored id literally, without trimming it. */
+export function storedSessionHarness(
+  meta: Pick<SessionMeta, 'harness' | 'metadata'>,
+): string {
+  const agent = meta.metadata?.agent
+  return (
+    meta.harness || (typeof agent === 'string' && agent) || DEFAULT_HARNESS_ID
+  )
+}
+
 /** The harness a conversation runs on, `iii` when it names none. */
 export function conversationHarnessId(conversation: {
   harness?: string
 }): string {
   return conversation.harness || DEFAULT_HARNESS_ID
+}
+
+// As named by acp-client/src/builtin.rs.
+const KNOWN_NAMES = new Map([
+  ...Object.entries(agentNames),
+  ['acp-antigravity', 'Antigravity'],
+  ['acp-omp', 'omp'],
+  ['acp-opencode', 'OpenCode'],
+  ['acp-auggie', 'Auggie CLI'],
+  ['acp-autohand', 'Autohand Code'],
+  ['acp-cline', 'Cline'],
+  ['acp-codebuddy', 'Codebuddy Code'],
+  ['acp-copilot', 'GitHub Copilot'],
+  ['acp-corust', 'Corust Agent'],
+  ['acp-crow', 'crow-cli'],
+  ['acp-cursor', 'Cursor'],
+  ['acp-devin', 'Devin'],
+  ['acp-dimcode', 'DimCode'],
+  ['acp-dirac', 'Dirac'],
+  ['acp-droid', 'Factory Droid'],
+  ['acp-gemini', 'Gemini CLI'],
+  ['acp-glm-acp', 'GLM ACP Agent'],
+  ['acp-goose', 'goose'],
+  ['acp-grok', 'Grok Build'],
+  ['acp-harn', 'Harn'],
+  ['acp-junie', 'Junie'],
+  ['acp-kilo', 'Kilo'],
+  ['acp-kimchi', 'Kimchi'],
+  ['acp-kimi', 'Kimi Code'],
+  ['acp-kiro', 'Kiro CLI'],
+  ['acp-minimax', 'MiniMax Code'],
+  ['acp-pi', 'pi'],
+  ['acp-qoder', 'Qoder CLI'],
+  ['acp-qwen', 'Qwen Code'],
+  ['acp-stakpak', 'Stakpak'],
+  ['acp-vibe', 'Mistral Vibe'],
+])
+
+/** An agent missing from the catalogue keeps its id if its name is unknown. */
+export function harnessNameOf(id: string): string {
+  return KNOWN_NAMES.get(id) ?? id
 }
 
 /**
@@ -247,9 +333,8 @@ export function earlierHarnessIds(conversation: {
 
 /**
  * The catalogue's row for `id`. A harness the catalogue doesn't list (a
- * session a worker that no longer describes itself made) reads as the agent's
- * name, or its id where nobody knows one, with every control: what the Chat did
- * with it before harnesses.
+ * session a worker that no longer describes itself made) uses the chat's recorded
+ * name, then a known agent name, then its id, with every control.
  */
 export function harnessEntry(
   catalog: HarnessCatalog,
@@ -260,12 +345,24 @@ export function harnessEntry(
   if (id === DEFAULT_HARNESS_ID) return BUILT_IN_HARNESS
   return {
     id,
-    name: agentNames[id] ?? id,
+    name: text(catalog.names?.[id]) ?? harnessNameOf(id),
     description: '',
     worker: id,
     state: 'ready',
     capabilities: ALL_HARNESS_CAPABILITIES,
   }
+}
+
+/**
+ * The profile a chat works under now. Profiles hold only on iii (D2): a chat
+ * that left iii keeps its profile on record, and the agent that has it now
+ * takes neither the profile nor its model.
+ */
+export function profileInUse<Profile>(
+  harness: string | undefined,
+  profile: Profile | undefined,
+): Profile | undefined {
+  return !harness || harness === DEFAULT_HARNESS_ID ? profile : undefined
 }
 
 /** Whether the selector lets a person start a conversation on it. */
@@ -302,15 +399,17 @@ export function harnessSwitchBlock(
   },
   target: HarnessEntry,
 ): string | null {
+  const source = catalog.harnesses.find((h) => h.id === chat.harness)
   if (
     !chat.harness ||
-    chat.harness === DEFAULT_HARNESS_ID ||
+    // A harness worker from before iii's own chats could be handed over.
+    (chat.harness === DEFAULT_HARNESS_ID &&
+      !source?.capabilities.switch_from) ||
     chat.legacyHarness ||
     chat.parentId
   )
     return 'This chat can’t switch yet'
   // Not listed means a disabled or removed agent, which may leave.
-  const source = catalog.harnesses.find((h) => h.id === chat.harness)
   if (source && !source.capabilities.switch_from)
     return `${source.name} can’t hand this chat over`
   if (!chat.idle) return 'Wait for the current turn to finish'
@@ -340,17 +439,17 @@ export function harnessStateLabel(
 
 let current: HarnessCatalog = BUILT_IN_CATALOG
 let read = false
+/** Somebody wants it, whether or not a read has succeeded. */
+let asked = false
 let frozen = false
 let readSeq = 0
 let inflight: Promise<HarnessCatalog> | null = null
 const listeners = new Set<() => void>()
 
 function set(next: HarnessCatalog): void {
-  if (JSON.stringify(next) === JSON.stringify(current)) {
-    read = true
-    return
-  }
-  current = next
+  const same = JSON.stringify(next) === JSON.stringify(current)
+  if (same && read) return
+  if (!same) current = next
   read = true
   for (const listener of listeners) listener()
 }
@@ -362,6 +461,7 @@ function set(next: HarnessCatalog): void {
  */
 export function refreshHarnessCatalog(fresh = false): Promise<HarnessCatalog> {
   if (frozen) return Promise.resolve(current)
+  asked = true
   if (inflight)
     return fresh ? inflight.then(() => refreshHarnessCatalog()) : inflight
   const seq = ++readSeq
@@ -384,12 +484,23 @@ export function getHarnessCatalog(): HarnessCatalog {
   return current
 }
 
+// Signing in or out elsewhere changes it, and nothing says so.
+onEngineReturned(() => {
+  // After one that lost its answer, too.
+  if (asked) void refreshHarnessCatalog(true)
+})
+
 function subscribe(listener: () => void): () => void {
   listeners.add(listener)
   return () => {
     listeners.delete(listener)
   }
 }
+
+/** Whether agent profiles hold on it (D2); one nobody knows is taken at its word. */
+export const takesProfiles = (catalog: HarnessCatalog, id: string): boolean =>
+  catalog.harnesses.find((entry) => entry.id === id)?.capabilities.profiles !==
+  false
 
 /**
  * The catalogue. `enabled` is the engine's `harnesses` capability: without
@@ -405,6 +516,12 @@ export function useHarnessCatalog(enabled: boolean): HarnessCatalog {
     getHarnessCatalog,
   )
   return enabled ? catalog : BUILT_IN_CATALOG
+}
+
+/** Whether the catalogue was read at least once; until then it is iii alone. */
+export function useHarnessCatalogRead(): boolean {
+  const wasRead = () => read
+  return useSyncExternalStore(subscribe, wasRead, wasRead)
 }
 
 /** Tests and stories: pin an answer (no engine reads until reset). */

@@ -128,6 +128,7 @@ impl Store {
                 "session_id": data["session_id"], "title": "owner", "metadata": {}
             }})),
             "session::append" => Ok(json!({ "entry_id": data["entry_id"] })),
+            "session::get-message" => Ok(json!({ "entry": null })),
             "approval::evaluate" => {
                 let about = data["function_id"].as_str().unwrap_or_default();
                 let field = self.gate_asks_with.as_deref().unwrap_or_default();
@@ -357,6 +358,10 @@ fn call_binding(id: &str, once: bool, expires_at: i64) -> Binding {
         dedup_key: Some(json!({ "function_id": "state::on-changed" })),
         fires: 0,
         claimed_at: None,
+        brake: None,
+        progress: None,
+        made_by: None,
+        at_most: None,
         created_at: 0,
     }
 }

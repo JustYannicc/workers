@@ -147,17 +147,124 @@ export function startApprovalEventsSubscription(
 /**
  * Catch-up read of the pending inbox for one session — the reconnect path.
  * Returns the held calls (ordered by `pending_at` ascending); empty when the
- * gate is absent or unreachable (best-effort).
+ * gate is absent or unreachable (best-effort). `onPage` gets each page as it
+ * arrives, so that one that fails takes none before it along.
  */
 export async function listPendingApprovals(
   client: Pick<IiiClient, 'call'>,
   sessionId?: string,
+  onPage?: (records: PendingApprovalRecord[]) => void,
 ): Promise<PendingApprovalRecord[]> {
-  const res = await client.call<{ pending?: PendingApprovalRecord[] }>(
-    'approval::list-pending',
-    sessionId ? { session_id: sessionId } : { limit: 500 },
-  )
-  return Array.isArray(res?.pending) ? res.pending : []
+  return (await readPendingApprovals(client, sessionId, onPage)).records
+}
+
+/** The same, and whether that is all of them: only then does a call that isn't
+ * among them not wait. */
+export async function readPendingApprovals(
+  client: Pick<IiiClient, 'call'>,
+  sessionId?: string,
+  onPage?: (records: PendingApprovalRecord[]) => void,
+): Promise<{ records: PendingApprovalRecord[]; complete: boolean }> {
+  const pending: PendingApprovalRecord[] = []
+  let cursor: string | undefined
+  do {
+    const page = await client.call<{
+      pending?: PendingApprovalRecord[]
+      next_cursor?: string | null
+    }>('approval::list-pending', {
+      ...(sessionId ? { session_id: sessionId } : { limit: 500 }),
+      ...(cursor ? { cursor } : {}),
+    })
+    if (!Array.isArray(page?.pending)) return { records: pending, complete: false }
+    pending.push(...page.pending)
+    onPage?.(page.pending)
+    // The same one again would never end.
+    const next = page?.next_cursor || undefined
+    if (next && next === cursor) return { records: pending, complete: false }
+    cursor = next
+  } while (cursor)
+  return { records: pending, complete: true }
+}
+
+/**
+ * Follow the calls that wait: the gate's events and, to begin with, its list.
+ * `onListed` comes once, when that list was whole, with all that wait then
+ * (`callKey` and turn): a call that isn't among them was decided or stopped.
+ */
+export function watchPendingApprovals(
+  client: ClientSubset & Pick<IiiClient, 'call'>,
+  sessionId: string | undefined,
+  on: {
+    /** Also for a record marked `approved`: that call runs. */
+    onPending: (record: PendingApprovalRecord) => void
+    onResolved: (event: PendingResolvedEvent) => void
+    onListed: (held: ReadonlyMap<string, string>) => void
+    onReturned?: (recover: () => void) => () => void
+    onListFailed: (error: unknown) => void
+  },
+): () => void {
+  let stopped = false
+  const seen = new Map<string, PendingApprovalRecord>()
+  const held = new Map<string, string>()
+  // What the events said while the list was on its way is newer than the list.
+  const newest = new Map<string, number>()
+  let during: Set<string> | undefined
+  const pending = (record: PendingApprovalRecord) => {
+    const key = pendingApprovalKey(record)
+    during?.add(key)
+    newest.set(key, record.pending_at)
+    if (record.approved) {
+      held.delete(key)
+      on.onPending(record)
+      return
+    }
+    held.set(key, record.turn_id)
+    if (acceptPendingApprovalRevision(seen, record)) on.onPending(record)
+  }
+  const stop = startApprovalEventsSubscription(client, sessionId, {
+    onCreated: pending,
+    onResolved: (event) => {
+      const key = pendingApprovalKey(event)
+      during?.add(key)
+      seen.delete(key)
+      held.delete(key)
+      newest.set(key, event.resolved_at)
+      on.onResolved(event)
+    },
+  })
+  let reading = 0
+  const recover = () => {
+    const request = ++reading
+    const before = [...held.keys()]
+    const told = new Set<string>()
+    during = told
+    const page = (records: PendingApprovalRecord[]) => {
+      if (stopped || request !== reading) return
+      for (const record of records) {
+        const key = pendingApprovalKey(record)
+        const known = newest.get(key)
+        if (!told.has(key) || known === undefined || known < record.pending_at) pending(record)
+        told.add(key)
+      }
+    }
+    readPendingApprovals(client, sessionId, page).then(({ complete }) => {
+      if (stopped || request !== reading || !complete) return
+      for (const key of before) {
+        if (told.has(key)) continue
+        seen.delete(key)
+        held.delete(key)
+      }
+      during = undefined
+      on.onListed(new Map(held))
+    }, on.onListFailed)
+  }
+  const offReturned = on.onReturned?.(recover)
+  recover()
+  return () => {
+    stopped = true
+    offReturned?.()
+    stop()
+  }
 }
 
 /**
