@@ -714,3 +714,70 @@ async fn a_sign_in_with_a_code_and_a_sign_out_need_no_adapter() {
     assert_eq!(row.state, "sign_in");
     assert_eq!(sent(&lab.codex, "account/logout").len(), 1);
 }
+
+/// A goal is the one slash command that takes another message while it runs.
+#[tokio::test]
+async fn a_person_can_steer_a_goal_through_the_worker() {
+    const DIRECT: &[Builtin] = &[Builtin {
+        protocol: 2,
+        ..TABLE[0]
+    }];
+    let mut codex = app_server("0.179.0");
+    let told = |method: &str, mut params: Value| {
+        params["threadId"] = json!(THREAD);
+        json!({"jsonrpc":"2.0","method":method,"params":params})
+    };
+    codex["answers"]["thread/settings/update"] = json!({"result":{}});
+    codex["answers"]["thread/goal/set"] = json!({"result":{"goal":{"status":"active"}}});
+    codex["after"]["thread/goal/set"] = json!([
+        told("turn/started", json!({"turn":{"id":"a"}})),
+        told(
+            "item/agentMessage/delta",
+            json!({"itemId":"m","delta":"counting"})
+        ),
+    ]);
+    codex["record_steer"] = json!(true);
+    codex["answers"]["turn/steer"] = json!({"result":{}});
+    codex["after"]["turn/steer"] = json!([
+        told("thread/goal/updated", json!({"goal":{"status":"complete"}})),
+        told(
+            "turn/completed",
+            json!({"turn":{"id":"a","status":"completed"}})
+        ),
+    ]);
+    let lab = Lab::with(Some(codex), DIRECT, true).await;
+    lab.host.answer(
+        "approval::get-settings",
+        json!({"settings":{"mode":"manual"}}),
+    );
+    let send =
+        |text: &str| json!({"role":"user","timestamp":0,"content":[{"type":"text","text":text}]});
+    let payload = json!({"session_id":"s1","turn_id":"t1","harness":"acp-found",
+        "person":true, "message":send("/goal count"), "user_entry_id":"e1","cwd":lab.folder.path()});
+    lab.host
+        .invoke("acp-found::harness::turn", payload)
+        .await
+        .unwrap();
+    eventually("the goal began", || async {
+        lab.host
+            .transcript("s1")
+            .iter()
+            .any(|e| e.to_string().contains("counting"))
+    })
+    .await;
+    let steer = json!({"session_id":"s1","turn_id":"t1","harness":"acp-found",
+        "message":send("to three"), "user_entry_id":"e2"});
+    let taken = lab
+        .host
+        .invoke("acp-found::harness::steer", steer)
+        .await
+        .unwrap();
+    assert_eq!(taken["accepted"], true, "{taken}");
+    assert_eq!(lab.ended("t1").await["status"], "completed");
+    assert_eq!(sent(&lab.codex, "turn/steer")[0]["expectedTurnId"], "a");
+    assert!(sent(&lab.codex, "turn/start").is_empty());
+    // Same process, different author.
+    lab.start("t2", &["/goal resume"]).await;
+    assert_eq!(lab.ended("t2").await["status"], "completed");
+    assert_eq!(sent(&lab.codex, "thread/goal/set").len(), 1);
+}

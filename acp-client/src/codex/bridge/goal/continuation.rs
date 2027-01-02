@@ -102,6 +102,35 @@ impl Bridge {
         }
     }
 
+    /// A message in the gap belongs to the next turn. A turn that refused
+    /// the steer as already over may still have its end in the queue.
+    pub(in crate::codex::bridge) async fn wait_for_goal_turn(&mut self) -> Result<(), Refusal> {
+        let previous = self.chat.as_ref().and_then(|chat| chat.turn.clone());
+        loop {
+            let Some(chat) = self.chat.as_ref() else {
+                return Err(cancelled());
+            };
+            if self.closing || chat.stopped || self.kept.iter().any(|line| is_stop(line)) {
+                return Err(cancelled());
+            }
+            let Some(run) = &chat.goal else {
+                return Ok(());
+            };
+            if chat.turn.is_some() && chat.turn != previous {
+                return Ok(());
+            }
+            tokio::select! {
+                biased;
+                line = self.lines.next_line() => {
+                    let line = line.ok().flatten().ok_or_else(cancelled)?;
+                    self.kept.push_back(line);
+                }
+                event = self.events.recv() => self.event(event.ok_or_else(cancelled)?).await,
+                () = sleep(run.heartbeat) => self.running().await,
+            }
+        }
+    }
+
     /// Stop can arrive while the mode is read or while Codex takes it.
     /// Leave it to the loop, with the goal still paused.
     async fn continue_goal(&mut self) {

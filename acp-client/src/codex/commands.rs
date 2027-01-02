@@ -136,6 +136,15 @@ pub fn parse(prompt: &Value) -> Option<Command> {
     })
 }
 
+/// These can be sent while a goal runs. Starting another one needs a
+/// turn of its own, with the harness's word about who sent it.
+pub(crate) fn goal_control(prompt: &[Value]) -> bool {
+    matches!(
+        parse(&json!(prompt)),
+        Some(Command::Goal(Goal::Show | Goal::Pause | Goal::Clear))
+    )
+}
+
 /// What the conversation runs with, by its session's options.
 pub fn status(options: &Value, plans: bool, folder: &str, thread: &str) -> String {
     let options = options.as_array().into_iter().flatten();

@@ -760,7 +760,8 @@ impl Manager {
         if prompt.iter().all(blank) {
             return refuse("the message is empty");
         }
-        if crate::turn::may_read_as_slash(&prompt) {
+        if crate::turn::may_read_as_slash(&prompt) && !crate::codex::commands::goal_control(&prompt)
+        {
             return refuse("a slash command runs as a turn of its own");
         }
         prompt.extend(crate::turn::said_block(req.said.as_deref()));

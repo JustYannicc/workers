@@ -1737,6 +1737,16 @@ impl Turn {
         let mut params = json!({"sessionId": live.acp_session_id, "prompt": prompt});
         // Only the in-process bridge sees this. A process can serve many
         // turns, each with its own author.
+        let goal = live.tools_off.is_some()
+            && self.req.person
+            && !self.req.limited
+            && self.req.parent_session_id.is_none()
+            && matches!(
+                codex::commands::parse(&params["prompt"]),
+                Some(codex::commands::Command::Goal(
+                    codex::commands::Goal::Set(_) | codex::commands::Goal::Resume
+                ))
+            );
         if live.tools_off.is_some() {
             params["_iii"] = json!({
                 "session": self.req.session_id, "person": self.req.person,
@@ -1863,14 +1873,16 @@ impl Turn {
                     TurnEvent::Steer(prompt, row, reply) => {
                         let refusal = if !v2 {
                             Some("the agent speaks ACP version 1, which takes no message while it works")
-                        } else if may_read_as_slash(&prompt_blocks(&self.req.message, false)) {
+                        } else if !goal && may_read_as_slash(&prompt) {
+                            Some("a slash command runs as a turn of its own")
+                        } else if !goal && may_read_as_slash(&prompt_blocks(&self.req.message, false)) {
                             // The agent holds a message until such a turn ends.
                             Some("the turn runs a slash command")
                         } else if prompts.iter().any(|p| p.own) {
                             Some("the agent has not taken the turn's own message in yet")
                         } else if failed.is_some() {
                             Some("the agent refused the turn's own message")
-                        } else if !(self.manager.chat_record(&self.req.session_id, &self.entry.key))
+                        } else if !goal && !(self.manager.chat_record(&self.req.session_id, &self.entry.key))
                             .waiting
                             .is_empty()
                         {
@@ -1879,7 +1891,7 @@ impl Turn {
                             Some("the turn is stopping")
                         } else if self.question.is_some() {
                             Some("a question card of this turn is open")
-                        } else if self.mode_waits().await {
+                        } else if !goal && self.mode_waits().await {
                             Some("the chat's permission mode changed, which the next turn takes on")
                         } else {
                             None

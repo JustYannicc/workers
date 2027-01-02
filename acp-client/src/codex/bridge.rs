@@ -907,8 +907,14 @@ impl Bridge {
     /// Sends a message: into the turn that runs, else as a new one.
     async fn message(&mut self, params: &Value, prompt: &Value) -> Result<Value, Refusal> {
         let mut words = input(prompt, &HashMap::new());
-        if self.steer(params, &words).await? {
-            return Ok(json!({}));
+        loop {
+            if self.steer(params, &words).await? {
+                return Ok(json!({}));
+            }
+            if self.chat(params)?.goal.is_none() {
+                break;
+            }
+            self.wait_for_goal_turn().await?;
         }
         // Only now, as Codex loads a skill at the start of a turn and never
         // in one that runs.

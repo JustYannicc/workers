@@ -121,3 +121,51 @@ async fn the_next_turn_uses_a_stricter_mode_and_an_unreadable_one_leaves_the_goa
         }
     }
 }
+
+#[tokio::test]
+async fn a_message_in_the_gap_waits_for_the_next_turn_and_its_receipt() {
+    let (mut lab, _) = Lab::open().await;
+    lab.activate("/goal count").await;
+    lab.codex_starts("a").await;
+    let (ok, first) = lab.steer(message(&["slowly"]), recorded_as).await;
+    ok.unwrap();
+    assert_eq!(first["expectedTurnId"], "a");
+    lab.boundary().await;
+    let rpc = lab.rpc.clone();
+    let prompt = rpc.request("session/prompt", message(&["faster"]));
+    let (taken, ()) = tokio::join!(prompt, async {
+        lab.continued().await;
+        lab.codex_starts("b").await;
+        let told = Lab::answers(&mut lab.codex, &[("turn/steer", json!({}))]).await;
+        assert_eq!(told[0]["input"], json!([as_text("faster")]));
+        assert_eq!(told[0]["expectedTurnId"], "b");
+        lab.codex
+            .send(recorded_as(
+                told[0]["clientUserMessageId"].as_str().unwrap(),
+            ))
+            .await;
+    });
+    taken.unwrap();
+    lab.tell("thread/goal/cleared", THREAD, json!({})).await;
+    lab.codex_ends("b").await;
+    assert!(said(&lab.until_idle().await.0).contains("cleared"));
+}
+
+#[tokio::test]
+async fn stop_while_codex_takes_the_mode_prevents_a_resume() {
+    let (mut lab, _) = Lab::open().await;
+    lab.activate("/goal count").await;
+    lab.codex_starts("a").await;
+    lab.boundary().await;
+    lab.tell("thread/goal/updated", THREAD, goal("paused"))
+        .await;
+    let settings = lab.codex.next().await;
+    assert_eq!(settings["method"], "thread/settings/update");
+    lab.stop_goal();
+    Lab::answers(
+        &mut lab.codex,
+        &[("thread/backgroundTerminals/clean", json!({}))],
+    )
+    .await;
+    assert_eq!(lab.until_idle().await.1["stopReason"], "cancelled");
+}
