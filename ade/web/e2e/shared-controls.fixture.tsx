@@ -8,6 +8,7 @@ import {
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogTitle, AlertDialogTrigger } from '../src/components/shadcn/alert-dialog'
 import { Sheet, SheetTrigger, SheetContent, SheetTitle } from '../src/components/shadcn/sheet'
 import { TooltipProvider } from '../src/components/shadcn/tooltip'
+import { BottomSheet, BottomSheetTrigger, BottomSheetContent } from '../src/components/ui/BottomSheet'
 import { Button } from '../src/components/ui/Button'
 import { Checkbox } from '../src/components/ui/Checkbox'
 import { ConfirmDialog } from '../src/components/ui/ConfirmDialog'
@@ -133,6 +134,14 @@ const CONTROLS: Record<string, ReactNode> = {
         <DropdownMenuItem onSelect={say('delete')}>Delete</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+  ),
+  phoneSheet: (
+    <BottomSheet>
+      <BottomSheetTrigger>Show settings</BottomSheetTrigger>
+      <BottomSheetContent heading="Settings">
+        <Button>Change</Button>
+      </BottomSheetContent>
+    </BottomSheet>
   ),
   sheet: (
     <Sheet>

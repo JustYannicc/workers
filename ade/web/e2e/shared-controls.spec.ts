@@ -388,3 +388,43 @@ test('a side sheet sits on its requested edge and closes with Escape', async ({ 
   await expect(panel).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Show panel' })).toBeFocused()
 })
+
+test.describe('phone sheet', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
+
+  test('Tab stays inside and Escape and a swipe restore focus', async ({ page }) => {
+    await open(page, 'phoneSheet')
+    const trigger = page.getByRole('button', { name: 'Show settings' })
+    const sheet = page.getByRole('dialog', { name: 'Settings' })
+    const close = sheet.getByRole('button', { name: 'Close' })
+    await press(page, 'Tab', 'Enter')
+    await expect(close).toBeFocused()
+    await press(page, 'Tab')
+    await expect(sheet.getByRole('button', { name: 'Change' })).toBeFocused()
+    await press(page, 'Shift+Tab')
+    await expect(close).toBeFocused()
+    await press(page, 'Escape')
+    await expect(sheet).toHaveCount(0)
+    await expect(trigger).toBeFocused()
+
+    await trigger.tap()
+    const grip = sheet.locator('[data-sheet-grip]')
+    await grip.waitFor()
+    await expect.poll(async () => {
+      const rect = await sheet.boundingBox()
+      return rect && Math.round(rect.y + rect.height)
+    }).toBe(832)
+    const box = await grip.boundingBox()
+    if (!box) throw new Error('Missing sheet grip')
+    const session = await page.context().newCDPSession(page)
+    const point = (dy: number) => ({ x: box.x + box.width / 2, y: box.y + 6 + dy })
+    await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point(0)] })
+    for (const dy of [10, 30, 60, 90, 115]) {
+      await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [point(dy)] })
+    }
+    await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await session.detach()
+    await expect(sheet).toHaveCount(0)
+    await expect(trigger).toBeFocused()
+  })
+})

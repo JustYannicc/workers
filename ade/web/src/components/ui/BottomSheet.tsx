@@ -23,16 +23,22 @@ export function BottomSheet({
 }: Omit<React.ComponentProps<typeof Sheet>, 'onOpenChange'> & {
   onOpenChange?: (open: boolean) => void
 }) {
-  return <Sheet {...props} onOpenChange={(open) => onOpenChange?.(open)} />
+  return (
+    <Sheet
+      presentation="sheet"
+      {...props}
+      onOpenChange={(open) => onOpenChange?.(open)}
+    />
+  )
 }
 /**
  * The public API (`packages/console-ui/index.d.ts`) types the trigger and
  * close with `DialogTriggerProps`, Radix-shaped: `asChild` makes the single
- * child the control. Base UI spells that `render`; passing `asChild` through
+ * child the control. UI SDK spells that `render`; passing `asChild` through
  * would wrap the child button in a second one and leak an unknown DOM prop.
  */
 type BottomSheetControlProps<P> = P & {
-  /** Radix: the single child element is the control (Base UI `render`). */
+  /** Radix: the single child element is the control (UI SDK `render`). */
   asChild?: boolean
   children?: React.ReactNode
 }
@@ -89,7 +95,10 @@ export function useBottomSheetPageNavigation() {
 }
 
 interface BottomSheetContentProps
-  extends Omit<React.ComponentProps<typeof SheetPopup>, 'initialFocus' | 'finalFocus'> {
+  extends Omit<
+    React.ComponentProps<typeof SheetPopup>,
+    'initialFocus' | 'finalFocus'
+  > {
   /** Optional visible heading for simple, single-page sheets. */
   heading?: React.ReactNode
   description?: React.ReactNode
@@ -119,7 +128,6 @@ export const BottomSheetContent = React.forwardRef<
     ref,
   ) => {
     const closeButtonRef = React.useRef<HTMLButtonElement>(null)
-    const returnFocusRef = React.useRef<HTMLElement | null>(null)
     const pageActivationFrameRef = React.useRef<number | null>(null)
     const [activePageId, setActivePageId] = React.useState<string | null>(null)
     const [renderedPageId, setRenderedPageId] = React.useState<string | null>(
@@ -210,84 +218,72 @@ export const BottomSheetContent = React.forwardRef<
 
     return (
       <SheetPortal>
-          <SheetOverlay
-            className={cn(
-              'iii-ui-motion-sheet-overlay z-40 bg-scrim md:hidden',
-              overlayClassName,
-            )}
-          />
-          <SheetPopup
-            ref={ref}
-            className={cn(
-              'iii-ui-motion-sheet fixed inset-x-3 bottom-3 z-50 flex max-h-[calc(100dvh-1.5rem)] flex-col overflow-hidden overscroll-contain md:hidden',
-              'rounded-lg border border-edge bg-panel-raised text-ink shadow-floating',
-              'pb-[max(0.75rem,env(safe-area-inset-bottom))] focus:outline-none',
-              className,
-            )}
-            // The close button takes the first focus (never a row deep in a
-            // long list), and whatever opened the sheet gets focus back.
-            initialFocus={() => {
-              returnFocusRef.current =
-                document.activeElement instanceof HTMLElement
-                  ? document.activeElement
-                  : null
-              return closeButtonRef.current
-            }}
-            finalFocus={() => returnFocusRef.current}
-            {...pageAria}
-            {...props}
+        <SheetOverlay
+          className={cn('z-40 bg-scrim md:hidden', overlayClassName)}
+        />
+        <SheetPopup
+          ref={ref}
+          className={cn(
+            'relative mx-3 mb-3 z-50 flex max-h-[calc(100dvh-1.5rem)] flex-col overflow-hidden overscroll-contain md:hidden',
+            'rounded-lg border border-edge bg-panel-raised text-ink shadow-floating',
+            'pb-[max(0.75rem,env(safe-area-inset-bottom))] focus:outline-none',
+            className,
+          )}
+          // The close button takes the first focus (never a row deep in a
+          // long list), and whatever opened the sheet gets focus back.
+          initialFocus={closeButtonRef}
+          {...pageAria}
+          {...props}
+        >
+          <div
+            data-sheet-grip=""
+            className="flex h-6 shrink-0 touch-none items-center justify-center"
+            aria-hidden
           >
-            <div
-              className="flex h-6 shrink-0 items-center justify-center"
-              aria-hidden
-            >
-              <span className="h-1 w-10 rounded-full bg-ink-ghost/60" />
-            </div>
+            <span className="h-1 w-10 rounded-full bg-ink-ghost/60" />
+          </div>
 
-            <BottomSheetPageNavigationContext.Provider value={pageNavigation}>
-              <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
-                <div
-                  data-active={activePageId === null}
-                  aria-hidden={activePageId !== null}
-                  inert={activePageId !== null}
-                  className="iii-ui-motion-picker-page relative flex min-h-0 min-w-0 flex-1 flex-col [--picker-page-offset:calc(var(--distance-base)*-1)]"
-                >
-                  {heading ? (
-                    <div
-                      className={cn(
-                        'shrink-0 px-4 pb-4 pr-14',
-                        headerClassName,
-                      )}
-                    >
-                      <BottomSheetTitle>{heading}</BottomSheetTitle>
-                      {description ? (
-                        <BottomSheetDescription>
-                          {description}
-                        </BottomSheetDescription>
-                      ) : null}
-                    </div>
-                  ) : null}
-                  {children}
-                </div>
-
-                <div
-                  ref={setPageHost}
-                  data-active={activePageId !== null}
-                  aria-hidden={activePageId === null}
-                  inert={activePageId === null}
-                  className="iii-ui-motion-picker-page absolute inset-0 flex min-h-0 min-w-0 flex-col [--picker-page-offset:var(--distance-base)]"
-                />
+          <BottomSheetPageNavigationContext.Provider value={pageNavigation}>
+            <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+              <div
+                data-active={activePageId === null}
+                aria-hidden={activePageId !== null}
+                inert={activePageId !== null}
+                className="iii-ui-motion-picker-page relative flex min-h-0 min-w-0 flex-1 flex-col [--picker-page-offset:calc(var(--distance-base)*-1)]"
+              >
+                {heading ? (
+                  <div
+                    className={cn('shrink-0 px-4 pb-4 pr-14', headerClassName)}
+                  >
+                    <BottomSheetTitle>{heading}</BottomSheetTitle>
+                    {description ? (
+                      <BottomSheetDescription>
+                        {description}
+                      </BottomSheetDescription>
+                    ) : null}
+                  </div>
+                ) : null}
+                {children}
               </div>
-            </BottomSheetPageNavigationContext.Provider>
 
-            <SheetClose
-              ref={closeButtonRef}
-              className="absolute right-2 top-2 flex size-12 items-center justify-center rounded-sm text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
-            >
-              <X className="size-5" aria-hidden />
-              <span className="sr-only">{closeLabel}</span>
-            </SheetClose>
-          </SheetPopup>
+              <div
+                ref={setPageHost}
+                data-active={activePageId !== null}
+                aria-hidden={activePageId === null}
+                inert={activePageId === null}
+                className="iii-ui-motion-picker-page absolute inset-0 flex min-h-0 min-w-0 flex-col [--picker-page-offset:var(--distance-base)]"
+              />
+            </div>
+          </BottomSheetPageNavigationContext.Provider>
+
+          <SheetClose
+            ref={closeButtonRef}
+            className="absolute right-2 top-2 flex size-12 items-center justify-center rounded-sm text-ink-faint hover:bg-surface-hover hover:text-ink focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50"
+          >
+            <X className="size-5" aria-hidden />
+            <span className="sr-only">{closeLabel}</span>
+          </SheetClose>
+        </SheetPopup>
       </SheetPortal>
     )
   },
