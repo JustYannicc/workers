@@ -30,9 +30,16 @@ function PhonePanel(props: React.ComponentProps<'div'>) {
   return <div {...mergeProps(props, { ref })} />
 }
 
+const phonePanelClasses = {
+  drawer: 'top-0 right-0 w-[min(calc(100vw-48px),380px)] bg-popover shadow-floating',
+  page: 'inset-0 w-screen bg-background',
+}
+
 function SheetPopup({
   children,
   fitViewport,
+  phonePanel,
+  className,
   initialFocus,
   finalFocus,
   ...props
@@ -41,12 +48,19 @@ function SheetPopup({
   'initialFocus' | 'finalFocus'
 > & {
   fitViewport?: boolean
+  phonePanel?: keyof typeof phonePanelClasses
   initialFocus?: FocusTarget
   finalFocus?: FocusTarget
 }) {
   return (
     <Primitive.DialogContent
-      render={fitViewport ? <PhonePanel /> : undefined}
+      render={fitViewport || phonePanel ? <PhonePanel /> : undefined}
+      className={cn(
+        phonePanel &&
+          'fixed z-50 flex h-dvh flex-col font-sans text-ink transition-transform duration-(--motion-duration-panel) ease-(--motion-ease-enter) focus:outline-none side-panel-safe-area data-ending-style:translate-x-full data-starting-style:translate-x-full motion-reduce:transition-none',
+        phonePanel && phonePanelClasses[phonePanel],
+        className,
+      )}
       initialFocus={focusTarget(initialFocus)}
       finalFocus={focusTarget(finalFocus)}
       {...props}

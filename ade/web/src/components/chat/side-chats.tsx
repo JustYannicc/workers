@@ -328,11 +328,10 @@ function SideChatPageContent({
 }) {
   return (
     <SheetPopup
-      fitViewport
+      phonePanel="page"
       aria-describedby={undefined}
       aria-label={`Sidechat of ${parentTitle}`}
       data-side-chat-page=""
-      className="fixed inset-0 z-50 flex h-dvh w-screen flex-col bg-background font-sans text-ink transition-transform duration-(--motion-duration-panel) ease-(--motion-ease-enter) focus:outline-none side-panel-safe-area data-ending-style:translate-x-full data-starting-style:translate-x-full motion-reduce:transition-none"
     >
       {/* The phone chat header's grid: 44px icon columns 12px in from
  each edge (under the app bar's ☰ and search), the title first and

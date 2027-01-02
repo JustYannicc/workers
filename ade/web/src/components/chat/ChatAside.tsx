@@ -1931,7 +1931,7 @@ function PhonePanelContent({
   const swipe = useRef<{ x: number; y: number; id: number } | null>(null)
   return (
     <SheetPopup
-      fitViewport
+      phonePanel="drawer"
       aria-describedby={undefined}
       // The drawer's accessible name; nothing above the conversation's
       // name is shown (§1.3.6: the name, then "Context" and the count).
@@ -1965,7 +1965,6 @@ function PhonePanelContent({
       onPointerCancel={() => {
         swipe.current = null
       }}
-      className="fixed top-0 right-0 z-50 flex h-dvh w-[min(calc(100vw-48px),380px)] flex-col bg-popover font-sans text-ink shadow-floating transition-transform duration-(--motion-duration-panel) ease-(--motion-ease-enter) focus:outline-none side-panel-safe-area data-ending-style:translate-x-full data-starting-style:translate-x-full motion-reduce:transition-none"
     >
       <div className="flex h-12 shrink-0 items-center gap-1 pr-1 pl-4">
         <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink">
