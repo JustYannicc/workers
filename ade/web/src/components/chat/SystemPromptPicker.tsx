@@ -2,10 +2,10 @@ import { Check, ChevronDown, ScrollText } from '@iii-workers/icons'
 import * as Primitive from '@ui-sdk/react/select'
 import { useCallback, useEffect, useId, useState } from 'react'
 import {
-  SelectButton,
+  pickerTriggerClasses,
   SelectContent,
+  SelectPickerTrigger,
   Select as SelectRoot,
-  SelectTrigger,
 } from '@/components/shadcn/select'
 import { BottomSheet, BottomSheetContent } from '@/components/ui/BottomSheet'
 import { Pressable } from '@/components/ui/Pressable'
@@ -223,13 +223,7 @@ export function SystemPromptPicker({
         ? 'Custom'
         : value.choice.named
 
-  const triggerClassName = cn(
-    appearance === 'inline'
-      ? 'relative inline-flex min-h-5.5 min-w-0 items-center border-dashed border-b border-ink-faint/50 px-0.5 font-inter text-base font-medium text-ink hover:border-input focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 aria-expanded:border-input sm:text-sm'
-      : 'inline-flex h-9 w-full items-center justify-between gap-x-2 rounded-sm px-3 font-inter text-sm text-ink transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 aria-expanded:bg-surface-selected',
-    disabled && 'pointer-events-none opacity-40',
-    className,
-  )
+  const triggerClassName = pickerTriggerClasses(appearance, disabled, className)
 
   const triggerContent = (
     <>
@@ -316,11 +310,13 @@ export function SystemPromptPicker({
       open={open}
       disabled={disabled}
     >
-      {appearance === 'default' ? (
-        <SelectTrigger
-          aria-label={`system prompt, current prompt: ${label}`}
-          className={triggerClassName}
-        >
+      <SelectPickerTrigger
+        appearance={appearance}
+        disabled={disabled}
+        aria-label={`system prompt, current prompt: ${label}`}
+        className={className}
+      >
+        {appearance === 'default' ? (
           <span className="inline-flex min-w-0 items-center gap-2">
             <ScrollText
               size={16}
@@ -329,19 +325,10 @@ export function SystemPromptPicker({
             />
             {labelText}
           </span>
-        </SelectTrigger>
-      ) : (
-        <SelectButton
-          aria-label={`system prompt, current prompt: ${label}`}
-          render={<Pressable className={triggerClassName} />}
-        >
-          <span className="inline-flex min-w-0 items-center">{labelText}</span>
-          <span
-            className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
-            aria-hidden="true"
-          />
-        </SelectButton>
-      )}
+        ) : (
+          triggerContent
+        )}
+      </SelectPickerTrigger>
 
       <SelectContent align="start" alignItemWithTrigger={false}>
         <PromptItem

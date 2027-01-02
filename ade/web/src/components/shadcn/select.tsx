@@ -63,6 +63,37 @@ function Select<T extends string = string>({
   )
 }
 
+// The mobile sheet opener and its desktop select share the same trigger.
+export function pickerTriggerClasses(
+  appearance: 'default' | 'inline',
+  disabled?: boolean,
+  className?: string,
+) {
+  return cn(
+    appearance === 'inline'
+      ? 'relative inline-flex min-h-5.5 min-w-0 items-center border-dashed border-b border-ink-faint/50 px-0.5 font-inter text-base font-medium text-ink hover:border-input focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 aria-expanded:border-input sm:text-sm'
+      : 'inline-flex h-9 w-full items-center justify-between gap-x-2 rounded-sm px-3 font-inter text-sm text-ink transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 aria-expanded:bg-surface-selected',
+    disabled && 'pointer-events-none opacity-40',
+    className,
+  )
+}
+
+export function SelectPickerTrigger({
+  appearance,
+  className,
+  disabled,
+  ...props
+}: StyledPart<typeof SelectButton> & { appearance: 'default' | 'inline' }) {
+  const Trigger = appearance === 'inline' ? SelectButton : SelectTrigger
+  return (
+    <Trigger
+      className={pickerTriggerClasses(appearance, disabled, className)}
+      disabled={disabled}
+      {...props}
+    />
+  )
+}
+
 function SelectButton({
   ref,
   render,
