@@ -268,3 +268,37 @@ async fn human_only_targets_are_denied_through_the_full_stack() {
     })
     .await;
 }
+
+// Prevents: a move that can't be confirmed on a real engine.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_is_confirmed_and_taken_through_the_engine() {
+    with_stack(BootOpts::needs_approval(), |stack| async move {
+        let iii = &stack.iii;
+        let taken = json!({ "session_id": "s_1", "to": "two", "end": true });
+        let ask = || call(iii, "approval::confirmed-move", taken.clone());
+        assert_eq!(ask().await.expect("nothing confirmed yet"), json!({}));
+        let mut more = taken.clone();
+        more["confirmed"] = json!(true);
+        assert!(call(iii, "approval::confirmed-move", more).await.is_err());
+
+        let until = approval_gate::types::now_ms() + 60_000;
+        let confirmed = call(
+            iii,
+            "approval::confirm-move",
+            json!({
+                "session_id": "s_1", "title": "Integration session", "created_at": 1,
+                "from": "iii", "to": "two", "question_id": "q",
+                "sentence": "Two may ask less.", "mode": "manual", "until": until
+            }),
+        )
+        .await
+        .expect("the move is confirmed");
+        assert_eq!(confirmed["until"], json!(until));
+
+        let answer = ask().await.expect("the confirmation is read");
+        assert_eq!(answer["question_id"], json!("q"));
+        assert_eq!(answer["confirmed_at"], confirmed["confirmed_at"]);
+        assert_eq!(ask().await.expect("it was taken"), json!({}));
+    })
+    .await;
+}
