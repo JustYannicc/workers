@@ -1,4 +1,4 @@
-import { Progress as ProgressPrimitive } from '@base-ui/react/progress'
+import { Progress as ProgressRoot } from '@ui-sdk/react/progress'
 import { ProgressIndicator, ProgressTrack } from '@/components/shadcn/progress'
 import type { UploadProgress } from '@/types/chat'
 
@@ -24,15 +24,16 @@ export function UploadStatus({ upload }: { upload: UploadProgress }) {
       <span role="status" className="thinking-shimmer font-sans text-xs">
         {label}
       </span>
-      <ProgressPrimitive.Root
+      <ProgressRoot
         value={value}
+        aria-valuetext={reading ? 'indeterminate progress' : undefined}
         aria-label={label}
         className="w-full"
       >
         <ProgressTrack className="h-0.5">
           <ProgressIndicator />
         </ProgressTrack>
-      </ProgressPrimitive.Root>
+      </ProgressRoot>
     </div>
   )
 }

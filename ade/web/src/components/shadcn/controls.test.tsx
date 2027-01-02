@@ -10,6 +10,7 @@ import { BreadcrumbLink } from './breadcrumb'
 import { Item } from './item'
 import { Button } from './button'
 import { Input } from './input'
+import { Progress, ProgressValue } from './progress'
 import { Separator } from './separator'
 
 ;(
@@ -100,4 +101,18 @@ it('swaps initials for an image and reports the load on AvatarImage', () => {
   act(() => { container.querySelector('img')!.dispatchEvent(new Event('load')) })
   expect(changed).toHaveBeenLastCalledWith('loaded')
   expect(container.textContent).toBe('')
+})
+
+it('keeps formatted progress, accessible labels and indeterminate upload styling', () => {
+  const container = mount(
+    <>
+      <Progress aria-label="Upload" max={4} value={1} getAriaValueText={(_, value) => `${value} files`}>
+        <ProgressValue>{(text, value) => `${value} (${text})`}</ProgressValue>
+      </Progress>
+      <Progress aria-label="Reading" value={null} />
+    </>,
+  )
+  expect(container.textContent).toContain('1 (25%)')
+  expect(container.querySelector('[role="progressbar"]')?.getAttribute('aria-valuetext')).toBe('1 files')
+  expect(container.querySelector('[data-slot="progress-track"] [data-slot="progress-indicator"][data-indeterminate]')).toBeTruthy()
 })
