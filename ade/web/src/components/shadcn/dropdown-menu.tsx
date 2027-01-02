@@ -1,6 +1,7 @@
 import { CheckIcon, ChevronRightIcon } from '@iii-workers/icons'
 import * as MenuPrimitive from '@ui-sdk/react/menu'
 import * as React from 'react'
+import { MOBILE_LAYOUT_QUERY, useMediaQuery } from '@/hooks/use-media-query'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { popupTrigger } from '@/lib/popup'
 import { keepFocus } from '@/lib/popup-focus'
@@ -208,7 +209,7 @@ function DropdownMenuSubTrigger({
       render={popupTrigger(render, 'div')}
       data-inset={inset}
       className={cn(
-        "flex cursor-default items-center gap-1.5 rounded-sm px-1.5 py-1 text-sm outline-hidden select-none focus:bg-surface-hover focus:text-foreground not-data-[variant=destructive]:focus:**:text-foreground data-inset:pl-7 data-open:bg-surface-selected data-open:text-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+        "flex cursor-default items-center gap-1.5 rounded-sm px-1.5 py-1 text-sm outline-hidden select-none focus:bg-surface-hover focus:text-foreground not-data-[variant=destructive]:focus:**:text-foreground data-inset:pl-7 data-open:bg-surface-selected data-open:text-foreground data-open:**:text-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
         className,
       )}
       {...props}
@@ -222,11 +223,12 @@ function DropdownMenuSubTrigger({
 function DropdownMenuSubContent({
   align = 'start',
   alignOffset = -3,
-  side = 'right',
+  side,
   sideOffset = 0,
   className,
   ...props
 }: React.ComponentProps<typeof DropdownMenuContent>) {
+  const phone = useMediaQuery(MOBILE_LAYOUT_QUERY)
   return (
     <DropdownMenuContent
       className={cn(
@@ -235,7 +237,7 @@ function DropdownMenuSubContent({
       )}
       align={align}
       alignOffset={alignOffset}
-      side={side}
+      side={side ?? (phone ? 'bottom' : 'right')}
       sideOffset={sideOffset}
       {...props}
     />
