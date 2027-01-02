@@ -101,6 +101,8 @@ exec sleep 600
 const ANDROID: &str = r#"
 dumpsys() { case "$1 $2" in
   "window policy")
+    # A line for each answer that comes late.
+    if [ -s "$here/late" ]; then tail -n +2 "$here/late" > "$here/later"; mv "$here/later" "$here/late"; sleep 1.5; fi
     if [ -f "$here/asked" ] && [ -f "$here/lock-later" ]; then cat "$here/lock-later"
     else cat "$here/lock"; fi
     touch "$here/asked" ;;

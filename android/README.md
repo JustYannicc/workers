@@ -140,17 +140,20 @@ turn leaves the current viewer's fingers alone. Agents can use
 `android::observe`, `android::tap`, `android::gesture` and `android::type`.
 
 **A lock can appear in the video before Android reports it.** The worker
-checks for an unlocked screen before opening video, once a second during
+checks for an unlocked screen before opening video, every 600 ms during
 video, and before a touch begins or the screen turns. A finger that moves goes by
-the check of the last two seconds. A check that takes over 800 ms fails
-closed. No picture goes out on a check older than two seconds. A lock or
+the check of the last two seconds. An answer that takes over 800 ms doesn't count:
+a start asks again for up to eight seconds, as a device that has just started is
+slow, and a running video asks again as long as the last check is young enough.
+A touch is refused then. No picture goes out on a check older than two seconds. A lock or
 screen-off event from Android can stop video sooner. Losing that listener
 also ends video. The page can still use JPEGs. Android's restrictions on
 screen capture apply to both modes.
 
-The video tests use a stand-in adb server and made-up frames. Starting
-scrcpy, decoding the picture, touching, rotating and cleanup have yet to be
-tried on a running Android device.
+The video tests use a stand-in adb server and made-up frames. On real emulators
+with Android 14 and 16 the video starts, a second viewer shares it, and nothing
+stays behind. Touching and turning have yet to be tried there, and so has every
+other Android.
 
 ## In the console
 

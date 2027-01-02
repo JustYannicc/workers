@@ -148,7 +148,7 @@ impl Emulators {
         }
         let (adb, port) = self.reach(udid)?;
         let guard = Guard { adb, port };
-        guard.open().await?;
+        guard.open_for_a_start().await?;
         let viewer = {
             let mut registry = self.videos.lock();
             if registry.leaving {

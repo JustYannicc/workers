@@ -85,6 +85,24 @@ async fn the_full_check_ends_a_video_even_when_no_event_arrives() {
 }
 
 #[tokio::test]
+async fn a_late_answer_is_asked_for_again_and_never_counts() {
+    let (sdk, adb) = boot().await;
+    // A device that has just started.
+    sdk.write("late", "1\n2\n");
+    let (mut picture, _video, _hand) = start(&sdk, &adb).await;
+    assert_eq!(sdk.read("late"), "");
+    // One late answer in between ends nothing.
+    sdk.write("late", "1\n");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(sdk.read("late"), "");
+    assert_eq!(sdk.emulators.videos.lock().sessions.len(), 1);
+    // None in time any more: it ends, whatever they would have said.
+    sdk.write("late", "1\n".repeat(40));
+    ended(&mut picture).await;
+    clean(&sdk).await;
+}
+
+#[tokio::test]
 async fn an_event_or_the_loss_of_the_listener_ends_even_an_open_screen() {
     for event in ["I wm_set_keyguard_shown: [0,1,0,1]\n", ""] {
         let (sdk, adb) = boot().await;
