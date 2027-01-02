@@ -449,7 +449,11 @@ pub fn side_chat_parent(metadata: &Map<String, Value>) -> Option<&str> {
 fn normalized_provider_options(
     options: Option<&BTreeMap<String, Value>>,
 ) -> Option<BTreeMap<String, Value>> {
-    options.filter(|map| !map.is_empty()).cloned()
+    let mut options = options.filter(|map| !map.is_empty()).cloned()?;
+    options
+        .values_mut()
+        .for_each(crate::persistent::for_side_request);
+    Some(options)
 }
 
 /// An empty skills list is every skill, like none.
@@ -496,6 +500,9 @@ fn message_text(message: &MessageInput) -> Option<String> {
 /// running work travels: no calls, no parent, no observers, no budget.
 pub fn seeded_record(parent: &TurnRecord, session_id: &str) -> TurnRecord {
     let mut record = parent.clone();
+    record.options.provider_options =
+        normalized_provider_options(parent.options.provider_options.as_ref());
+    record.opening_timestamp = None;
     let now = AgentMessage::now_ms();
     record.session_id = session_id.to_string();
     record.turn_id = crate::ids::new_turn_id();

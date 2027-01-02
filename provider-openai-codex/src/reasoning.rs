@@ -166,6 +166,20 @@ pub fn native_reasoning_effort(
     else {
         return Err("reasoning_effort must be a non-empty string".into());
     };
+    // Never pass an app mode through as an API effort, even on a cold
+    // start or with a legacy thinking_level alongside the exact choice.
+    if effort == "ultra" {
+        return Err("This provider does not support ultra.".into());
+    }
+    if effort == "persistent"
+        && !model_meta
+            .and_then(|m| m.reasoning_efforts.as_ref())
+            .is_some_and(|levels| levels.iter().any(|e| e.effort == effort))
+    {
+        return Err(format!(
+            "The Codex catalog does not list persistent for {model}."
+        ));
+    }
     if let Some(supported) = model_meta.and_then(|row| row.reasoning_efforts.as_ref())
         && !supported.iter().any(|option| option.effort == effort)
     {
@@ -338,8 +352,8 @@ mod tests {
             supports_xhigh: Some(true),
             supports_thinking_off: None,
             reasoning_efforts: Some(vec![ReasoningEffort {
-                effort: "ultra".into(),
-                description: Some("Maximum reasoning with delegation".into()),
+                effort: "warp".into(),
+                description: Some("Another catalog level".into()),
                 default: false,
             }]),
             supports_tools: Some(true),
@@ -355,17 +369,30 @@ mod tests {
         assert_eq!(
             native_reasoning_effort(
                 None,
-                Some(&serde_json::json!({ "reasoning_effort": "ultra" })),
+                Some(&serde_json::json!({ "reasoning_effort": "warp" })),
                 Some(&model),
                 "gpt-5.6-sol",
             ),
-            Ok(Some("ultra".into()))
+            Ok(Some("warp".into()))
         );
+        for row in [None, Some(&model)] {
+            for effort in ["persistent", "ultra"] {
+                let options = serde_json::json!({"reasoning_effort":effort});
+                let error = native_reasoning_effort(
+                    Some(ThinkingLevel::High),
+                    Some(&options),
+                    row,
+                    "gpt-5.6-sol",
+                )
+                .unwrap_err();
+                assert!(error.contains(effort) && error.ends_with('.'));
+            }
+        }
         let minimal = serde_json::json!({ "reasoning_effort": "minimal" });
         assert!(
             native_reasoning_effort(None, Some(&minimal), Some(&model), "gpt-5.6-sol")
                 .unwrap_err()
-                .contains("choose one of: ultra")
+                .contains("choose one of: warp")
         );
         // Prevents: a client that sends the shared word both ways failing on a
         // model without it.
@@ -385,6 +412,11 @@ mod tests {
             native_reasoning_effort(level, Some(&options), row, name).unwrap()
         };
         let ask = |level, word: &str, row: &Model| named(level, word, Some(row), "gpt-6-sol");
+        let astra = of(&["high", "max", "persistent"]);
+        assert_eq!(
+            ask(None, "persistent", &astra).as_deref(),
+            Some("persistent")
+        );
         let sol = of(&["none", "low", "medium", "high", "max"]);
         assert_eq!(ask(Some(ThinkingLevel::Minimal), "minimal", &sol), None);
         for (level, near) in [

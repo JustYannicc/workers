@@ -343,7 +343,7 @@ impl ContextClient {
             options["instructions"] = json!(i);
         }
         if let Some(provider_options) = params.provider_options.as_ref().filter(|v| v.is_object()) {
-            options["provider_options"] = provider_options.clone();
+            options["provider_options"] = crate::persistent::for_summary(provider_options.clone());
         }
         if let Some(tokens) = params.preserve_recent_tokens {
             options["preserve_recent_tokens"] = json!(tokens);
@@ -449,7 +449,7 @@ fn assemble_payload(params: AssembleParams) -> Value {
     }
     // context-manager takes an object only (namespaced by provider id).
     if let Some(provider_options) = params.provider_options.filter(Value::is_object) {
-        options["provider_options"] = provider_options;
+        options["provider_options"] = crate::persistent::for_summary(provider_options);
     }
     if !params.notice_indices.is_empty() {
         options["notice_indices"] = json!(params.notice_indices);

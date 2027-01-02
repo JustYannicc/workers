@@ -4,7 +4,7 @@ use crate::config::build_config;
 use crate::discovery::tier_of;
 use crate::errors::classify_bus_error;
 use crate::reasoning::{asks_off, is_reasoning_model, native_reasoning_effort, shared_effort};
-use crate::request::{BodyArgs, build_body, build_headers, resolve_cache_routing};
+use crate::request::{BodyArgs, build_headers, resolve_cache_routing};
 use crate::session::SessionError;
 use crate::sse::synthetic_error_event;
 use crate::upstream::{UpstreamArgs, spawn_upstream};
@@ -225,7 +225,7 @@ async fn run_stream_call(
     );
     let mut headers = build_headers(&cfg);
     headers.extend(affinity_headers);
-    let body = build_body(&BodyArgs {
+    let args = BodyArgs {
         model: cfg.model.clone(),
         max_tokens: cfg.max_tokens,
         system_prompt,
@@ -235,7 +235,13 @@ async fn run_stream_call(
         reasoning_effort,
         prompt_cache_key,
         service_tier: speed.as_deref().map(tier_of).map(str::to_string),
-    });
+    };
+    let body = crate::request::build_for_turn(
+        &args,
+        input.provider_options.as_ref(),
+        model_meta.as_ref(),
+        crate::now_ms(),
+    );
     let standard_fallback = speed
         .as_deref()
         .and_then(|speed| StandardFallback::without(&body, "service_tier", speed));

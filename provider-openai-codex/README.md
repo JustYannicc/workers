@@ -308,6 +308,24 @@ is removed by hand.
   streaming starts; it never replays content already delivered. The router
   owns other retry policy.
 
+## Persistent tasks
+
+Where the Codex catalog offers `persistent`, pick **Persistent** at the end of
+the reasoning list. In a harness send use `model_options: [{"id":"effort",
+"value":"persistent"}]` with the provider selected. Router callers use
+`provider_options.openai-codex.reasoning_effort`. The shared `thinking_level`
+has no word for this mode. An unlisted mode is refused. `ultra` stays unavailable.
+
+The request uses `reasoning: {"effort":"disabled","context":"all_turns"}`
+and a developer message behind the conversation, so that the prompt cache
+holds. No tool is added. The
+harness passes the opening message's Unix milliseconds as `turn_started_at_ms`.
+That time survives tool calls, steering, retries and compaction. Without the
+field the provider reads the last user message's timestamp. At 24 hours,
+or if the time is missing or invalid, the next request omits the instruction
+and uses `max` or the highest available ordinary effort. The model can finish
+earlier. Step, budget and stream limits still apply.
+
 ## Speeds
 
 The Codex `/models` catalog lists each model's `service_tiers`. They are the

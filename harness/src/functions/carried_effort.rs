@@ -40,6 +40,10 @@ fn moved(options: &TurnOptions, before: &TurnOptions) -> bool {
 /// name it again after it was replaced.
 fn carried(options: &TurnOptions, before: &TurnOptions) -> Option<String> {
     let effort = exact(options)?;
+    // A persistent task must be accepted or explicitly refused by the provider.
+    if effort == "persistent" {
+        return None;
+    }
     let replaced = before.asked_effort.as_deref() == Some(effort);
     let same = moved(options, before) && exact(before) == Some(effort);
     (replaced || same).then(|| effort.to_string())
@@ -186,6 +190,8 @@ mod tests {
     // `warp` is a level nobody knows: what a model lists decides, no list here.
     #[test]
     fn only_a_level_from_before_the_move_is_a_carried_one() {
+        let persistent = |model| options(model, Some("p"), at("persistent"));
+        assert_eq!(carried(&persistent("small"), &persistent("big")), None);
         let before = options("big", Some("p"), at("warp"));
         for (now, want) in [
             (options("small", Some("p"), at("warp")), Some("warp")),

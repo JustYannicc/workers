@@ -823,6 +823,7 @@ pub(crate) fn answer_without<'a>(
             let cfg = deps.cfg().await;
             crate::state::hydrate(&deps.iii, &mut last, cfg.session_timeout_ms).await?;
             let opening = Opening {
+                timestamp: rows.last().map(|row| row.message.timestamp()),
                 written_at: Some(deps.cancels.later_than(at, last.stopped_at)),
                 ..Default::default()
             };
@@ -1105,6 +1106,7 @@ async fn answer(
     // One that could not be written still waits: the turn's first step reads
     // the queue.
     let opening = Opening {
+        timestamp: rows.last().map(|row| row.message.timestamp()),
         written_at: Some(at),
         ..Default::default()
     };

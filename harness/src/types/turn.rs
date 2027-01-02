@@ -752,6 +752,9 @@ pub struct TurnRecord {
     /// The `written_at` this turn started with. See [`Self::began_after`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opened_at: Option<i64>,
+    /// Unix milliseconds on the opening message, independent of cancellation ticks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opening_timestamp: Option<i64>,
     /// The binding whose notification opened this turn. Another one that joins
     /// it later does not change whose turn it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1288,6 +1291,7 @@ pub(crate) mod tests {
             stopped_by: None,
             written_at: None,
             opened_at: None,
+            opening_timestamp: None,
             opened_by: None,
             last_from: None,
             recordings: Vec::new(),

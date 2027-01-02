@@ -1399,11 +1399,7 @@ async fn generate_step(
         tools.push(submit);
     }
     let response_format = strategy.response_format();
-    let provider_options = record
-        .options
-        .provider_options
-        .as_ref()
-        .and_then(|options| serde_json::to_value(options).ok());
+    let provider_options = crate::persistent::generation_options(&record);
     let request_overhead_tokens =
         estimate_request_overhead_tokens(response_format.as_ref(), provider_options.as_ref())
             .saturating_add(recordings.tokens());
@@ -4366,6 +4362,15 @@ async fn drain_queued_best_effort(
             }
         }
     }
+    // Finalize is done generating. Carry the last visible queued message's
+    // own time into the turn it opens, including a reseed after a restart.
+    if let Some(row) = rows
+        .iter()
+        .rev()
+        .find(|row| matches!(row.message, AgentMessage::User(_)))
+    {
+        record.opening_timestamp = Some(row.message.timestamp());
+    }
     count_model_visible(&rows) > 0
 }
 
@@ -4404,6 +4409,7 @@ async fn reseed_after_finalize_drain(
         },
         Some(&*record),
         crate::functions::send::Opening {
+            timestamp: record.opening_timestamp,
             written_at: record.written_at,
             opened_by: record.last_from.clone(),
             recordings: match record.stopped_at {

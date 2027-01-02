@@ -676,6 +676,10 @@ fn child_reasoning(
     provider: Option<&str>,
 ) -> (Option<ThinkingLevel>, Option<BTreeMap<String, Value>>) {
     let mut provider_options = parent_record.and_then(|p| p.options.provider_options.clone());
+    if let Some(all) = &mut provider_options {
+        all.values_mut()
+            .for_each(crate::persistent::for_side_request);
+    }
     if let (Some(_), Some(options)) = (requested, provider_options.as_mut()) {
         // Native provider knobs take precedence over thinking_level. Clear
         // them in every namespace, including providers registered under custom ids.
@@ -1917,6 +1921,7 @@ mod tests {
             stopped_by: None,
             written_at: None,
             opened_at: None,
+            opening_timestamp: None,
             opened_by: None,
             last_from: None,
             recordings: Vec::new(),
@@ -1982,6 +1987,18 @@ mod tests {
             Some("reviewer"),
             "a parentless spawn still honours an explicit profile"
         );
+    }
+
+    #[test]
+    fn a_child_does_not_inherit_a_persistent_task() {
+        let mut parent = parent_record(None);
+        parent.options.provider_options = Some(BTreeMap::from([(
+            "openai".to_string(),
+            json!({"reasoning_effort":"persistent","speed":"fast"}),
+        )]));
+        let (level, options) = child_reasoning(None, Some(&parent), None, None);
+        assert_eq!(level, None);
+        assert_eq!(options.unwrap()["openai"], json!({"speed":"fast"}));
     }
 
     #[test]

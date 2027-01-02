@@ -1198,6 +1198,7 @@ async fn run_on(
         options,
         Some(last),
         crate::functions::send::Opening {
+            timestamp: last.opening_timestamp,
             preview: last.message_preview.clone(),
             opened_by: last.opened_by.clone(),
             written_at: asked_at,

@@ -312,7 +312,7 @@ pub struct ResolvedReasoning {
 }
 
 /// The model's lowest reasoning effort. A catalog effort list is in
-/// ascending order, so its first entry other than `none` wins; a model that
+/// ascending order, so its first ordinary effort wins. A model that
 /// only says it can reason takes the lowest shared level, `minimal`; anything
 /// else gets no effort at all.
 fn lowest_reasoning(model: &Model) -> ResolvedReasoning {
@@ -321,7 +321,7 @@ fn lowest_reasoning(model: &Model) -> ResolvedReasoning {
         .iter()
         .flatten()
         .map(|effort| effort.effort.trim())
-        .find(|effort| !effort.is_empty() && *effort != "none" && *effort != "off");
+        .find(|effort| !matches!(*effort, "" | "none" | "off" | "persistent"));
     match native {
         Some(effort) => ResolvedReasoning {
             thinking_level: serde_json::from_value(Value::String(effort.to_lowercase())).ok(),
@@ -5087,6 +5087,7 @@ where
 /// What a new turn opens with.
 #[derive(Default)]
 pub(crate) struct Opening {
+    pub timestamp: Option<i64>,
     pub preview: Option<String>,
     /// See [`TurnRecord::written_at`].
     pub written_at: Option<i64>,
@@ -5107,6 +5108,7 @@ impl Opening {
     fn of(session_id: &str, d: &Delivery<'_>, queued: bool) -> Self {
         let fired = crate::bindings::fired_observer(d.entry_id.unwrap_or_default(), d.origin);
         Self {
+            timestamp: Some(d.message.timestamp()),
             preview: message_preview(d.message),
             written_at: d.written_at,
             opened_by: crate::types::turn::notified_by(d.own_origin()),
@@ -5261,6 +5263,7 @@ pub(crate) async fn seed_new(
         stopped_by: stopper(),
         written_at,
         opened_at: written_at,
+        opening_timestamp: opening.timestamp,
         last_from: opening.opened_by.clone(),
         opened_by: opening.opened_by,
         recordings: opening.recordings,
@@ -6582,6 +6585,7 @@ mod tests {
             stopped_by: None,
             written_at: None,
             opened_at: None,
+            opening_timestamp: None,
             opened_by: None,
             last_from: None,
             recordings: Vec::new(),

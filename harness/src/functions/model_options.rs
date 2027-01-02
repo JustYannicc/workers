@@ -246,6 +246,11 @@ mod tests {
         let rest = json!([{ "id": "effort", "value": "default" }, { "id": "serviceTier", "value": "default" }]);
         for (picks, level, provider_options) in [
             (
+                effort("persistent"),
+                json!(null),
+                json!({ "p": { "reasoning_effort": "persistent" } }),
+            ),
+            (
                 effort("max"),
                 json!(null),
                 json!({ "p": { "reasoning_effort": "max" } }),

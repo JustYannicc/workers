@@ -78,6 +78,7 @@ pub mod notices;
 pub mod observed;
 pub mod observers;
 pub mod page_only;
+mod persistent;
 pub(crate) mod persons_client;
 pub mod policy;
 pub mod project_worktrees;

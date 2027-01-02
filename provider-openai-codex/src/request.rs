@@ -5,7 +5,7 @@ use crate::wire::messages::to_wire_messages;
 use crate::wire::tools::functions_to_wire;
 use llm_router::provider_scaffold::cache::derive_affinity_id;
 use llm_router::types::messages::AgentMessage;
-use llm_router::types::model::AgentFunction;
+use llm_router::types::model::{AgentFunction, Model};
 use llm_router::types::router::PromptCacheIntent;
 use serde_json::{Value, json};
 
@@ -39,6 +39,60 @@ pub struct BodyArgs {
     pub service_tier: Option<String>,
 }
 
+/// Persistent is a task instruction, never an effort on the wire. A caller
+/// outside the harness can send just the transcript. An explicit null means
+/// the opening message was missing its time, even if later notices have one.
+pub(crate) fn build_for_turn(
+    args: &BodyArgs,
+    options: Option<&Value>,
+    row: Option<&Model>,
+    now: i64,
+) -> Value {
+    let mut body = build_body(args);
+    if args.reasoning_effort.as_deref() != Some("persistent") {
+        return body;
+    }
+    let start = match options.and_then(|o| o.get("turn_started_at_ms")) {
+        Some(t) => t.as_i64(),
+        None => args.messages.iter().rev().find_map(|m| match m {
+            AgentMessage::User(user) => Some(user.timestamp),
+            _ => None,
+        }),
+    };
+    let deadline = start
+        .filter(|t| *t > 0)
+        .and_then(|t| t.checked_add(86_400_000))
+        .filter(|t| *t > now)
+        .and_then(chrono::DateTime::from_timestamp_millis);
+    if let Some(deadline) = deadline {
+        let text = format!(
+            "Use your time well. Keep improving and checking the work while it helps. Stop when further work would add nothing. The task deadline is {deadline}. If a time tool is available, use it to check the current time."
+        );
+        let input = body["input"].as_array_mut().expect("Responses input");
+        // Last, so that the prompt cache holds: a deadline at the front would be
+        // another text with each message of the person's, and all behind it new.
+        input.push(json!({"type":"message","role":"developer","content":[{"type":"input_text","text":text}]}));
+        body["reasoning"] = json!({"effort":"disabled","context":"all_turns"});
+    } else {
+        let levels = row
+            .and_then(|m| m.reasoning_efforts.as_deref())
+            .unwrap_or_default();
+        let available = levels
+            .iter()
+            .map(|e| e.effort.as_str())
+            .filter(|e| !matches!(*e, "persistent" | "ultra"));
+        let best = available.max_by_key(|e| {
+            ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+                .iter()
+                .position(|known| known == e)
+        });
+        if let Some(best) = best {
+            body["reasoning"]["effort"] = json!(best);
+        }
+    }
+    body
+}
+
 /// Responses body: `input` items, `stream`, `store:false` (stateless — the
 /// full transcript, encrypted reasoning items included, is sent each turn),
 /// `include: ["reasoning.encrypted_content"]` (so the stream returns that
@@ -63,7 +117,9 @@ pub fn build_body(args: &BodyArgs) -> Value {
     if args.supports_thinking && args.model != SUMMARY_UNSUPPORTED_MODEL {
         reasoning.insert("summary".into(), json!("auto"));
     }
-    if let Some(effort) = &args.reasoning_effort {
+    if let Some(effort) = &args.reasoning_effort
+        && effort != "persistent"
+    {
         reasoning.insert("effort".into(), json!(effort));
     }
     if !reasoning.is_empty() {
@@ -174,6 +230,64 @@ mod tests {
             reasoning_effort: None,
             prompt_cache_key: None,
             service_tier: None,
+        }
+    }
+
+    #[test]
+    fn persistent_has_one_deadline_per_opening_message() {
+        let mut a = args();
+        a.reasoning_effort = Some("persistent".into());
+        let start = 1_767_225_600_000_i64;
+        let user = |timestamp| {
+            AgentMessage::User(UserMessage {
+                role: UserRoleTag::User,
+                content: vec![ContentBlock::Text { text: "go".into() }],
+                timestamp,
+            })
+        };
+        a.messages = vec![user(start)];
+        let told = |body: &Value| body["input"].as_array().unwrap().last().unwrap().clone();
+        let first = build_for_turn(&a, None, None, start);
+        assert_eq!(
+            first,
+            json!({
+                "model":"gpt-5.5","stream":true,"store":false,"include":["reasoning.encrypted_content"],
+                "reasoning":{"effort":"disabled","context":"all_turns"},
+                "input":[
+                    {"role":"system","content":[{"type":"input_text","text":"be brief"}]},
+                    {"role":"user","content":[{"type":"input_text","text":"go"}]},
+                    {"type":"message","role":"developer","content":[{"type":"input_text","text":"Use your time well. Keep improving and checking the work while it helps. Stop when further work would add nothing. The task deadline is 2026-01-02 00:00:00 UTC. If a time tool is available, use it to check the current time."}]}
+                ]
+            })
+        );
+        a.messages.push(user(start + 1000));
+        let anchor = json!({"turn_started_at_ms":start});
+        let next = build_for_turn(&a, Some(&anchor), None, start + 5000);
+        assert_eq!(told(&next), told(&first));
+        let fresh = build_for_turn(&a, None, None, start + 5000);
+        assert!(
+            told(&fresh)["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("00:00:01 UTC")
+        );
+        for (levels, want) in [
+            (vec!["max", "high", "persistent"], "max"),
+            (vec!["low", "high", "persistent"], "high"),
+        ] {
+            let efforts = levels
+                .iter()
+                .map(|effort| json!({"effort":effort}))
+                .collect::<Vec<_>>();
+            let row: Model = serde_json::from_value(json!({"id":"m","provider":"openai-codex","context_window":100,"max_output_tokens":50,"reasoning_efforts":efforts})).unwrap();
+            for (time, options) in [
+                (start + 86_400_000, anchor.clone()),
+                (start, json!({"turn_started_at_ms":null})),
+            ] {
+                let done = build_for_turn(&a, Some(&options), Some(&row), time);
+                assert_eq!(done["reasoning"], json!({"effort":want,"summary":"auto"}));
+                assert_eq!(told(&done)["role"], "user");
+            }
         }
     }
 

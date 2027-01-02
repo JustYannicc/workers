@@ -157,13 +157,6 @@ fn models_url(api_url: &str) -> Result<reqwest::Url, Error> {
     Ok(url)
 }
 
-/// Modes of the Codex app the catalog lists beside the efforts. `ultra`
-/// ("automatic task delegation") the Responses API rejects with `Invalid value:
-/// 'ultra'`. For `persistent` the app sends another word and brings its own
-/// instructions, deadline and clock tool; the API has it as a setting of its own
-/// and no effort. Any other level goes through, also one nobody here knows.
-const APP_MODES: [&str; 2] = ["ultra", "persistent"];
-
 fn map_models(mut remote: Vec<CodexModel>) -> Vec<Model> {
     remote.sort_by(|a, b| a.priority.cmp(&b.priority).then(a.slug.cmp(&b.slug)));
     let mut seen = HashSet::new();
@@ -173,9 +166,15 @@ fn map_models(mut remote: Vec<CodexModel>) -> Vec<Model> {
         .filter(|model| !model.slug.trim().is_empty())
         .filter(|model| seen.insert(model.slug.clone()))
         .map(|mut model| {
-            model
-                .supported_reasoning_levels
-                .retain(|level| !APP_MODES.contains(&level.effort.as_str()));
+            // Both are app modes. We can implement persistent with a developer
+            // message and a deadline. We don't implement ultra's delegation.
+            let levels = &mut model.supported_reasoning_levels;
+            levels.retain(|level| level.effort != "ultra");
+            levels.sort_by_key(|level| level.effort == "persistent");
+            if let Some(last) = levels.last_mut().filter(|l| l.effort == "persistent") {
+                last.description
+                    .get_or_insert_with(|| "Keep working on long-running tasks".into());
+            }
             let supports_thinking = !model.supported_reasoning_levels.is_empty();
             let supports_xhigh = model
                 .supported_reasoning_levels
@@ -188,7 +187,8 @@ fn map_models(mut remote: Vec<CodexModel>) -> Vec<Model> {
                     .map(|level| ReasoningEffort {
                         effort: level.effort.clone(),
                         description: level.description.clone(),
-                        default: model.default_reasoning_level.as_ref() == Some(&level.effort),
+                        default: level.effort != "persistent"
+                            && model.default_reasoning_level.as_ref() == Some(&level.effort),
                     })
                     .collect()
             });
@@ -501,14 +501,10 @@ mod tests {
         );
     }
 
-    /// The catalog lists `ultra` and `persistent` beside the efforts. They are
-    /// modes of the Codex app, not efforts of the Responses API (it answers
-    /// `Invalid value: 'ultra'`), so neither becomes a slider stop. `warp` is a
-    /// level nobody knows: it stays, where the catalog has it.
     #[test]
-    fn modes_of_the_app_are_dropped_from_the_ladder() {
+    fn persistent_is_last_only_where_listed_and_ultra_is_absent() {
         let mut terra = model("gpt-5.6-terra", "list", 1);
-        terra.supported_reasoning_levels = ["low", "warp", "xhigh", "max", "ultra", "persistent"]
+        terra.supported_reasoning_levels = ["low", "persistent", "warp", "xhigh", "max", "ultra"]
             .into_iter()
             .map(|effort| ReasoningLevel {
                 effort: effort.into(),
@@ -516,7 +512,13 @@ mod tests {
             })
             .collect();
         terra.default_reasoning_level = Some("warp".into());
-        let models = map_models(vec![terra]);
+        let models = map_models(vec![terra, model("other", "list", 2)]);
+        let listed = |i: usize| models[i].reasoning_efforts.as_deref().unwrap();
+        assert!(!listed(1).iter().any(|e| e.effort == "persistent"));
+        assert_eq!(
+            listed(0).last().unwrap().description.as_deref(),
+            Some("Keep working on long-running tasks")
+        );
         let efforts: Vec<(&str, bool)> = models[0]
             .reasoning_efforts
             .as_deref()
@@ -530,7 +532,8 @@ mod tests {
                 ("low", false),
                 ("warp", true),
                 ("xhigh", false),
-                ("max", false)
+                ("max", false),
+                ("persistent", false)
             ]
         );
         assert_eq!(models[0].supports_xhigh, Some(true));
