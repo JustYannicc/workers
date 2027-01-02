@@ -567,15 +567,15 @@ async fn write(
     change: impl FnOnce(&mut Value, &WorkerConfig),
 ) -> Result<Arc<WorkerConfig>, String> {
     let _alone = state.desk.writing.lock().await;
-    let mut stored = configuration::stored(&state.iii).await?;
+    let before = configuration::stored(&state.iii).await?;
+    let mut stored = before.clone();
     let cfg = state.cfg.read().await.clone();
-    let before = stored["stt"]["live_words_from"].clone();
     change(&mut stored, &cfg);
     let yes = &stored["stt"]["live_words_from"];
-    if *yes != before {
+    if *yes != before["stt"]["live_words_from"] {
         *locked(&state.desk.yes) = yes.as_str().map(str::to_string);
     }
-    configuration::store(&state.iii, stored).await?;
+    configuration::store(&state.iii, before, stored).await?;
     let read = configuration::reload(&state.iii, &state.cfg).await;
     read.map_err(|error| format!("saved, but the settings could not be read again: {error}"))
 }

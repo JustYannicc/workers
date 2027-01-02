@@ -605,7 +605,7 @@ async fn a_dictionary_that_changes_while_a_choice_is_saved_stays_as_it_was_left(
             Some(theirs) => left["dictionary"] = theirs.clone(),
             None => drop(left.as_object_mut().unwrap().remove("dictionary")),
         }
-        *world.bus.stored_first.lock().unwrap() = Some(left);
+        world.bus.stored_first.lock().unwrap().push_back(left);
         let request = serde_json::from_value(json!({ "unload_after_minutes": minutes })).unwrap();
         choices::set(&world.state, request).await.unwrap();
         let kept = world.kept();
@@ -622,7 +622,7 @@ async fn a_dictionary_that_changes_while_a_choice_is_saved_stays_as_it_was_left(
     // Turned off again, and what they left can't be put back: it is said.
     let mut left = world.kept();
     left.as_object_mut().unwrap().remove("dictionary");
-    *world.bus.stored_first.lock().unwrap() = Some(left);
+    world.bus.stored_first.lock().unwrap().push_back(left);
     *world.bus.then_loses_the_schema.lock().unwrap() = true;
     let why = refused(5).await;
     assert!(
@@ -633,6 +633,55 @@ async fn a_dictionary_that_changes_while_a_choice_is_saved_stays_as_it_was_left(
     let (kept, why) = (world.kept(), refused(6).await);
     assert!(why.contains("could not be saved"), "{why}");
     assert_eq!(world.kept(), kept);
+}
+
+#[tokio::test]
+async fn a_save_during_a_repair_keeps_both_edits() {
+    let world = World::new(json!({
+        "max_sessions": 8, "dictionary": { "worker": "words" },
+        "stt": { "listen_for_names": true, "names_may_leave": true, "names_leave_out": ["/sky"] }
+    }))
+    .await;
+    let mut first = world.kept();
+    first.as_object_mut().unwrap().remove("dictionary");
+    first["stt"] = json!({ "listen_for_names": false, "names_leave_out": ["/lake"] });
+    // The next writer sees the choice before the dictionary and names are restored.
+    let mut next = world.kept();
+    next["unload_after_minutes"] = json!(7);
+    next["max_sessions"] = json!(3);
+    next["stt"]["backend"] = json!("off");
+    world.bus.stored_first.lock().unwrap().extend([first, next]);
+
+    let request = serde_json::from_value(json!({ "unload_after_minutes": 7 })).unwrap();
+    choices::set(&world.state, request).await.unwrap();
+    let kept = world.kept();
+    assert_eq!(kept["max_sessions"], 3);
+    assert_eq!(kept["unload_after_minutes"], 7);
+    assert!(kept.get("dictionary").is_none());
+    assert_eq!(
+        kept["stt"],
+        json!({
+            "backend": "off", "listen_for_names": false, "names_leave_out": ["/lake"]
+        })
+    );
+    assert_eq!(world.bus.asked("configuration::set").len(), 3);
+}
+
+#[tokio::test]
+async fn repairs_stop_when_the_settings_keep_changing() {
+    let world = World::new(json!({ "max_sessions": 8 })).await;
+    let before = world.kept();
+    let writes = (1..=6).map(|sessions| {
+        let mut other = before.clone();
+        other["max_sessions"] = json!(sessions);
+        other
+    });
+    world.bus.stored_first.lock().unwrap().extend(writes);
+    let mut choice = before.clone();
+    choice["unload_after_minutes"] = json!(7);
+    let result = voice::configuration::store(&world.state.iii, before, choice).await;
+    assert!(result.is_err());
+    assert_eq!(world.bus.asked("configuration::set").len(), 5);
 }
 
 /// The same for the names: turned off while a choice is on its way, they stay
@@ -651,7 +700,7 @@ async fn names_turned_off_while_a_choice_is_saved_stay_off() {
                 stt.remove("listen_for_names");
             }
         }
-        *world.bus.stored_first.lock().unwrap() = Some(left);
+        world.bus.stored_first.lock().unwrap().push_back(left);
         let request = serde_json::from_value(json!({ "unload_after_minutes": minutes })).unwrap();
         choices::set(&world.state, request).await.unwrap();
         let kept = world.kept();
@@ -3246,7 +3295,7 @@ async fn a_save_that_takes_longer_than_a_read_may_is_not_sent_again() {
     let world = World::new(json!({})).await;
     world.bus.slows(SET, Duration::from_secs(6));
     let settings = json!({ "max_sessions": 2 });
-    voice::configuration::store(&world.state.iii, settings)
+    voice::configuration::store(&world.state.iii, world.kept(), settings)
         .await
         .unwrap();
     assert_eq!(world.bus.asked(SET).len(), 1);

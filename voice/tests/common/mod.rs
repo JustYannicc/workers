@@ -3,7 +3,7 @@
 
 #![allow(dead_code)]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -28,8 +28,8 @@ pub struct Bus {
     /// An engine that has started again has the configuration without its
     /// schema.
     lost_the_schema: Mutex<bool>,
-    /// What somebody else stores right before the next one does.
-    pub stored_first: Mutex<Option<Value>>,
+    /// What somebody else stores just before each successive write.
+    pub stored_first: Mutex<VecDeque<Value>>,
     /// It starts again right after that next one is stored.
     pub then_loses_the_schema: Mutex<bool>,
     /// What somebody saves right after the next look at the settings.
@@ -194,7 +194,7 @@ impl Bus {
                 Err(json!({ "code": "SCHEMA_UNAVAILABLE", "message": "no schema yet" }))
             }
             "configuration::set" => {
-                if let Some(theirs) = self.stored_first.lock().unwrap().take() {
+                if let Some(theirs) = self.stored_first.lock().unwrap().pop_front() {
                     *configuration = theirs;
                     *lost_the_schema =
                         std::mem::take(&mut *self.then_loses_the_schema.lock().unwrap());
