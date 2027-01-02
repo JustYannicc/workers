@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { loadApprovalGateDefaults } from '@/lib/backend/approval-gate-config'
 import {
+  type AlwaysAllowEntry,
   type ApprovalSettings,
   DEFAULT_APPROVAL_SETTINGS,
   getApprovalSettings,
@@ -26,8 +27,8 @@ interface UseApprovalSettingsResult {
  *
  * Each mutator returns a Promise so callers can chain UI feedback. Errors
  * are swallowed and logged in dev — the user-facing fallback is the prompt
- * still appearing (Manual mode default). `approveAlways` rejects as well: the
- * call it was given for keeps waiting, and its card says why.
+ * still appearing (Manual mode default). `approveAlways` rejects as well: the chat
+ * reports when the call ran but its rule could not be saved.
  */
 export function useApprovalSettings(
   sessionId: string,
@@ -178,9 +179,13 @@ export function useApprovalSettings(
 
   const approveAlways = useCallback(
     async (functionId: string, namespace?: string) => {
-      let previous: ApprovalSettings | null = null
+      const entry: AlwaysAllowEntry = {
+        ...(namespace !== undefined ? { namespace } : {}),
+        function_id: functionId,
+        granted_at: Date.now(),
+        granted_by: 'user_click',
+      }
       setSettings((s) => {
-        previous = s
         if (
           s.approved_always.some(
             (e) =>
@@ -189,26 +194,24 @@ export function useApprovalSettings(
           )
         )
           return s
-        return {
-          ...s,
-          approved_always: [
-            ...s.approved_always,
-            {
-              ...(namespace !== undefined ? { namespace } : {}),
-              function_id: functionId,
-              granted_at: Date.now(),
-              granted_by: 'user_click',
-            },
-          ],
-        }
+        return { ...s, approved_always: [...s.approved_always, entry] }
       })
       try {
         const next = await rpcApproveAlways(sessionId, functionId, namespace)
         if (activeRef.current === sessionId) setSettings(next)
       } catch (err) {
         console.error('[approval-settings] approve_always failed', err)
-        if (activeRef.current === sessionId && previous) {
-          setSettings(previous)
+        // React may still have the insertion queued. Undo only our entry,
+        // leaving existing grants and later replies intact.
+        if (activeRef.current === sessionId) {
+          setSettings((s) =>
+            s.approved_always.includes(entry)
+              ? {
+                  ...s,
+                  approved_always: s.approved_always.filter((e) => e !== entry),
+                }
+              : s,
+          )
         }
         throw err
       }
