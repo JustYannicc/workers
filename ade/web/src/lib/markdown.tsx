@@ -1,5 +1,9 @@
-import { PreviewCard } from '@base-ui/react/preview-card'
 import { ArrowUpRight, ImageIcon, ImageOff } from '@iii-workers/icons'
+import {
+  HoverCard,
+  HoverCardContent,
+  HoverCardTrigger,
+} from '@ui-sdk/react/hover-card'
 import type { Element, Root, RootContent, Text } from 'hast'
 import {
   type ComponentPropsWithoutRef,
@@ -76,6 +80,7 @@ import {
   createStreamingMarkdown,
   type ParsedMarkdown,
 } from '@/lib/streaming-markdown'
+import { usePopupContainer } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 
 interface MarkdownProps {
@@ -632,6 +637,7 @@ function MarkdownImage({
   title?: string
 }) {
   const [failed, setFailed] = useState(false)
+  const container = usePopupContainer()
   const [previewFailed, setPreviewFailed] = useState(false)
   const [asked, setAsked] = useState<string>()
   const [refused, setRefused] = useState<string>()
@@ -725,38 +731,37 @@ function MarkdownImage({
   }
   if (!src) return chip
   return (
-    <PreviewCard.Root>
-      <PreviewCard.Trigger
+    <HoverCard delay={600} closeDelay={300}>
+      <HoverCardTrigger
         render={<span />}
         className="chat-prose-image-chip-trigger"
       >
         {chip}
-      </PreviewCard.Trigger>
-      <PreviewCard.Portal>
-        <PreviewCard.Positioner side="top" sideOffset={8} className="z-50">
-          <PreviewCard.Popup
-            className={cn(
-              NEUTRAL_SURFACE,
-              'chat-prose-image-preview rounded-lg bg-popover p-1.5 font-inter text-popover-foreground shadow-md ring-1 ring-popover-edge',
-            )}
-          >
-            {previewFailed ? (
-              <span className="chat-prose-image-preview__missing">
-                <ImageOff aria-hidden className="size-4 shrink-0" />
-                No preview for {name}
-              </span>
-            ) : (
-              <img
-                className="chat-prose-image-preview__img"
-                src={src}
-                alt={alt}
-                onError={() => setPreviewFailed(true)}
-              />
-            )}
-          </PreviewCard.Popup>
-        </PreviewCard.Positioner>
-      </PreviewCard.Portal>
-    </PreviewCard.Root>
+      </HoverCardTrigger>
+      <HoverCardContent
+        container={container}
+        side="top"
+        sideOffset={8}
+        className={cn(
+          NEUTRAL_SURFACE,
+          'chat-prose-image-preview z-50 rounded-lg bg-popover p-1.5 font-inter text-popover-foreground shadow-md ring-1 ring-popover-edge',
+        )}
+      >
+        {previewFailed ? (
+          <span className="chat-prose-image-preview__missing">
+            <ImageOff aria-hidden className="size-4 shrink-0" />
+            No preview for {name}
+          </span>
+        ) : (
+          <img
+            className="chat-prose-image-preview__img"
+            src={src}
+            alt={alt}
+            onError={() => setPreviewFailed(true)}
+          />
+        )}
+      </HoverCardContent>
+    </HoverCard>
   )
 }
 

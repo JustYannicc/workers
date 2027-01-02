@@ -153,6 +153,18 @@ describe('a picture from this page', () => {
     expect(buttons()).toEqual([])
   })
 
+  it('keeps a failed local image as a chip until its preview opens', async () => {
+    await render('![Example](/icons/example.svg)')
+    await act(async () => {
+      container.querySelector('img')?.dispatchEvent(new Event('error'))
+    })
+    expect(chips()).toHaveLength(1)
+    expect(
+      container.querySelector('.chat-prose-image-chip-trigger'),
+    ).not.toBeNull()
+    expect(pictures()).toEqual([])
+  })
+
   it('is not named after a host when it has no address to load', async () => {
     await render(
       '![a](iii://storage/acme/shot.png) ![b](data:image/png;base64,QUJD)',
