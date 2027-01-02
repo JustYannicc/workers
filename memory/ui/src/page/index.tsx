@@ -43,6 +43,7 @@ import { useContainerNarrow, usePaneState } from '@iii-dev/console-ui/hooks'
 import { ArrowLeft, Brain, RefreshCw } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { BankRail } from './BankRail'
+import { parseView } from './kept-view'
 import { MemoriesPanel } from './MemoriesPanel'
 import { MemoryGraph } from './MemoryGraph'
 import {
@@ -79,16 +80,37 @@ const PANEL_OPTIONS: { value: Panel; label: string }[] = [
 const isPanel = (v: string | null): v is Panel =>
   v === 'rules' || v === 'memories' || v === 'graph' || v === 'recall'
 
+/** The newest open request each pane has answered. The console hands it in
+ * again when the page comes back, and it must not win twice. */
+const answered = new Map<string, number>()
+/** The newest any pane has. One that comes back to its own place later, in
+ * another workspace tab, is not who it was meant for. */
+let newestAnswered = 0
+
 export function MemoryPage({
   host,
   panelSide = 'left',
   tabId = '',
+  paneId = '',
   onRequestClose,
   panelContext,
   commands,
 }: { host: Host } & Partial<PageRenderProps>) {
+  const paneKey = paneId || tabId || 'page'
+  const storageKey = `memory-ui:${paneKey}`
+  const [storedPanel, setPanelState] = usePaneState<string>(
+    `${storageKey}:panel`,
+    'rules',
+  )
+  const panel: Panel = isPanel(storedPanel) ? storedPanel : 'rules'
+  const [kept, keep] = usePaneState<unknown>(`${storageKey}:view`, null)
+  const [left] = useState(() => parseView(kept))
+  const [meantForOthers] = useState(left.bank === null ? 0 : newestAnswered)
+  // Narrow drill-in position: the bank list until the user opens one.
+  const [drilled, setDrilled] = useState(left.drilled)
   const {
     banks,
+    fresh,
     selected,
     setSelected,
     memories,
@@ -106,20 +128,16 @@ export function MemoryPage({
     error,
     live,
     refresh,
-  } = useMemoryLive(host)
-
-  const storageKey = `memory-ui:${tabId || 'page'}`
-  const [storedPanel, setPanelState] = usePaneState<string>(
-    `${storageKey}:panel`,
-    'rules',
+  } = useMemoryLive(host, panel, left, () => setDrilled(false))
+  useEffect(
+    () => keep({ bank: selected, tag, includeSuperseded, drilled }),
+    [keep, selected, tag, includeSuperseded, drilled],
   )
-  const panel: Panel = isPanel(storedPanel) ? storedPanel : 'rules'
+
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
 
   const { ref: rootRef, narrow } = useContainerNarrow({ below: NARROW_BELOW })
-  // Narrow drill-in position: the bank list until the user opens one.
-  const [drilled, setDrilled] = useState(false)
 
   // Open editors report unsaved edits up as +1/−1 deltas (several can be
   // dirty at once); navigating away asks before discarding them.
@@ -172,19 +190,31 @@ export function MemoryPage({
   // Palette rows for a bank/memory (see palette.ts) select it here once the
   // page is open. `panelContext.id` is monotonic, so a repeated identical
   // click still re-applies.
-  const appliedContextRef = useRef(0)
   const shellRef = useRef<HTMLDivElement>(null)
+  const focusFrame = useRef(0)
+  useEffect(() => () => window.cancelAnimationFrame(focusFrame.current), [])
   useEffect(() => {
-    if (!panelContext || panelContext.id === appliedContextRef.current) return
-    appliedContextRef.current = panelContext.id
+    if (
+      !fresh ||
+      !panelContext ||
+      panelContext.id === answered.get(paneKey) ||
+      panelContext.id <= meantForOthers
+    )
+      return
+    answered.set(paneKey, panelContext.id)
+    newestAnswered = Math.max(newestAnswered, panelContext.id)
     const context = panelContext.context as {
       type?: string
       bank?: string
     } | null
     if (!context || typeof context.bank !== 'string') return
     openBank(context.bank)
-    if (context.type === 'memory') setPanel('memories')
-  }, [panelContext, openBank, setPanel])
+    if (context.type === 'memory') {
+      // The tag it was filtered by may not be that memory's.
+      setTag(null)
+      setPanel('memories')
+    }
+  }, [fresh, panelContext, paneKey, meantForOthers, openBank, setPanel, setTag])
 
   // The page's primary verbs, for the palette and for the keyboard while
   // this pane has the focus.
@@ -195,7 +225,7 @@ export function MemoryPage({
           id: 'reload',
           title: 'Reload from disk',
           detail: 'Re-read every bank — picks up hand-edited files',
-          enabled: () => !loading && !busy,
+          enabled: () => fresh && !loading && !busy,
           run: () => void act(() => reloadStore(host)),
         },
         {
@@ -204,7 +234,8 @@ export function MemoryPage({
           detail: 'Create a named memory scope',
           run: () => {
             if (narrow && drilled) backToBanks()
-            window.requestAnimationFrame(() => {
+            window.cancelAnimationFrame(focusFrame.current)
+            focusFrame.current = window.requestAnimationFrame(() => {
               shellRef.current
                 ?.querySelector<HTMLElement>('[data-mem-new-bank-input]')
                 ?.focus()
@@ -212,7 +243,7 @@ export function MemoryPage({
           },
         },
       ]),
-    [commands, host, act, loading, busy, narrow, drilled, backToBanks],
+    [commands, host, act, fresh, loading, busy, narrow, drilled, backToBanks],
   )
 
   const bankInfo = selected
@@ -232,6 +263,7 @@ export function MemoryPage({
         description="Banks of rules and memories, injected per turn"
         actions={
           <>
+            {!fresh && banks.length > 0 ? <small>{loading ? 'Updating…' : 'Could not refresh.'}</small> : null}
             <LiveBadge
               live={live}
               title={
@@ -244,7 +276,7 @@ export function MemoryPage({
               variant="ghost"
               size="sm"
               onClick={() => void act(() => reloadStore(host))}
-              disabled={loading || busy}
+              disabled={!fresh || loading || busy}
               title="re-read every bank from disk — picks up hand-edited rules/memories files (live events already keep this page current otherwise)"
             >
               <RefreshCw
@@ -259,6 +291,19 @@ export function MemoryPage({
         onClose={onRequestClose}
       />
       <ProviderNotice host={host} />
+      {error ? (
+        <StatusPanel
+          variant="alert"
+          className="mem-ui-error-panel"
+          headline="memory could not be loaded."
+          detail={error}
+          action={
+            <Button variant="ghost" size="sm" onClick={refresh}>
+              retry
+            </Button>
+          }
+        />
+      ) : null}
 
       <div
         className={`mem-ui-body${narrow ? ' narrow' : ''}${panelSide === 'right' ? ' right' : ''}`}
@@ -289,32 +334,22 @@ export function MemoryPage({
               loading={loading}
               onSelect={openBank}
               onCreate={(name) => act(() => createBank(host, name))}
-              creating={busy}
-              autofocusFirst={selected === null}
+              creating={busy || !fresh}
+              autofocusFirst={fresh && selected === null}
             />
           </PageSidebar>
         ) : null}
 
         {showDoc ? (
           <section className="mem-ui-doc" aria-label="bank workspace">
-            {error ? (
-              <StatusPanel
-                variant="alert"
-                className="mem-ui-error-panel"
-                headline="memory could not be loaded."
-                detail={error}
-                action={
-                  <Button variant="ghost" size="sm" onClick={refresh}>
-                    retry
-                  </Button>
-                }
-              />
-            ) : selected === null ? (
-              <EmptyState
-                icon={Brain}
-                title="No banks yet"
-                description="create one on the left, or just chat: the default bank materializes when the first memory is saved."
-              />
+            {selected === null ? (
+              loading || error || !fresh || banks.length ? null : (
+                <EmptyState
+                  icon={Brain}
+                  title="No banks yet"
+                  description="create one on the left, or just chat: the default bank materializes when the first memory is saved."
+                />
+              )
             ) : (
               <>
                 <header className="mem-ui-doc-head">
@@ -387,12 +422,12 @@ export function MemoryPage({
                         )
                       }
                       onEdit={(memory, text) =>
-                        act(() => updateMemory(host, selected, memory.id, text))
+                        act(() => updateMemory(host, selected, memory, text))
                       }
                       onDelete={(memory) =>
                         void act(() => deleteMemory(host, selected, memory.id))
                       }
-                      busy={busy}
+                      busy={busy || !fresh}
                       reportDirty={reportDirty}
                     />
                   ) : panel === 'graph' ? (
@@ -408,10 +443,11 @@ export function MemoryPage({
                       onDelete={(memory) =>
                         void act(() => deleteMemory(host, selected, memory.id))
                       }
-                      busy={busy}
+                      busy={busy || !fresh}
                     />
                   ) : panel === 'rules' ? (
                     <RulesPanel
+                      key={selected}
                       rules={rules}
                       onSet={async (name, content, expected) => {
                         let saved = ''
@@ -426,7 +462,7 @@ export function MemoryPage({
                         })
                         return ok ? saved : null
                       }}
-                      busy={busy}
+                      busy={busy || !fresh}
                       reportDirty={reportDirty}
                     />
                   ) : (

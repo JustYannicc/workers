@@ -85,6 +85,13 @@ const RUN_NOTHING: [&str; 6] = ["harness", "secrets", "session", "router", "cont
 const NO_PERSON: &str = "A private form needs a person to fill it and none is attached to this \
      turn (sub-agent or structured-output turn); report blocked and say what is missing. Never \
      ask for the value in text.";
+/// The turn goes on, and nothing is lost: the person's next message begins one
+/// that can ask.
+const NOT_BEGUN: &str = "A form for a secret comes when the person is there and has asked for \
+     something, and something else began this turn (a schedule, something you observe, a form \
+     that closed by itself, another chat or a sub-agent). Say here in words what you need and \
+     what for, without asking for the value itself. In the turn that the person's next message \
+     begins you can ask with the form.";
 const ONE_PER_STEP: &str = "only one question or private form per step; put all the fields of one \
      worker in one form, and ask for the rest after this one is answered";
 const NO_SECRETS: &str = "Private forms need the `secrets` worker, and this engine has none. Ask \
@@ -120,6 +127,10 @@ struct Inner {
     /// The conversations a person filled a form in; `None` until it was read.
     filled: Option<BTreeSet<String>>,
     known: Known,
+    /// How often something was said of it that `known` has to follow.
+    announced: scrub::Asked,
+    /// How much of that `secrets` has answered since; `None`: it never did.
+    answered: Option<scrub::Asked>,
     /// Until when nobody waits for `secrets`, which did not answer.
     silent_until: Option<std::time::Instant>,
     /// By the conversation a person is in, and who reads there: the answers
@@ -155,14 +166,10 @@ impl Forms {
                 .with(|inner| matches!(inner.known, Known::Never { said } if Some(said) == waits))
     }
 
-    /// The engine said something of it: whoever believed that it never was there
-    /// asks again, and the log has no errors of workers in it until somebody did.
+    /// The engine said something of it: `secrets` is asked again, and the log has
+    /// no errors of workers in it until it was.
     fn came(&self) {
-        self.with(|inner| {
-            if matches!(inner.known, Known::Never { .. }) {
-                inner.know(Known::Unsure);
-            }
-        });
+        self.with(|inner| inner.announce(false));
     }
 }
 
@@ -369,6 +376,8 @@ pub(crate) fn gate(record: &mut TurnRecord, has_output_contract: bool) -> Result
         Err(NO_PERSON)
     } else if seen == Some(record.step) {
         Err(ONE_PER_STEP)
+    } else if !record.begun_by_person {
+        Err(NOT_BEGUN)
     } else {
         Ok(())
     }
@@ -379,7 +388,7 @@ pub(crate) fn gate(record: &mut TurnRecord, has_output_contract: bool) -> Result
 /// correct its call.
 pub(crate) async fn open(
     deps: &Deps,
-    record: &TurnRecord,
+    record: &mut TurnRecord,
     args: &Value,
     commands: bool,
 ) -> Result<ResultData, HarnessError> {
@@ -408,10 +417,9 @@ pub(crate) async fn open(
         }
         Err(failed) => return Err(failed.into()),
     };
-    crate::ask_store::accept_card(
+    crate::ask_store::accept_card_of(
         deps,
-        &record.session_id,
-        &record.turn_id,
+        record,
         &form.form_id,
         &question(&form),
         &CardObjects {
@@ -424,7 +432,8 @@ pub(crate) async fn open(
     deps.private_forms.with(|inner| {
         inner
             .waiting
-            .insert(form.form_id.clone(), record.session_id.clone())
+            .insert(form.form_id.clone(), record.session_id.clone());
+        inner.announce(false);
     });
     Ok(ResultData {
         content: vec![ContentBlock::text(WAITING)],
@@ -625,12 +634,26 @@ async fn tell(
         "notification": true,
         "private_form": { "form_id": outcome["form_id"], "state": outcome["state"] },
     });
-    let sent = Box::pin(crate::functions::send::inject(
+    let form_id = outcome["form_id"].as_str().unwrap_or_default();
+    let held = crate::ask_store::held_to(deps, session_id, form_id).await?;
+    let marks = crate::functions::ext_turn::Marks {
+        origin: Some(&origin),
+        // What the person did with a form begins the turn that can ask for the next
+        // one. One that closed by itself, as when its worker came anew, says nothing
+        // of a person.
+        by_person: matches!(
+            outcome["state"].as_str(),
+            Some("filled" | "refused" | "not_now")
+        ),
+        ..Default::default()
+    };
+    let sent = Box::pin(crate::functions::send::inject_from(
         deps,
         session_id,
         message,
         Some(entry_id),
-        Some(&origin),
+        marks,
+        held,
     ))
     .await;
     match sent {
@@ -677,7 +700,10 @@ async fn read_entries(deps: &Deps) -> Result<(), HarnessError> {
         }
     }
     deps.private_forms.with(|inner| {
-        inner.waiting.extend(waiting);
+        if !waiting.is_empty() {
+            inner.waiting.extend(waiting);
+            inner.announce(false);
+        }
         inner.filled.get_or_insert_default().extend(filled);
     });
     Ok(())
@@ -836,11 +862,7 @@ async fn watch_the_connection(deps: Arc<Deps>) {
     loop {
         tokio::time::sleep(CONNECTION_EVERY).await;
         if deps.iii.engine_supports_observe().is_none() {
-            deps.private_forms.with(|inner| {
-                if !matches!(inner.known, Known::Some) {
-                    inner.know(Known::Unsure);
-                }
-            });
+            deps.private_forms.with(|inner| inner.announce(false));
         }
     }
 }

@@ -26,6 +26,33 @@
   tool tagged as its cache, where git ignores them. Everything else stays, `.env`
   and unsaved files too. `sweep` says of a worktree it keeps when nobody uses it
   any more (`unused`), and `list` what came free last (`freed`).
+- **The worker makes new repositories: `shell::repository::create`.** From a
+  name and a parent folder it makes a folder with a plain form of that name
+  (`-2`, `-3` … when it is taken), a git repository on the branch git is set
+  to, a `README.md` and a first commit, with the person's own hooks and
+  signing. Without a name and address for commits, or when the commit is
+  refused or hangs for 30 seconds, the repository stays and `commit_failure`
+  says why. A second call with the same `key` gives the same answer. Follows
+  T3 Code's (MIT).
+- **The worker clones repositories: `shell::repository::clone`.** It answers
+  at once and goes on in the background, with progress
+  (`shell::repository::on-changed`, `status`), `stop`, `retry` and `forget`.
+  Only https and ssh addresses are followed, nothing of the repository runs,
+  git never asks for anything, and a login in the address is not used. Git
+  fills a folder of its own that gets its name at the end, so half a clone
+  never stands where a project is expected; a crash leaves nothing behind.
+  Three run at once. New settings `repositories.max_size_mb`, `max_files`,
+  `stall_secs` and `max_secs`, new code `S228`. The list of clones follows T3
+  Code's (MIT).
+- **A private repository is cloned over ssh when https can't see it.** At
+  GitHub, GitLab.com, Bitbucket and Codeberg, with the key this computer has.
+  `found.over_ssh` says so, and the repository keeps that address.
+- **`repositories.hosts` names the only hosts a repository is cloned from.** It
+  is empty by default, which allows every host. It counts for the address that
+  was given and for wherever git's own settings or the server lead from there.
+- **A chat's branch is called after what it is about:
+  `shell::worktree::name`.** `chat-1a2b3c4d` becomes `fix-the-login-button`, as
+  long as it is on no remote and nobody named it.
 - **What a worktree costs is known before.** `shell::worktree::create` works
   out what the new checkout will take and refuses with the new code `S227`
   when less than `worktrees.keep_free_mb` (default 10240, `0` turns it off)
@@ -33,12 +60,16 @@
   `disk: { bytes, shared }`. `shell::worktree::list` gives the worktrees it
   made in a repository and when each was last used, `shell::worktree::usage`
   what removing one would free.
+  In the IDE settings, **Worktrees** has the free space limit and the
+  switches for fast checkout and copying packages. `S227` says where to look.
 - **A worktree that was cleaned up can come back: `shell::worktree::restore`.**
   It makes the worktree again in the same place and on the branch it was on,
   also when that branch went with it: `remove` and `sweep` now leave a ref
   under `refs/iii/worktrees` at its last commit. A folder that was deleted by
   hand is filled again with what was staged. `dry_run` only says whether it
-  can.
+  can. With no base, `create` brings a removed branch back at the same
+  commit too. With another base, it keeps the old tip and names it in `note`.
+  A different branch taking its place names the previous branch and tip.
 - **The worker removes worktrees it made: `shell::worktree::remove` and
   `shell::worktree::sweep`.** `shell::worktree::create` marks what it makes,
   and only a worktree with this worker's own mark is ever removed, with its
@@ -55,31 +86,45 @@
   except those in the required list `in_use`. `dry_run` only says what would
   happen. Where the system does not tell what runs in a folder (neither Linux
   nor macOS), `remove` needs `nobody_there: true`. A git repository inside a
-  `node_modules` or a tagged cache keeps the worktree too. Looking runs git
+  `node_modules`, a tagged cache or a folder of tracked files keeps the
+  worktree too. Looking runs git
   without the programs the repository's settings name. The checks follow T3
-  Code's (MIT).
+  Code's (MIT). A commit left only in the worktree's log keeps it even
+  after a reset or rebase, except for amended commits and rebase steps.
+  If deletion stops partway through, the error gives the command to
+  restore tracked files.
 - **A new worktree shares its files' disk space.** On APFS, Btrfs and XFS,
   `shell::worktree::create` clones a checkout the worker keeps for that instead
   of writing every file again; other disks get an ordinary checkout. Up to
   three are kept per repository, and those of a repository unused for 30 days
   go. `worktrees.fast_checkout: false` turns it off. Ported from T3 Code (MIT).
+  The clone and its git index get fresh file times so a shared build
+  folder sees the new sources.
 - **Whoever waits for a worktree can see how far it is.** `shell::worktree::create`
   takes a `setup` id. `shell::worktree::setup::get` and `::on-changed` then tell
   its steps, with the percent of the files git writes, and `::cancel` stops it
-  and takes back what it made.
+  and takes back what it made. A hook the worker starts on Unix gets
+  two seconds to stop, just like one started by git.
 - **The worker makes git worktrees: `shell::worktree::create`.** The IDE page
   used to run the git commands itself, so nothing else could make the same
   worktree. The page now calls the function. A new branch without a start
   point begins at the newest commit the remote has of the default branch,
   fetched first, where it used to begin at the local branch, however old that
   was. A remote that cannot be fetched, local commits the remote does not
-  have, and a failing `post-checkout` hook come back as a note.
+  have, and a failing `post-checkout` hook come back as a note. Hooks are the
+  main checkout's and run once on Unix, also when one of them works in
+  submodules or other repositories. On Windows, `git hook run` passes on
+  the hooks folder only for a relative `core.hooksPath`.
+  A worktree that was never finished, as the worker was
+  stopped, is made again or refused, and never handed out as one that is there.
 - **A new worktree has its packages already.** When its `pnpm-lock.yaml` is
   the one the main checkout's packages were installed from, a worktree gets
   those `node_modules` folders, sharing their disk space until they change
-  (APFS, Btrfs, XFS; other disks get none). No install runs.
+  (APFS, Btrfs, XFS; other disks get none). No install runs; the first
+  `pnpm install` there keeps them and runs the repository's own scripts.
   `shell::worktree::packages` waits for them and says why some are missing.
-  With `worktrees.packages: false`, `create` does not start it.
+  With `worktrees.packages: false`, `create` does not start it. The page
+  waits for a copy to finish before removing a worktree, with `wait_only`.
 - **A `worker-compose.yaml` an agent writes is checked on the spot
   (MOT-6272).** `coder::create-file` and `coder::update-file` ask
   `compose::validate` about a file with that name after they write it. When
@@ -158,6 +203,11 @@
   the main worktree nor the one the IDE is in is removed. Remove is the
   rail's, the menu's and the Delete key's alone: the rows no longer carry
   it. Prune, on the rail, drops every worktree whose folder is gone at once.
+- **`shell::scm::repository` tells every remote of a folder**, not only `origin`:
+  `remotes: [{ name, repository, host }]`. In a fork that has the repository its
+  pull requests are in. Never an address, as before. With `below: true` it
+  also reports remotes of checkouts under a folder outside a repository, and
+  a missing folder now gives `FOLDER_GONE`.
 - **Commit panel in Source control.** The view becomes a commit panel
   with Commit, Stash and History tabs. Commit lists every uncommitted change
   (HEAD → working copy) in Changes and Unversioned files groups with a tick
@@ -280,6 +330,10 @@
   begins above it (`shell::fs::grep`, `coder::search`), and a folder that holds
   one is not moved. A command still runs as you, and reads what you can.
 
+- **A new chat starts sooner in a large Git checkout.** The snapshot before its first
+  step starts from what Git already knows about the files, and reads only those that
+  changed. Where that can't be relied on, such as a folder inside the checkout or a
+  sparse index, it reads them all as before.
 - **An agent's file calls leave the permission settings and the chat projects
   alone.** Only a person changes them, in the console. Every `coder::*` and
   `shell::fs::*` call that writes, and `shell::turns::revert`, refuses them for
@@ -293,6 +347,8 @@
   card and tells the agent what to ask the person.
   Other settings files, reads and what a person does in the IDE page stay as
   they were.
+- **A merge message you wrote is still there after a stray click.** The branch menu closes as before,
+  and opens again with it. Cancel, the merge itself and starting another merge take it away.
 - **Generate writes commit messages in your style.** With no
   `commit_messages.model` set, `router::draft` writes them with the router's
   small model instead of the chat's, and the style and the settings for the
@@ -317,6 +373,10 @@
   matches one, tell the person why." An agent refused an env file went looking
   for the path instead of saying the file is protected. Both cases still read
   byte-identically, and the code stays `C211`.
+- **Diffs follow the console's diff settings** (Settings, Diffs). "Split view" in a diff's menu
+  changes the setting, so the next diff opens the same way, a commit's preview too; an old pane's
+  split view becomes the setting once. "Hide whitespace" starts as the setting says and can differ
+  in this pane until the page is loaded anew or the setting changes. The file tree, the tabs and the counts take the chosen colours.
 - **A `shell::status` or `shell::kill` `S211` says where the job went.** After
   `no such job: <id>` the message adds that job records live in this worker's
   memory: a record is forgotten `job_retention_secs` after its job ends (1 h by
@@ -347,6 +407,8 @@
   `on-turn-completed`, and calls every function with `iii.call`. The console
   page observes the same functions and renders `shell::*` calls through
   `host.functionCalls`.
+- The counts above a diff agree with it when more than some 200 lines changed. They counted
+  everything between the first and the last change.
 - **Dot entries show in the explorer by default** (`.github`, `.gitignore`,
   `.cargo`…), as in other IDEs; the eye in the header still hides them, and
   git's own `.git` folder stays out. The choice is saved as `hideDotfiles`;
@@ -369,6 +431,9 @@
   first boot the worker imports whatever the old entry still holds (a pane
   that already has a file keeps it) and blanks the entry; the worker no
   longer registers it, and `config/shell-ui.yaml` can be deleted.
+- **The emails of a commit are covered until you point at them:** the author's, and those in its
+  message and in a stash's. Blurred made-up text stands in their place; a tap or Enter keeps one
+  shown. They are no longer in tooltips.
 
 - **The review scope picker is gone.** Uncommitted / unstaged / staged /
   commit / branch / turn / session scopes, the review toolbar, the inline
@@ -393,6 +458,10 @@
   are consumed in walk order — the same input truncates at the same place
   every time — and the walk is name-sorted.
 
+- **The IDE loads when opened.** Chat cards, the branch picker, commands
+  and palette results stay available from the start. Show Diff with Working
+  Tree shows the last list of changed files while Git reads it again.
+
 ### Fixed
 
 - **The preview of an HTML file shows what is in the file and loads nothing
@@ -400,6 +469,9 @@
   to, on the web or beside it, are left out, and the note above the preview says
   so. Inline styles and `data:` pictures and fonts still show; video, audio,
   frames and a stylesheet linked as `data:` in the file itself do not.
+- **The page and its cards are right after a break in the connection.** The console stays open
+  then instead of loading again. The branch chip finds a repository made meanwhile, and a new
+  worker's card asks again when an answer was lost.
 - **What is typed in a terminal goes to the page that opened it.** `shell::pty::open`, `write`,
   `attach` and `adopt` can no longer be observed (`NOT_OBSERVABLE`), and their input, answer and error
   text are not kept in the traces. An error no longer repeats what was typed, or the arguments and the
@@ -445,6 +517,11 @@
 - **The terminal's 16 colours can be read on a light page again.** The terminal couldn't read how the
   console writes its page colour, `oklch()`, and took the colours for a dark page: bright white was
   invisible, the others pale.
+- **A folder named in a chat is shown in the file tree.** It is unfolded when it lies in the open
+  workspace, also a hidden one, and opened as the workspace when it doesn't.
+- **A path that begins with `~/` opens.** A file link from a chat opens in the
+  home folder. `shell::workspace::roots`, which the console calls, says where
+  that is (`home`).
 - **A generated commit message is no longer lost** when you open another view
   while it is written, and no longer lands on a branch you switched to
   meanwhile. A failure is read out by screen readers.
@@ -508,6 +585,14 @@
   longer answers, kept the call open for good. It now returns
   `timed_out: true` after about 5 s, and says so in `stderr` when the command
   itself is the process that still runs.
+- **A folder on a drive that no longer answers doesn't hold a command's call
+  open.** `shell::exec` looked at the folder and started the command in it
+  without a limit, so the call never returned. Each of the two now gets the
+  call's `timeout_ms`, at least 1 s, and then the call fails with `S216` and
+  names the folder. A command whose folder answers later doesn't run then.
+  `shell::exec_bg` gives each 10 s: a start that stood still also held up every
+  other call about jobs. Once a folder has not answered for 30 s, more calls for
+  it fail at once until it does.
 - **A scrubbed `shell::exec` environment keeps the telemetry opt-outs.** With
   `env.inherit: false`, a command got only the `env.allow` keys, so an `iii`
   it started saw neither `III_TELEMETRY_ENABLED`/`III_TELEMETRY_DEV` nor the
@@ -557,6 +642,16 @@
   { session_ids }` kills the running jobs those sessions own; `harness::stop`
   calls it for the whole stopped tree. Jobs of other sessions, and jobs
   started outside a harness session, are untouched. Models cannot call it.
+- **Drop, Pop and Apply act on the stash you see.** They went by its number,
+  `stash@{0}`, which counts from the newest, and every worktree of a repository
+  shares one list: when an agent stashed something while you decided, or the IDE
+  went to another folder, another stash was dropped. They go by the stash itself
+  now, and refuse one that is gone. Clear refuses when the stashes are no longer
+  those you were asked about, and Smart Checkout brings back your changes, not the newest
+  stash.
+- **Refresh in Source Control stops spinning when its read failed**, also when a
+  newer one followed. Stash and History no longer show the list of the folder
+  before until the new one is read.
 - **No branch switch under a chat that is working.** Checkout, rebase, merge,
   pull, update and removing a worktree only looked at the chat beside the
   IDE, and Revert commit and Unstash to a new branch at none. Another chat at
@@ -615,6 +710,11 @@
   configuration and is still photographed. A snapshot repository created
   before this already tracks the image; delete its folder under the turn
   store to stop refreshing it.
+- **A merge, a pull or a checkout no longer replaces your `.env` without a
+  word.** Where the commits of a merge, a rebase, a pull, a checkout or a revert
+  bring a file of the name of one that git ignores, git puts theirs in its place
+  and keeps no copy. The IDE looks first now, refuses and names the file. Force
+  Checkout still replaces it, after its dialog named it.
 - **Changes and diffs keep up while an agent works.** The list of changes and
   the open diff were read again at each change, and a read that a newer change
   overtook was thrown away. Where reading takes longer than that, in a big

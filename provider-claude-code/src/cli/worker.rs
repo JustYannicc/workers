@@ -92,6 +92,8 @@ pub struct Worker {
     checking: AtomicBool,
     /// The sessions in the person's terminals (`terminals.rs`).
     pub(crate) terminals: Mutex<crate::cli::terminals::Terminals>,
+    /// How often whose the conversations are came into doubt (`whose.rs`).
+    pub(crate) doubts: std::sync::atomic::AtomicU64,
     /// Where this worker's background item `rev`s start (its start, in ms
     /// since 1970): above every earlier worker's, so a `rev` never goes back
     /// for the same item across a restart (H26).
@@ -203,7 +205,11 @@ impl Worker {
             s.deleted_children = saved.deleted_children;
             s.left = saved.left;
             s.delegated = saved.delegated;
+            s.earlier = saved.earlier;
+            s.heard = saved.heard;
             s.limited = saved.limited;
+            s.follows = saved.follows;
+            s.handed_over_at = saved.handed_over_at;
             s.instructions = saved.instructions;
             s.said = saved.said;
             s.steers = saved
@@ -216,11 +222,13 @@ impl Worker {
             s.in_use = saved.in_use;
             s.switch_to = saved.switch_to;
             s.behind = saved.behind;
+            s.behind.iter_mut().for_each(|b| b.want.after_restart());
             s.held = saved.held;
             s.let_through = saved.let_through;
             s.prompt = saved.prompt;
             let command = saved.shell.as_deref().map(crate::cli::put_back::Typed::new);
             s.typed = saved.typed.or(command);
+            s.put_aside = saved.put_aside;
             s.pasted = saved.pasted;
             s.kept = Arc::new(saved.kept.into());
             s.stop_owed = saved.stop_owed;
@@ -243,6 +251,7 @@ impl Worker {
             // Up to one point for all: what comes after it is read live.
             if let Some(end) = self.transcript_end(&id) {
                 self.messages_while_away(&id, end);
+                self.earlier_while_away(&id, end);
                 self.peers_while_away(&id, end);
                 self.moved_while_away(&id, end);
                 for item in self.bg_catch_up(&id, end) {
@@ -429,7 +438,11 @@ impl Worker {
                 deleted_children: s.deleted_children.clone(),
                 left: s.left.clone(),
                 delegated: s.delegated,
+                earlier: s.earlier.clone(),
+                heard: s.heard,
                 limited: s.limited,
+                follows: s.follows,
+                handed_over_at: s.handed_over_at,
                 instructions: s.instructions.clone(),
                 said: s.said.clone(),
                 steers: s.steers.clone(),
@@ -442,6 +455,7 @@ impl Worker {
                 prompt: s.prompt.clone(),
                 typed: s.typed.clone(),
                 shell: None,
+                put_aside: s.put_aside.clone(),
                 pasted: s.pasted,
                 kept: s.kept.load(Ordering::SeqCst),
                 stop_owed: s.stop_owed.clone(),
@@ -464,7 +478,10 @@ impl Worker {
 
     /// The catalogue entry. Answers at once: the self-check of Claude Code
     /// runs in the background, once per binary, and its last result is used.
-    async fn describe(self: &Arc<Self>) -> Value {
+    /// `by_mode`: the harness says in each turn of a conversation that was handed
+    /// over that it goes by the chat's permission mode. For an older one, which
+    /// would hand it over all the same, no conversation comes or goes.
+    pub(crate) async fn describe(self: &Arc<Self>, by_mode: bool) -> Value {
         let detail: Option<String> = match std::fs::canonicalize(&self.config.claude_bin) {
             Err(_) => Some(format!(
                 "Claude Code not found at {}",
@@ -500,6 +517,10 @@ impl Worker {
                 attachment_mentions: true,
                 stop: true,
                 compact: self.config.compact,
+                clear: true,
+                // `release`, and what a new session hears first (`earlier.rs`).
+                switch_from: by_mode,
+                switch_to: by_mode,
                 // A conversation runs on its Claude Code account (the turn's
                 // `account`): Claude Code signed in as it (`folder.rs`), the
                 // stream proxy its safety net. Declared even with the proxy
@@ -531,7 +552,10 @@ impl Worker {
                 instructions: !crate::cli::turns::has_prompt_file(&self.config.claude_args),
                 // Its gate asks `harness::limits::check` (`limited.rs`).
                 limits: self.hooks_on.load(Ordering::SeqCst),
+                // `goes_to.rs`.
+                follows_folder: true,
             },
+            follows_chat_mode: true,
         };
         serde_json::to_value(description).unwrap_or_default()
     }
@@ -674,9 +698,17 @@ pub fn transcript_file(config_dir: &Path, cwd: &str, uuid: &str) -> Option<PathB
         .find(|p| p.exists())
 }
 
+/// How Claude Code names the folder of a project's transcripts. It counts as
+/// JavaScript does: an emoji is two dashes.
 pub fn slug_for(cwd: &str) -> String {
-    cwd.chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+    let plain = |unit: &u8| unit.is_ascii_alphanumeric();
+    cwd.encode_utf16()
+        .map(|unit| {
+            u8::try_from(unit)
+                .ok()
+                .filter(plain)
+                .map_or('-', char::from)
+        })
         .collect()
 }
 
@@ -742,6 +774,7 @@ impl Worker {
             check: Mutex::new(None),
             checking: AtomicBool::new(false),
             terminals: Mutex::default(),
+            doubts: Default::default(),
             bg_base: now_ms(),
             #[cfg(test)]
             calls: Mutex::new(None),
@@ -753,6 +786,8 @@ impl Worker {
     pub(crate) async fn boot(self: &Arc<Self>) -> Result<()> {
         let config = self.config.clone();
         let changed = self.load_state().await;
+        // Until it is known, nothing is written into one of them (`whose.rs`).
+        self.doubt_owners();
         // The background items that ended while the worker was away are
         // told once an observer is known.
         let me = self.clone();
@@ -853,10 +888,12 @@ impl Worker {
             ));
         }
 
+        self.settle_owners().await;
         self.resume_turns().await;
         // A "Switch now" the last run stopped Claude Code for, and the
         // account in use of the conversations still running (D390).
         self.finish_switches().await;
+        self.pick_up_later();
         self.resumed.send_replace(true);
         self.spawn_loops();
         let me = self.clone();
@@ -919,9 +956,10 @@ fn register(worker: &Arc<Worker>) {
     iii.register_function(
         surface::DESCRIBE_ID,
         typed(
-            RegisterFunction::new_async(move |_: Value| {
+            RegisterFunction::new_async(move |payload: Value| {
                 let w = w.clone();
-                async move { Ok::<Value, Error>(w.describe().await) }
+                let by_mode = payload["follow_chat_mode"] == true;
+                async move { Ok::<Value, Error>(w.describe(by_mode).await) }
             }),
             surface::DESCRIBE_ID,
         )
@@ -956,6 +994,30 @@ fn register(worker: &Arc<Worker>) {
                 }
             }),
             surface::CANCEL_ID,
+        )
+        .metadata(internal()),
+    );
+
+    let w = worker.clone();
+    iii.register_function(
+        surface::RELEASE_ID,
+        typed(
+            RegisterFunction::new_async(move |payload: Value| {
+                let w = w.clone();
+                async move {
+                    let request: surface::ReleaseRequest = serde_json::from_value(payload)
+                        .map_err(|e| Error::Handler(format!("Not a release request: {e}")))?;
+                    // Never waits for the start's pick-up: the harness holds
+                    // the conversation's lock meanwhile.
+                    if !w.is_resumed() {
+                        return Ok(surface::BusyReason::Turn.into());
+                    }
+                    w.on_release(&request.session_id, request.moves)
+                        .await
+                        .map_err(Error::Handler)
+                }
+            }),
+            surface::RELEASE_ID,
         )
         .metadata(internal()),
     );
@@ -1455,8 +1517,12 @@ pub(crate) mod tests_support {
     }
 
     /// From now on `w`'s engine calls are kept, each answered `{}`.
+    /// Nothing came before any conversation, unless [`reply`] says otherwise.
     pub fn record_calls(w: &Worker) {
         *w.calls.lock().unwrap() = Some(Vec::new());
+        (w.replies.lock().unwrap())
+            .entry(crate::cli::earlier::RENDER_FN.into())
+            .or_insert_with(|| Arc::new(|_: &Value| Value::Null));
     }
 
     /// From now on `w`'s recorded calls to `function` answer `reply(payload)`
@@ -1498,7 +1564,9 @@ pub(crate) mod tests_support {
     pub fn turn_reports(w: &Worker) -> Vec<(String, String)> {
         calls(w)
             .into_iter()
-            .filter(|(function, _)| function == "harness::turn::report")
+            .filter(|(function, payload)| {
+                function == "harness::turn::report" && payload["kind"] == "completed"
+            })
             .map(|(_, payload)| {
                 (
                     payload["turn_id"].as_str().unwrap_or_default().to_string(),
@@ -1608,6 +1676,13 @@ mod tests {
         // The one taken while away is gone; the untyped one stays for the
         // start to say it was lost.
         assert_eq!(left(&again), ["e1", "e3"]);
+        // The harness hears that it was read, on the next tick.
+        let owed = again.with("s1", |s| s.due.clone()).unwrap();
+        assert_eq!(owed.len(), 1);
+        assert_eq!(
+            (&owed[0].payload["read"], owed[0].next_ms),
+            (&json!(["e2"]), 0)
+        );
         // The start (the harness runs no turn here: its answers are `{}`).
         super::tests_support::record_calls(&again);
         again.resume_turns().await;
@@ -1624,6 +1699,39 @@ mod tests {
         });
         assert_eq!(again.on_steered_prompt("s1", "end with BANANA").await, None);
         assert!(again.with("s1", |s| s.external.is_empty()).unwrap());
+    }
+
+    // Prevents: a message that waited for a card running without permission
+    // questions after a restart, though the person turned them on meanwhile.
+    #[tokio::test]
+    async fn a_waiting_message_runs_with_questions_after_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let w = worker(dir.path());
+        let mut s = Sess::new("s1", "/w");
+        s.started = true;
+        for skip in [Some(true), Some(false), None] {
+            s.behind.push(crate::cli::behind::Behind {
+                message: json!("late"),
+                entry: None,
+                want: crate::cli::sess::Want {
+                    effort: Some("high".into()),
+                    skip_permissions: skip,
+                    ..Default::default()
+                },
+                tries: 0,
+            });
+        }
+        w.world().sessions.insert("s1".into(), s);
+        w.save_pending.store(true, Ordering::SeqCst);
+        w.write_state();
+
+        let again = worker(dir.path());
+        again.load_state().await;
+        let wants = again.with("s1", |s| s.behind.iter().map(|b| b.want.clone()).collect());
+        let wants: Vec<crate::cli::sess::Want> = wants.unwrap();
+        let skips: Vec<_> = wants.iter().map(|w| w.skip_permissions).collect();
+        assert_eq!(skips, [Some(false), Some(false), None]);
+        assert!(wants.iter().all(|w| w.effort.as_deref() == Some("high")));
     }
 
     #[tokio::test]
@@ -1726,7 +1834,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let w = worker(dir.path());
         let accounts =
-            async |w: &Arc<Worker>| w.describe().await["capabilities"]["accounts"] == true;
+            async |w: &Arc<Worker>| w.describe(true).await["capabilities"]["accounts"] == true;
         // The proxy off: the harness still names each turn's account, so a
         // pinned one is refused instead of running on the global sign-in.
         assert!(!w.stream_on.load(Ordering::SeqCst));
@@ -1742,7 +1850,7 @@ mod tests {
     async fn describe_declares_delegation_with_permission_cards() {
         let dir = tempfile::tempdir().unwrap();
         let w = worker(dir.path());
-        let capabilities = w.describe().await["capabilities"].clone();
+        let capabilities = w.describe(true).await["capabilities"].clone();
         assert_eq!(capabilities["delegation"], true, "{capabilities}");
         assert_eq!(capabilities["permissions"], true, "{capabilities}");
     }
@@ -1752,7 +1860,7 @@ mod tests {
     #[tokio::test]
     async fn describe_declares_that_a_files_token_is_read() {
         let dir = tempfile::tempdir().unwrap();
-        let capabilities = worker(dir.path()).describe().await["capabilities"].clone();
+        let capabilities = worker(dir.path()).describe(true).await["capabilities"].clone();
         assert_eq!(capabilities["attachment_mentions"], true, "{capabilities}");
     }
 
@@ -1772,10 +1880,10 @@ mod tests {
             let config = Config::from_file(&file.harness.unwrap()).unwrap().unwrap();
             Worker::new(IIIClient::new("ws://127.0.0.1:9"), config)
         };
-        let on = declared("").describe().await["capabilities"]["compact"].clone();
+        let on = declared("").describe(true).await["capabilities"]["compact"].clone();
         assert_eq!(on, true);
         let off =
-            declared("  compact: false\n").describe().await["capabilities"]["compact"].clone();
+            declared("  compact: false\n").describe(true).await["capabilities"]["compact"].clone();
         assert_eq!(off, false);
     }
 
@@ -1983,6 +2091,8 @@ mod tests {
                 limited: false,
                 auto_compact: None,
                 engine_url: None,
+                follows: false,
+                mode: None,
             });
         });
         w.save_state();

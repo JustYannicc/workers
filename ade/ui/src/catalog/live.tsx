@@ -15,7 +15,8 @@
 
 import type { Host } from '@iii-dev/console-ui'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { agoLabel, formatDuration } from './ActivityFeed'
+import { formatDuration } from './ActivityFeed'
+import { Ago } from './clock'
 import { type SpanEvent, useSpanFeed } from './engine'
 
 // Long enough that a filter on the overview has something to find, short
@@ -90,6 +91,9 @@ export function useLiveActivity(host: Host): LiveActivity {
   useEffect(
     () => () => {
       for (const timer of timers.current.values()) window.clearTimeout(timer)
+      timers.current.clear()
+      // The page may come back with its state: nothing else would end these.
+      setPulsing(new Set())
     },
     [],
   )
@@ -107,7 +111,7 @@ export function LastCallMeta({ span }: { span: SpanEvent | undefined }) {
       title={`Last call ${span.durationMs > 0 ? formatDuration(span.durationMs) : 'running'}`}
     >
       {span.ok ? '' : 'Failed · '}
-      {agoLabel(span.atMs, Date.now())}
+      <Ago atMs={span.atMs} />
     </span>
   )
 }

@@ -118,6 +118,7 @@ def test_shared_test_support_runs_the_workers_that_compile_it(
         ("memory/tests/fixtures/automatic-model-cases.json", "memory-consolidate"),
         ("memory/tests/fixtures/ticket-key-cases.json", "memory-consolidate"),
         ("llm-router/tests/writing_prompts/kinds/ide.json", "ide"),
+        ("harness/prompts/next-prompt.txt", "llm-router"),
         ("harness/tests/golden/agents-never-call.txt", "code-runner"),
     ],
 )
@@ -149,6 +150,18 @@ def test_the_root_policy_and_the_gate_matcher_run_fp(
     if path == "iii-permissions.yaml":
         assert {"approval-gate", "opengantry", "workflow"} <= set(payload["changed_workers"])
         assert "opengantry" in payload["by_language"]["node"]
+
+
+def test_a_session_manager_change_runs_the_two_chats_of_ios_simulator(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: ["session-manager/src/main.rs"])
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert {"ios-simulator", "session-manager"} <= set(payload["by_language"]["rust"])
+    assert payload["source_changed"] == ["session-manager"]
 
 
 @pytest.mark.parametrize("path", ["fp/Cargo.toml", "fp/src/util.rs"])
@@ -236,6 +249,7 @@ def test_a_console_ui_change_rebuilds_the_workers_whose_ui_bundles_it(
         ("packages/editor-prefs/src/index.ts", {"ade", "ide"}),
         ("packages/terminal-font/src/index.ts", {"ade", "ide", "tmux"}),
         ("packages/agent-terminal-ui/src/index.tsx", {"claude-code", "pi"}),
+        ("packages/device-ui/src/index.tsx", {"android", "devices", "ios-simulator"}),
     ],
 )
 def test_a_bundled_prefs_package_change_rebuilds_the_workers_whose_ui_bundles_it(
@@ -379,8 +393,10 @@ def test_the_web_host_and_docs_site_skip_the_other_package_jobs(path: str) -> No
         "packages/editor-prefs/index.ts",
         "packages/terminal-font/src/index.ts",
         "crates/mention-contract/fixtures/tokens.json",
+        "harness/src/side_chat/consult/mask.cases.json",
         "crates/attachment-names/fixtures/sentences.json",
         "acp-client/src/builtin.rs",
+        "session-manager/tests/golden/streamed-replies.json",
         "session-manager/tests/stored-names.json",
         "judge/assets/marks/laya.svg",
         "provider-openai/assets/icon.svg",
@@ -423,6 +439,36 @@ def test_a_worker_ui_change_runs_the_ade_web_suite(
     assert "needs.discover.outputs.ade_web == 'true'" in ci
 
 
+@pytest.mark.parametrize(
+    ("path", "runs"),
+    [
+        ("ade/web/src/components/chat/MessageList.tsx", True),
+        ("ade/web/e2e/stress/transcript-page.ts", True),
+        ("ade/web/package.json", True),
+        ("ade/ui/src/catalog/index.ts", False),
+        ("iii-directory/ui/styles.css", False),
+        ("packages/console-ui/format.mjs", False),
+        ("pnpm-lock.yaml", False),
+        (".github/workflows/ci.yml", False),
+    ],
+)
+def test_the_lists_run_in_a_browser_only_for_the_console_itself(
+    path: str,
+    runs: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    github_output: Path,
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: [path])
+    assert discover.main(["--base", "main"]) == 0
+    assert json.loads(capsys.readouterr().out)["ade_lists"] is runs
+    assert f"ade_lists={str(runs).lower()}" in github_output.read_text().splitlines()
+    ci = Path(".github/workflows/ci.yml").read_text()
+    assert "${{ steps.bucket.outputs.ade_lists }}" in ci
+    assert "needs.discover.outputs.ade_lists == 'true'" in ci
+
+
 def test_sdk_docs_alone_rebuild_no_worker(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -438,8 +484,14 @@ def test_a_draft_selects_no_heavy_job(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
     monkeypatch.chdir(SCRIPTS.parents[1])
-    # ci.yml turns every suite on; a worker and a crate fill the matrices.
-    files = [".github/workflows/ci.yml", "harness/src/main.rs", "crates/llama-native/src/lib.rs"]
+    # ci.yml turns every suite on; a worker and a crate fill the matrices, and
+    # only the console's own sources turn its lists on.
+    files = [
+        ".github/workflows/ci.yml",
+        "harness/src/main.rs",
+        "crates/llama-native/src/lib.rs",
+        "ade/web/src/App.tsx",
+    ]
     monkeypatch.setattr(discover, "changed_files", lambda base, head: files)
 
     def outputs(*args: str) -> dict[str, object]:
@@ -453,5 +505,28 @@ def test_a_draft_selects_no_heavy_job(
     light = {"changed_workers", "source_changed"}
     assert "harness" in draft["changed_workers"]
     assert {key: draft[key] for key in light} == {key: ready[key] for key in light}
-    assert ready["rust"] and ready["crates"] and ready["integration_changed"]
+    assert ready["rust"] and ready["crates"] and ready["integration_changed"] and ready["ade_lists"]
     assert not any(value for key, value in draft.items() if key not in light | {"any"})
+
+
+@pytest.mark.parametrize("path", ["secrets/src/main.rs", "http/src/main.rs"])
+def test_the_workers_oauth_s_end_to_end_test_starts_run_oauth(
+    path: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: [path])
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert "oauth" in payload["changed_workers"]
+    assert "oauth" not in payload["source_changed"]
+def test_the_worker_atlassian_s_end_to_end_test_starts_runs_atlassian(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.chdir(SCRIPTS.parents[1])
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.setattr(discover, "changed_files", lambda base, head: ["secrets/src/main.rs"])
+    assert discover.main(["--base", "main"]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert "atlassian" in payload["changed_workers"]
+    assert "atlassian" not in payload["source_changed"]

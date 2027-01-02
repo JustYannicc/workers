@@ -22,12 +22,15 @@ import {
   consoleConfigWriter,
 } from '@/hooks/lib/console-config-writer'
 import { useConversationsCtxOptional } from '@/lib/conversations-context'
+import { readEngineFunctions, whenFunctionsQuiet } from '@/lib/engine-functions'
 import { getIiiClient } from '@/lib/iii-client'
 import { subscribeTraceFocus } from '@/lib/trace-focus'
 import { requestChatMessageFocus } from '@/lib/trace-links'
 import type { PageCommandsApi } from '@/types/injectable-ui'
 
-const source = createEngineTraceSource(getIiiClient)
+const source = createEngineTraceSource(getIiiClient, {
+  listFunctions: () => whenFunctionsQuiet().then(readEngineFunctions),
+})
 
 export interface TracesV2Props {
   /** mount with a trace's detail already expanded (stories/deep links) */
@@ -36,12 +39,15 @@ export interface TracesV2Props {
   onRequestClose?: () => void
   /** The pane's command registrar: the page's verbs and keys. */
   commands?: PageCommandsApi
+  /** Whether the pane is on show; the page reads nothing while it is not. */
+  visible?: boolean
 }
 
 export function TracesV2({
   initialTraceId,
   onRequestClose,
   commands,
+  visible,
 }: TracesV2Props) {
   // The traces settings share the `console` entry, and its one writer,
   // with every other feature that read-modify-writes it.
@@ -95,6 +101,7 @@ export function TracesV2({
       sessions={sessions}
       subscribeFocus={subscribeTraceFocus}
       commands={commands}
+      visible={visible}
       initialTraceId={initialTraceId}
       // learn-iii-traces: tour anchor (workers/learn-iii) — a selector,
       // not styling. Do not remove.

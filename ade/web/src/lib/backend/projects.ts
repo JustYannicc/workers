@@ -19,8 +19,16 @@ import {
   type AutocompactSetting,
   TOKENS_RANGE_ERROR,
 } from '@/lib/autocompact'
+import {
+  type ProjectClone,
+  type ProjectRepository,
+  parseProjectClone,
+  parseProjectRepository,
+} from '@/lib/backend/project-clone-status'
+import type { ProjectWorktree } from '@/lib/chat-worktree'
 import { errText } from '@/lib/errors'
 import { getIiiClient, type IiiClient } from '@/lib/iii-client'
+import type { ProjectNewChats } from '@/lib/new-chats'
 import {
   type ProjectSkipPermissions,
   SKIP_REJECTED,
@@ -82,6 +90,14 @@ export function isProjectColor(value: unknown): value is ProjectColor {
   return PROJECT_COLORS.some((color) => color.value === value)
 }
 
+/** A new project takes the first colour no project uses yet. */
+export function firstFreeColor(
+  projects: readonly Pick<ChatProject, 'color'>[],
+): ProjectColor {
+  const used = new Set(projects.map((project) => project.color))
+  return PROJECT_COLORS.find(({ value }) => !used.has(value))?.value ?? 'blue'
+}
+
 export const PROJECT_NAME_MAX = 40
 export const PROJECT_FOLDERS_MAX = 20
 
@@ -128,6 +144,19 @@ export interface ChatProject {
    * `parseProjectSkipPermissions`; absent is `inherit`, malformed is `off`).
    */
   skip_permissions?: unknown
+  /** What a merge starts with in it: read it with `ownSettings`. */
+  repositories?: unknown
+  /** What its new chats start on (read it with `parseProjectNewChats`). */
+  new_chats?: unknown
+  /**
+   * Whether its new chats get a git worktree, as the engine sent it (read it
+   * with `parseProjectWorktree`; absent is `inherit`).
+   */
+  worktree?: unknown
+  /** How far its clone is, while its repository is being cloned or could not be. */
+  clone?: ProjectClone
+  /** What there is to know about the repository it was cloned from. */
+  repository?: ProjectRepository
 }
 
 export interface ProjectList {
@@ -139,6 +168,25 @@ export interface ProjectChange {
   revision: number
   project_id: string
   change: 'created' | 'updated' | 'deleted'
+  /** Only how far its clone is has changed; the revision is as it was. */
+  clone?: ProjectClone
+}
+
+/** An event of `harness::projects::on-changed`; null for anything else. */
+export function parseProjectChange(raw: unknown): ProjectChange | null {
+  if (!raw || typeof raw !== 'object') return null
+  const record = raw as Record<string, unknown>
+  const id = str(record.project_id)
+  const { change } = record
+  if (!id) return null
+  if (change !== 'created' && change !== 'updated' && change !== 'deleted')
+    return null
+  return {
+    revision: num(record.revision, -1),
+    project_id: id,
+    change,
+    clone: parseProjectClone(record.clone),
+  }
 }
 
 /** No trailing slash (except `/` itself), the way the engine stores folders. */
@@ -212,6 +260,13 @@ export function parseProject(raw: unknown): ChatProject | null {
   if ('autocompact' in record) project.autocompact = record.autocompact
   if ('skip_permissions' in record)
     project.skip_permissions = record.skip_permissions
+  if ('repositories' in record) project.repositories = record.repositories
+  if ('new_chats' in record) project.new_chats = record.new_chats
+  if ('worktree' in record) project.worktree = record.worktree
+  const clone = parseProjectClone(record.clone)
+  if (clone) project.clone = clone
+  const repository = parseProjectRepository(record.repository)
+  if (repository) project.repository = repository
   return project
 }
 
@@ -260,6 +315,11 @@ export async function createProject(input: {
   autocompact?: AutocompactSetting
   /** claude-code-skip-permissions §2; the harness stores `inherit` without it. */
   skip_permissions?: ProjectSkipPermissions
+  /** Only the fields named change; `null` follows the setting for all. */
+  repositories?: Record<string, unknown>
+  new_chats?: ProjectNewChats
+  /** New chats in git worktrees; the harness stores `inherit` without it. */
+  worktree?: ProjectWorktree
 }): Promise<ProjectWrite> {
   const c = await client()
   return parseWrite(await c.call(PROJECTS_CREATE_FUNCTION_ID, { ...input }))
@@ -275,6 +335,10 @@ export async function updateProject(input: {
   account?: ProjectAccount
   autocompact?: AutocompactSetting
   skip_permissions?: ProjectSkipPermissions
+  /** Only the fields named change; `null` follows the setting for all. */
+  repositories?: Record<string, unknown>
+  new_chats?: ProjectNewChats
+  worktree?: ProjectWorktree
 }): Promise<ProjectWrite> {
   const c = await client()
   const payload: Record<string, unknown> = { id: input.id }
@@ -287,6 +351,10 @@ export async function updateProject(input: {
   if (input.autocompact !== undefined) payload.autocompact = input.autocompact
   if (input.skip_permissions !== undefined)
     payload.skip_permissions = input.skip_permissions
+  if (input.repositories !== undefined)
+    payload.repositories = input.repositories
+  if (input.new_chats !== undefined) payload.new_chats = input.new_chats
+  if (input.worktree !== undefined) payload.worktree = input.worktree
   return parseWrite(await c.call(PROJECTS_UPDATE_FUNCTION_ID, payload))
 }
 
@@ -346,6 +414,8 @@ export interface ProjectError {
    * `skip_permissions`), when the engine names it.
    */
   field?: string
+  /** What the `ide` worker said no with (`S211`: a folder isn't there). */
+  ide_code?: string
 }
 
 function texts(err: unknown, depth = 0): string[] {
@@ -395,6 +465,15 @@ function detailsOf(record: Record<string, unknown>): Record<string, unknown> {
     : {}
 }
 
+/** The engine's JSON error as sent, for a caller that needs a field of its own. */
+export function errorBody(err: unknown): Record<string, unknown> | null {
+  for (const text of texts(err)) {
+    const parsed = jsonIn(text)
+    if (parsed && typeof parsed.code === 'string') return parsed
+  }
+  return null
+}
+
 /**
  * The engine's JSON error (`{code, message, …}` in the error message, the
  * way tmux reports them), or the bare code when only that survived.
@@ -406,17 +485,16 @@ export function parseProjectError(err: unknown): ProjectError | null {
       return record as unknown as ProjectError
     }
   }
-  for (const text of texts(err)) {
-    const parsed = jsonIn(text)
-    if (parsed && typeof parsed.code === 'string') {
-      return {
-        code: parsed.code,
-        message: str(parsed.message),
-        project_id: str(parsed.project_id),
-        project_name: str(parsed.project_name),
-        folder: str(parsed.folder) ?? str(parsed.path),
-        field: str(parsed.field) ?? str(detailsOf(parsed).field),
-      }
+  const parsed = errorBody(err)
+  if (parsed) {
+    return {
+      code: String(parsed.code),
+      message: str(parsed.message),
+      project_id: str(parsed.project_id),
+      project_name: str(parsed.project_name),
+      folder: str(parsed.folder) ?? str(parsed.path),
+      field: str(parsed.field) ?? str(detailsOf(parsed).field),
+      ide_code: str(parsed.ide_code),
     }
   }
   const code = errorCode(err)
@@ -436,6 +514,8 @@ export interface ProjectErrorDisplay {
     | 'account'
     | 'autocompact'
     | 'skipPermissions'
+    | 'newChats'
+    | 'worktree'
     | 'form'
   message: string
 }
@@ -515,6 +595,12 @@ export function describeProjectError(
       }
       if (parsed.field?.startsWith('skip_permissions')) {
         return { field: 'skipPermissions', message: said ?? SKIP_REJECTED }
+      }
+      if (parsed.field?.startsWith('worktree')) {
+        return { field: 'worktree', message: said ?? errText(err) }
+      }
+      if (parsed.field?.startsWith('new_chats')) {
+        return { field: 'newChats', message: said ?? 'Choose another model' }
       }
       return { field: 'form', message: said ?? errText(err) }
     case 'bad_tokens':

@@ -6,18 +6,17 @@
  */
 
 import { Button, type Host, StatusPanel } from '@iii-dev/console-ui'
-import { useCallback, useEffect, useState } from 'react'
-import { type BrowserHandoff, confirmBrowserHandoff } from '../lib/browser'
+import { type ReactNode, useCallback, useEffect, useState } from 'react'
+import { type BrowserHandoff, confirmBrowserHandoff, UNREAD_MS } from '../lib/browser'
 import { handoffKey } from '../lib/handoffs'
+
+export { UNREAD_MS } from '../lib/browser'
 
 /** After the button: how long the bar says it was heard while whoever asked
  * goes on, asks for something else, or closes the tab. */
 export const HEARD_MS = 20_000
 /** One request ended and the next is on its way: the bar holds its place. */
 export const SWAP_MS = 1_000
-/** A request that takes the place of another cannot be answered by the
- * second half of a double click. */
-export const UNREAD_MS = 600
 
 /** The requests answered here: on the way, taken by the worker, or too late. */
 export type Answers = Readonly<Record<string, 'sent' | 'heard' | 'late'>>
@@ -54,13 +53,19 @@ export function HandoffBar({
   host,
   sessionId,
   handoffs,
+  heldBy,
+  children,
 }: {
   host: Host
   sessionId: string
   handoffs: readonly BrowserHandoff[]
+  heldBy?: string
+  children?: ReactNode
 }) {
   const [answers, setAnswers] = useState<Answers>({})
   const [last, setLast] = useState<BrowserHandoff | null>(null)
+  // A current holder takes the place of the receipt once the request is over.
+  const replaced = Boolean(children) && handoffs.length === 0
   const bar = handoffBar(handoffs, answers, last)
   const handoff = bar?.handoff
   const key = handoff ? handoffKey(handoff) : null
@@ -73,6 +78,10 @@ export function HandoffBar({
   // biome-ignore lint/correctness/useExhaustiveDependencies: the key stands in for the request
   useEffect(() => {
     if (!handoff) return
+    if (replaced) {
+      setLast(null)
+      return
+    }
     if (waiting) {
       setLast(handoff)
       const timer = window.setTimeout(() => setReadable(key), UNREAD_MS)
@@ -82,7 +91,7 @@ export function HandoffBar({
     if (sent) return
     const timer = window.setTimeout(() => setLast(null), heard ? HEARD_MS : SWAP_MS)
     return () => window.clearTimeout(timer)
-  }, [key, waiting, sent, heard])
+  }, [key, waiting, sent, heard, replaced])
 
   const confirm = useCallback(() => {
     if (!handoff || !key) return
@@ -95,15 +104,16 @@ export function HandoffBar({
     )
   }, [host, sessionId, handoff, key])
 
-  if (!bar) return null
+  if (!bar || replaced) return children ?? null
+  const headline = bar.heard ? 'Got it' : 'Waiting for you'
   return (
     <div className="br-ui-banner br-ui-handoff" role="alert">
       <StatusPanel
         variant="warn"
-        headline={bar.heard ? 'Got it' : 'Waiting for you'}
+        headline={heldBy && !bar.heard ? `${headline} · ${heldBy}` : headline}
         detail={
           bar.heard
-            ? 'iii goes on from here. If anything is left to do, it says so here.'
+            ? heldBy || 'iii goes on from here. If anything is left to do, it says so here.'
             : `${bar.handoff.instructions}${bar.more > 0 ? ` (${bar.more} more waiting)` : ''}`
         }
       />

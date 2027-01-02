@@ -87,8 +87,15 @@ impl Bus {
         self.answer(function_id, json!({ "fails": why }));
     }
 
-    /// Answers `answer` when it is asked with this field so, else as before.
-    pub fn answer_when(&self, function_id: &str, (field, value): (&str, &str), answer: Value) {
+    /// Answers `answer` when it is asked with this field so (null: without it),
+    /// else as before.
+    pub fn answer_when(
+        &self,
+        function_id: &str,
+        (field, value): (&str, impl Into<Value>),
+        answer: Value,
+    ) {
+        let value: Value = value.into();
         let when = json!({ "field": field, "value": value, "answer": answer });
         let mut whens = self.whens.lock().unwrap();
         whens.insert(function_id.to_string(), when);
@@ -218,9 +225,12 @@ impl Bus {
                 }
                 let answers = self.answers.lock().unwrap();
                 let answer = answers.get(function_id).cloned();
-                if let Some(why) = answer.as_ref().and_then(|it| it["fails"].as_str()) {
-                    let message = format!("handler error: {why}");
-                    return Err(json!({ "code": "invocation_failed", "message": message }));
+                if let Some(error) = answer.as_ref().and_then(|it| it.get("fails")) {
+                    if let Some(why) = error.as_str() {
+                        let message = format!("handler error: {why}");
+                        return Err(json!({ "code": "invocation_failed", "message": message }));
+                    }
+                    return Err(error.clone());
                 }
                 answer.ok_or_else(|| json!({ "code": "function_not_found", "message": "nobody" }))
             }

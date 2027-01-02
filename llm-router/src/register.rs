@@ -259,26 +259,33 @@ pub async fn register_router(iii: IIIClient) -> Result<RouterRefs, Error> {
         ))
         .description(surface::VOICES_LIST_DESC),
     );
+    // Like chat and complete: a request that does not decode (a malformed
+    // `tool_choice`, say) is `router/invalid_request`, not `invocation_failed`.
     iii.register_function(
         surface::COUNT_TOKENS_ID,
-        RegisterFunction::new_async(crate::count_tokens::make_count_tokens(
-            iii.clone(),
-            registry.clone(),
-            catalog.clone(),
-            config.clone(),
-        ))
+        typed_async_with_bad_request(
+            crate::count_tokens::make_count_tokens(
+                iii.clone(),
+                registry.clone(),
+                catalog.clone(),
+                config.clone(),
+            ),
+            invalid_request_from_serde,
+        )
         .description(surface::COUNT_TOKENS_DESC)
         .metadata(internal_meta()),
     );
     iii.register_function(
         surface::MODELS_LIST_ID,
         RegisterFunction::new_async(make_models_list(catalog.clone()))
-            .description(surface::MODELS_LIST_DESC),
+            .description(surface::MODELS_LIST_DESC)
+            .metadata(json!({ "needs_human": false })),
     );
     iii.register_function(
         surface::MODELS_GET_ID,
         RegisterFunction::new_async(make_models_get(catalog.clone()))
-            .description(surface::MODELS_GET_DESC),
+            .description(surface::MODELS_GET_DESC)
+            .metadata(json!({ "needs_human": false })),
     );
     iii.register_function(
         surface::MODELS_BUDGET_ID,
@@ -293,7 +300,8 @@ pub async fn register_router(iii: IIIClient) -> Result<RouterRefs, Error> {
     iii.register_function(
         surface::MODELS_SUPPORTS_ID,
         RegisterFunction::new_async(make_models_supports(catalog.clone()))
-            .description(surface::MODELS_SUPPORTS_DESC),
+            .description(surface::MODELS_SUPPORTS_DESC)
+            .metadata(json!({ "needs_human": false })),
     );
     iii.register_function(
         surface::PROVIDER_LIST_ID,
@@ -303,7 +311,8 @@ pub async fn register_router(iii: IIIClient) -> Result<RouterRefs, Error> {
             secrets.clone(),
             catalog.clone(),
         ))
-        .description(surface::PROVIDER_LIST_DESC),
+        .description(surface::PROVIDER_LIST_DESC)
+        .metadata(json!({ "needs_human": false })),
     );
     iii.register_function(
         surface::PROVIDER_CHECK_ID,

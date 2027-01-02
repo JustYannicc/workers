@@ -336,6 +336,20 @@ test('the ide configuration entry (ui_form "ide") renders the shell spec', async
   assert.match(entry, /host\.configForms\.register\('shell', configurationForm\('shell'\)\)/)
 })
 
+test('IDE worktrees show both defaults and let a disk limit of zero be saved', async () => {
+  const manifest = await loadManifest()
+  const ide = manifest.workerConfigurationSpecs.get('shell')
+  const [group] = ide.sections.find((section) => section.title === 'Worktrees').fields
+  assert.deepEqual(group.path, ['worktrees'])
+  const [free, fast, packages] = group.fields
+  assert.deepEqual([free.kind, free.path, free.min, free.placeholder], ['number', ['keep_free_mb'], 0, '10240'])
+  assert.deepEqual([fast.kind, fast.path, fast.defaultValue], ['switch', ['fast_checkout'], true])
+  assert.deepEqual([packages.kind, packages.path, packages.defaultValue], ['switch', ['packages'], true])
+  const { setAtPath } = await loadConfigurationValues()
+  const value = { worktrees: { packages: false } }
+  assert.deepEqual(setAtPath(value, [...group.path, ...free.path], 0), { worktrees: { packages: false, keep_free_mb: 0 } })
+})
+
 test('ide declares commit-message controls: a model with its thinking level, and multiline instructions', async () => {
   const manifest = await loadManifest()
   const ide = manifest.workerConfigurationSpecs.get('shell')
@@ -458,7 +472,7 @@ test('computer picks its judge provider from the judges registered next to the h
   assert.equal(judge.optional, true)
   assert.equal(judge.owner, 'computer::run')
 
-  const { judgeCatalog, statusProblem, judgeOptions, judgeSetup, operationNote } = await loadModule(
+  const { judgeCatalog, listJudgeFunctions, statusProblem, judgeOptions, judgeSetup, operationNote } = await loadModule(
     'src/configuration-forms/judge-providers.ts',
   )
   const row = (function_id, namespace = 'proj') => ({ function_id, namespace, metadata: { internal: true } })
@@ -478,6 +492,17 @@ test('computer picks its judge provider from the judges registered next to the h
       null,
     ],
   }
+  // Asked in parts, never for every function: the same catalog.
+  const engine = {
+    call: async (_id, { prefix }) => {
+      assert.ok(prefix)
+      return { functions: listed.functions.filter((entry) => String(entry?.function_id).startsWith(prefix)) }
+    },
+  }
+  assert.deepEqual(
+    judgeCatalog(await listJudgeFunctions(engine, 'computer::run'), 'computer::run'),
+    judgeCatalog(listed, 'computer::run'),
+  )
   assert.deepEqual(judgeCatalog(listed, 'computer::run'), {
     namespace: 'proj',
     hub: true,
@@ -1038,6 +1063,13 @@ test('legacy computer and tailscale envelopes migrate without losing unrelated v
     assert.deepEqual(migrated.tenant, { keep: true })
     assert.deepEqual(migrated.future_worker_field, { keep: true })
   }
+})
+
+test('the tailscale form takes 0 for a worker without a default port', async () => {
+  const manifest = await loadManifest()
+  const { sections } = manifest.workerConfigurationSpecs.get('tailscale')
+  const port = sections.flatMap((section) => section.fields).find((field) => field.path[0] === 'default_https_port')
+  assert.deepEqual([port.min, port.max], [0, 65535])
 })
 
 test('computer and tailscale declarative specs opt into their legacy envelopes', async () => {

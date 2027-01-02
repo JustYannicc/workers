@@ -21,6 +21,7 @@ use iii_sdk::{IIIClient, RegisterFunction};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::allowed_workers::SET_WITH;
 use crate::configuration::PortCell;
 use crate::server;
 use crate::ui_assets::{ManifestAsset, ManifestWorker, UiRegistry};
@@ -40,21 +41,52 @@ pub fn register_all(
     engine_url: &str,
     ui: Option<Arc<UiRegistry>>,
     workspace: Arc<WorkspaceStore>,
+    copy_id: Option<String>,
 ) {
     register_status(iii, port, engine_url);
+    register_copy_id(iii, copy_id);
     register_ui_manifest(iii, ui.clone());
     register_ui_serve(iii, ui);
     working_directory::register(iii);
     working_directory::observe_hooks(iii);
     crate::onboarding::register(iii, workspace.clone());
     crate::context_tracking::register(iii, workspace.clone());
+    crate::saved_views::register(iii, workspace.clone());
+    crate::texts::register(iii);
     workspace::register(iii, workspace);
     subscribe::register(iii);
     crate::conversations::register(iii);
     crate::compose::register(iii);
     mentions::register(iii);
     tracing::info!(
-        "registered ade::status, ade::ui-manifest, ade::ui::serve, ade::subscribe, ade::working-directory::{{propose,inject-guidance}}, ade::workspace::{{get,set,list,open,close}}, ade::conversations::*, ade::onboarding::{{scan,get,set,prompts}}, ade::compose::*, ade::mentions::trace::{{search,get}}, ade::workspace::on-changed and ade::compose::on-changed"
+        "registered ade::status, ade::copy-id, ade::ui-manifest, ade::ui::serve, ade::subscribe, ade::working-directory::{{propose,inject-guidance}}, ade::workspace::{{get,set,list,open,close}}, ade::conversations::*, ade::onboarding::{{scan,get,set,prompts}}, ade::saved-views::{{list,save,change,delete}}, ade::texts::{{issue,comment,review,pull-request}}, ade::compose::*, ade::mentions::trace::{{search,get}}, ade::workspace::on-changed and ade::compose::on-changed"
+    );
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CopyIdInput {}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CopyIdOutput {
+    /// `null` when this ADE has no data directory it can write to.
+    pub id: Option<String>,
+}
+
+/// `ade::copy-id` — whose chats a browser saves ([`crate::copy_id`]), over the
+/// engine: only an id that came by the same connection as the chats says that
+/// they are this one's.
+fn register_copy_id(iii: &Arc<IIIClient>, id: Option<String>) {
+    iii.register_function(
+        "ade::copy-id",
+        RegisterFunction::new_async(move |_: CopyIdInput| {
+            let id = id.clone();
+            async move { Ok::<_, Error>(CopyIdOutput { id }) }
+        })
+        .description(
+            "Internal: the id the console keeps this browser's saved chat list under. \
+             It changes with the ADE's data directory, the engine's address and the namespace.",
+        )
+        .metadata(serde_json::json!({ "internal": true })),
     );
 }
 
@@ -73,6 +105,12 @@ pub struct UiManifestOutput {
     /// Per-worker summary — includes disabled workers (their toggle state
     /// lives in the console configuration's `injectableUi.disabledWorkers`).
     pub workers: Vec<ManifestWorker>,
+    /// Set when the ADE was started to load the assets of these workers only
+    /// (`name` or `name@version`), besides its own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allowed_workers: Option<Vec<String>>,
+    /// What sets that list; no function and no configuration does.
+    pub allowed_workers_set_with: &'static str,
 }
 
 /// `ade::ui-manifest` — the authoritative *loadable* asset set (only
@@ -89,11 +127,15 @@ fn register_ui_manifest(iii: &Arc<IIIClient>, ui: Option<Arc<UiRegistry>>) {
                         disabled: false,
                         assets: registry.manifest(),
                         workers: registry.workers(),
+                        allowed_workers: registry.allowed_workers(),
+                        allowed_workers_set_with: SET_WITH,
                     },
                     None => UiManifestOutput {
                         disabled: true,
                         assets: Vec::new(),
                         workers: Vec::new(),
+                        allowed_workers: None,
+                        allowed_workers_set_with: SET_WITH,
                     },
                 })
             }

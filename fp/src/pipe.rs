@@ -394,7 +394,14 @@ fn forbidden_unprefixed_step(
              worker authority, which would bypass the agent-level deny on them",
         );
     }
-    // The rest answer with schedules, and cron tells an agent what its
+    // The watches of web::page::* as `state` keeps them.
+    if function_id.starts_with("web::state::") {
+        return Some(
+            "the web worker's private functions are not supported in a pipe — steps run with \
+             worker authority, which would bypass the agent-level deny on them",
+        );
+    }
+    // cron's others answer with schedules, and cron tells an agent what its
     // conversation may read: a turn's call says whose it is, a step's does not.
     // `delete` answers with the id alone.
     if (function_id.starts_with("cron::schedules::") || function_id.starts_with("cron::runs::"))
@@ -657,7 +664,14 @@ fn forbidden_unprefixed_step(
         || function_id.ends_with("::accounts::credential")
         || matches!(
             function_id,
-            "email::config-status"
+            // A token for the worker that asks, and pipes ask in this one's
+            // name. Other `auth::` functions can be anybody's own.
+            "auth::get_token"
+                | "auth::set_token"
+                | "auth::get_id_token"
+                | "auth::sign_in_for"
+                | "auth::sign_in_result"
+                | "email::config-status"
                 | "claude::auth::status"
                 | "pi::auth::status"
                 | "storage::getBucket"
@@ -822,11 +836,25 @@ fn forbidden_unprefixed_step(
                 | "computer::journal::picture"
                 // The names a widget's settings offer in the iii app.
                 | "queue::options"
+                | "workflow::list-all"
                 // The files a message of the Chat draws, in parts.
                 | "storage::readForMessage"
                 | "ios-simulator::touch"
                 | "ios-simulator::watch"
                 | "ios-simulator::frame"
+                | "android::touch"
+                | "android::watch"
+                | "android::frame"
+                | "android::video"
+                | "android::rotate"
+                | "devices::touch"
+                | "devices::watch"
+                | "devices::webrtc::settings"
+                | "devices::webrtc::offer"
+                | "devices::webrtc::close"
+                | "devices::sources::test"
+                | "devices::expo::account"
+                | "devices::expo::count-again"
                 | "a2ui::action"
                 | "a2ui::binding::apply"
                 | "a2ui::stamp-session"
@@ -842,8 +870,12 @@ fn forbidden_unprefixed_step(
     }
     if function_id.starts_with("shell::scm::")
         || function_id.starts_with("shell::worktree::")
+        || function_id.starts_with("shell::repository::")
         || function_id.starts_with("github::webhooks::")
         || function_id.starts_with("ade::conversations::")
+        || function_id.starts_with("ade::saved-views::")
+        || function_id.starts_with("ade::texts::")
+        || function_id.starts_with("directory::mine::")
         || matches!(
             function_id,
             "directory::pre-generate"
@@ -855,6 +887,7 @@ fn forbidden_unprefixed_step(
                 | "security-scan::execute"
                 | "sentinel::ingest"
                 | "ios-simulator::tenants::list"
+                | "android::tenants::list"
                 | "worktree::land-step"
                 | "slack::events"
                 | "openwiki::cron::refresh-due"
@@ -869,6 +902,12 @@ fn forbidden_unprefixed_step(
                 | "computer::resize"
                 | "computer::run::stop"
                 | "computer::journal::keep"
+                // The same for a simulator and an emulator.
+                | "ios-simulator::control"
+                | "android::control"
+                // Needs approval, which a step would skip.
+                | "devices::close-any"
+                | "devices::open-paid"
         )
     {
         return Some(
@@ -1647,6 +1686,9 @@ pub(crate) mod tests {
             ("approval::resolve", "worker"),
             ("configuration::get", "credential"),
             ("oauth::anthropic::login", "credential"),
+            ("auth::get_token", "credential"),
+            ("auth::set_token", "credential"),
+            ("laptop::auth::get_token", "credential"),
             ("secrets::resolve", "secrets::list/get/status/detect"),
             ("secrets::on-changed", "secrets::list/get/status/detect"),
             ("identity::member::invite", "for a person to say"),
@@ -1704,6 +1746,9 @@ pub(crate) mod tests {
             ("cron::state::get", "private functions"),
             ("cron::state::compare-and-set", "private functions"),
             ("laptop::cron::state::compare-and-set", "private functions"),
+            ("web::state::list", "private functions"),
+            ("web::state::compare-and-set", "private functions"),
+            ("laptop::web::state::compare-and-set", "private functions"),
         ] {
             let req = parse(json!({ "through": [{ "function": function }] })).unwrap();
             assert!(validate(&req).unwrap_err().contains(needle), "{function}");
@@ -1724,7 +1769,7 @@ pub(crate) mod tests {
         .unwrap();
         assert!(validate(&mcp).is_ok());
 
-        // Only workflow::start is refused: reading or stopping a run is harmless.
+        // Reading or stopping one known run is still allowed.
         let wf = parse(json!({ "through": [
             { "function": "workflow::status", "payload": { "run_id": "r" } },
             { "function": "workflow::stop", "payload": { "run_id": "r" } },
@@ -2065,6 +2110,10 @@ pub(crate) mod tests {
             "approval::resolve",
             "configuration::get",
             "oauth::anthropic::login",
+            "auth::get_token",
+            "auth::get_id_token",
+            "auth::sign_in_for",
+            "auth::sign_in_result",
             "secrets::resolve",
             "secrets::access",
             "secrets::set",
@@ -2294,6 +2343,8 @@ pub(crate) mod tests {
             }
         }
         assert_eq!(forbidden_step("my-identity::join", true), None);
+        // An app's own, as iii's guides name them.
+        assert_eq!(forbidden_step("auth::session", true), None);
     }
 
     #[test]
@@ -2409,16 +2460,33 @@ pub(crate) mod tests {
             ("computer::look", "console UI"),
             ("computer::journal::picture", "console UI"),
             ("queue::options", "console UI"),
+            ("workflow::list-all", "console UI"),
+            ("workflow::on-run-changed", "lifecycle"),
             ("queue::native-ui", "console UI"),
             ("storage::native-ui", "console UI"),
             ("storage::readForMessage", "console UI"),
             ("a2ui::action", "console UI"),
+            ("android::video", "console UI"),
+            ("android::rotate", "console UI"),
+            ("devices::touch", "console UI"),
+            ("devices::webrtc::settings", "console UI"),
+            ("devices::webrtc::offer", "console UI"),
+            ("devices::webrtc::close", "console UI"),
+            ("devices::expo::account", "console UI"),
+            ("devices::expo::count-again", "console UI"),
+            ("devices::close-any", "policy denies"),
+            ("devices::open-paid", "policy denies"),
             ("slack::interactions", "console UI"),
             ("github::repo::options", "console UI"),
             ("shell::scm::commit-message", "policy denies"),
             ("shell::worktree::create", "policy denies"),
+            ("shell::repository::clone", "policy denies"),
+            ("shell::repository::create", "policy denies"),
             ("github::webhooks::receive", "policy denies"),
             ("ade::conversations::import", "policy denies"),
+            ("ade::saved-views::list", "policy denies"),
+            ("ade::saved-views::delete", "policy denies"),
+            ("ade::texts::comment", "policy denies"),
             ("kanban::ticket::delete", "policy denies"),
             ("kanban::release::delete", "policy denies"),
             ("eval::step", "policy denies"),
@@ -2428,6 +2496,8 @@ pub(crate) mod tests {
             ("openwiki::cron::refresh-due", "policy denies"),
             ("tmux::usage::claude_outside", "policy denies"),
             ("computer::sessions::hold", "policy denies"),
+            ("ios-simulator::control", "policy denies"),
+            ("android::control", "policy denies"),
             ("computer::resize", "policy denies"),
             ("computer::run::stop", "policy denies"),
             ("computer::journal::keep", "policy denies"),

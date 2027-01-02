@@ -70,6 +70,42 @@ jobs:
       - run: scripts/check-terminology.sh --self-test
       - run: scripts/check-terminology.sh
 
+  # Rules of the page check that came when worker pages had many findings
+  # already: only what a change adds is shown. It warns, and fails for a page
+  # that is new; without `--warn` it fails for all.
+  page-lint:
+    name: Worker pages, what is new
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          # A pull request's checkout is its merge commit: the first parent is
+          # the base it was merged with.
+          fetch-depth: 2
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: node packages/console-ui/lint-new.mjs --base HEAD^1 --warn
+  # No new source file over 500 lines, and none that is over already may grow.
+  # Both only warn: `--over fail` and `--growth fail` make them block.
+  file-size:
+    name: File size
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          # A pull request's checkout is its merge commit: the first parent is
+          # the base it was merged with.
+          fetch-depth: 2
+      - run: python3 .github/scripts/file_size.py --base HEAD^1 --over warn --growth warn
+
   # ──────────────────────────────────────────────────────────────
   # Discover: enumerate changed catalog workers and bucket their artifact
   # kinds for the matrix jobs below.
@@ -93,6 +129,7 @@ jobs:
       traces_ui: ${{ steps.bucket.outputs.traces_ui }}
       native_ui_docs: ${{ steps.bucket.outputs.native_ui_docs }}
       ade_web: ${{ steps.bucket.outputs.ade_web }}
+      ade_lists: ${{ steps.bucket.outputs.ade_lists }}
       any: ${{ steps.bucket.outputs.any }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -193,6 +230,48 @@ jobs:
             echo "::error::PR checks failed for: ${failed[*]}"
             exit 1
           fi
+
+  # ──────────────────────────────────────────────────────────────
+  # The files and exports of the pnpm workspace this pull request leaves
+  # unused. Findings are warnings, and old ones aren't told.
+  # ──────────────────────────────────────────────────────────────
+  unused-code:
+    name: Unused files and exports
+    if: github.event_name == 'pull_request' && !github.event.pull_request.draft
+    # Not even a failed install is a reason to stop a pull request here.
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          # A pull request's checkout is its merge commit: the first parent is
+          # the base it was merged with.
+          fetch-depth: 2
+
+      - name: Look for changed scripts
+        id: scripts
+        run: |
+          set -euo pipefail
+          changed=$(git diff --name-only HEAD^1 HEAD -- '*.ts' '*.tsx' '*.mts' '*.mjs' '*.js' '*.jsx' '*.html' '*package.json' pnpm-workspace.yaml knip.jsonc)
+          echo "found=$([[ -n "$changed" ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+        if: steps.scripts.outputs.found == 'true'
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        if: steps.scripts.outputs.found == 'true'
+        with:
+          node-version: 22
+          cache: 'pnpm'
+          cache-dependency-path: '**/pnpm-lock.yaml'
+
+      - name: Look for unused files and exports (warning only)
+        if: steps.scripts.outputs.found == 'true'
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts
+          python3 .github/scripts/unused_code.py --base HEAD^1
 
   # ──────────────────────────────────────────────────────────────
   # Rust per-worker lint + test
@@ -320,9 +399,9 @@ jobs:
       # (presentation, access, schema form); iii-cloud: the page's model and
       # components, plus its biome lint; iii-directory: the composer's
       # run-settings model and menu; acp-client: the Chat cards' parsers and
-      # renderer. Installed by the pre-build.
+      # renderer; tailscale: the page; kanban: the words of its rows. Installed by the pre-build.
       - name: UI tests
-        if: matrix.worker == 'memory' || matrix.worker == 'workflow' || matrix.worker == 'mcp-client' || matrix.worker == 'iii-cloud' || matrix.worker == 'iii-directory' || matrix.worker == 'acp-client'
+        if: matrix.worker == 'memory' || matrix.worker == 'workflow' || matrix.worker == 'mcp-client' || matrix.worker == 'iii-cloud' || matrix.worker == 'iii-directory' || matrix.worker == 'acp-client' || matrix.worker == 'tailscale' || matrix.worker == 'kanban'
         working-directory: ${{ matrix.worker }}/ui
         run: pnpm test
 
@@ -425,9 +504,11 @@ jobs:
       # (tests/support/engine.rs). provider-claude-code: so does its test of
       # who receives an install's status (src/register.rs). cockpit: a widget
       # from the agent that writes it to the finger that touches it
-      # (tests/widgets/whole.rs). Under CI=true they fail without it.
-      - name: Install pinned iii engine (iii-cloud, harness, provider-claude-code, cockpit)
-        if: matrix.worker == 'iii-cloud' || matrix.worker == 'harness' || matrix.worker == 'provider-claude-code' || matrix.worker == 'cockpit'
+      # (tests/widgets/whole.rs). mcp-client: discovery and calls for
+      # workers-only servers (tests/workers_only_engine.rs).
+      # Under CI=true they fail without it.
+      - name: Install pinned iii engine (iii-cloud, harness, provider-claude-code, cockpit, mcp-client)
+        if: matrix.worker == 'iii-cloud' || matrix.worker == 'harness' || matrix.worker == 'provider-claude-code' || matrix.worker == 'cockpit' || matrix.worker == 'mcp-client'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           III_RELEASE_TAG: ${{ matrix.worker == 'harness' && 'iii/v0.28.0' || env.III_RELEASE_TAG }}
@@ -490,10 +571,42 @@ jobs:
         if: matrix.worker == 'browser'
         run: cargo test --locked
 
+      # mcp-client: a tool call that waits for a person, across an engine of its
+      # own on a free port. Without one the suite above skips the test.
+      - name: Install pinned iii engine (mcp-client)
+        if: matrix.worker == 'mcp-client'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
+          sh /tmp/install-iii.sh
+          export PATH="$HOME/.local/bin:$HOME/.iii/bin:$PATH"
+          engine_bin=$(command -v iii)
+          [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
+          echo "III_ENGINE_BIN=$engine_bin" >> "$GITHUB_ENV"
+          iii --version
+
+      - name: Held calls on a real engine (mcp-client)
+        if: matrix.worker == 'mcp-client'
+        env:
+          III_E2E_REQUIRE: '1'
+        run: |
+          set -euo pipefail
+          port=$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')
+          dir=$(mktemp -d)
+          printf 'workers:\n  - name: iii-worker-manager\n    config:\n      host: 127.0.0.1\n      port: %s\n' "$port" > "$dir/config.yaml"
+          (cd "$dir" && exec "$III_ENGINE_BIN" --no-update-check --config config.yaml) > "$dir/engine.log" 2>&1 &
+          engine=$!
+          trap 'kill "$engine" 2>/dev/null || true' EXIT
+          III_ENGINE_WS_URL="ws://127.0.0.1:$port" cargo test --locked --all-features --test engine \
+            || { cat "$dir/engine.log"; exit 1; }
+
       # cron: its saved schedules against an engine and a State that the tests
-      # kill themselves. Without both the suite above skips them.
-      - name: Install pinned iii engine and build State (cron, cockpit)
-        if: matrix.worker == 'cron' || matrix.worker == 'cockpit'
+      # kill themselves. workflow: its events and lists on an engine, one of
+      # them with State's own replies. Without both the suite above skips them.
+      - name: Install pinned iii engine and build State (cron, cockpit, workflow)
+        if: matrix.worker == 'cron' || matrix.worker == 'cockpit' || matrix.worker == 'workflow'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -519,8 +632,15 @@ jobs:
           III_E2E_REQUIRE: '1'
         run: cargo test --locked --test e2e_saved
 
-      # tailscale: a new key's value handed to the real `secrets` worker over a
-      # real engine. Without both the suite above skips it.
+      - name: Runs and their events end to end (workflow)
+        if: matrix.worker == 'workflow'
+        env:
+          III_E2E_REQUIRE: '1'
+        run: cargo test --locked --test run_completed
+
+      # tailscale: a new key's value handed to the real `secrets` worker, and the
+      # worker's first start, over a real engine. Without them the suite above
+      # skips both.
       - name: Install pinned iii engine and build secrets (tailscale)
         if: matrix.worker == 'tailscale'
         env:
@@ -541,11 +661,38 @@ jobs:
             echo "III_SECRETS_BIN=$secrets_bin"
           } >> "$GITHUB_ENV"
 
-      - name: New keys end to end (tailscale)
+      - name: New keys and the first start end to end (tailscale)
         if: matrix.worker == 'tailscale'
         env:
           III_E2E_REQUIRE: '1'
-        run: cargo test --locked --test e2e_secrets
+        run: cargo test --locked --test e2e_secrets --test e2e_configuration
+
+      # ios-simulator: who waits for whom on one simulator depends on how iii
+      # carries a chat's name and on session::get, so that test takes a real
+      # engine and session-manager. Only `xcrun` is a stand-in, so Linux does.
+      - name: Install pinned iii engine and build session-manager (ios-simulator)
+        if: matrix.worker == 'ios-simulator'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
+          sh /tmp/install-iii.sh
+          export PATH="$HOME/.local/bin:$HOME/.iii/bin:$PATH"
+          engine_bin=$(command -v iii)
+          [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
+          iii --version
+          cargo build --locked --manifest-path ../session-manager/Cargo.toml --bin session-manager
+          sessions_bin="$GITHUB_WORKSPACE/session-manager/target/debug/session-manager"
+          [[ -x "$sessions_bin" ]] || { echo "::error::session-manager is unavailable"; exit 3; }
+          {
+            echo "III_ENGINE_BIN=$engine_bin"
+            echo "III_SESSION_MANAGER_BIN=$sessions_bin"
+          } >> "$GITHUB_ENV"
+
+      - name: Two chats on one simulator (ios-simulator)
+        if: matrix.worker == 'ios-simulator'
+        run: cargo test --locked --all-features --test simctl -- --ignored
 
       # The Dashboard, and a page that an agent made kept on it.
       - name: End to end (cockpit)
@@ -562,6 +709,34 @@ jobs:
           }
           of_it dashboard e2e::
           of_it widgets off_the_dashboard
+
+      # oauth: its tests on a real engine, and a sign-in through the real secrets
+      # and http of this checkout. Without them the suite above skips both.
+      - name: Install pinned iii engine and build secrets and http (oauth)
+        if: matrix.worker == 'oauth'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
+          sh /tmp/install-iii.sh
+          export PATH="$HOME/.local/bin:$HOME/.iii/bin:$PATH"
+          engine_bin=$(command -v iii)
+          [[ -x "$engine_bin" ]] || { echo "::error::iii engine is not executable"; exit 3; }
+          iii --version
+          for worker in secrets http; do
+            cargo build --locked --manifest-path "../$worker/Cargo.toml" --bin "$worker" --target-dir "$RUNNER_TEMP/workers"
+          done
+          {
+            echo "III_ENGINE_BIN=$engine_bin"
+            echo "III_WORKERS_BIN=$RUNNER_TEMP/workers/debug"
+          } >> "$GITHUB_ENV"
+
+      - name: End to end (oauth)
+        if: matrix.worker == 'oauth'
+        env:
+          III_E2E_REQUIRE: '1'
+        run: cargo test --locked --test on_an_engine --test end_to_end
 
       # identity, chat-client: several machines against engines the tests start
       # themselves, with real workers next to them. Without those the suite above
@@ -593,6 +768,25 @@ jobs:
         env:
           III_E2E_REQUIRE: '1'
         run: cargo test --locked --test e2e
+
+      # atlassian: the program itself with the real secrets of this checkout, up
+      # to Atlassian's door. Without them the suite above skips it.
+      - name: End to end (atlassian)
+        if: matrix.worker == 'atlassian'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          III_E2E_REQUIRE: '1'
+          III_WORKERS_BIN: ${{ runner.temp }}/workers/debug
+        run: |
+          set -euo pipefail
+          curl -fsSL https://install.iii.dev/iii/main/install.sh -o /tmp/install-iii.sh
+          sh /tmp/install-iii.sh
+          export PATH="$HOME/.local/bin:$HOME/.iii/bin:$PATH"
+          III_ENGINE_BIN=$(command -v iii)
+          export III_ENGINE_BIN
+          iii --version
+          cargo build --locked --manifest-path ../secrets/Cargo.toml --bin secrets --target-dir "$RUNNER_TEMP/workers"
+          cargo test --locked --test end_to_end
 
       # sandbox-libkrun: --all-features would turn on embed-init and
       # embed-libkrunfw without a built guest init, so it gets its own steps.
@@ -664,6 +858,14 @@ jobs:
           worker: ${{ matrix.worker }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
+      # web: a chat's watch of a website is kept in State. Its tests skip
+      # themselves without an engine, so the step below gives them both.
+      - name: Build State (web)
+        if: github.event_name == 'pull_request' && matrix.worker == 'web'
+        run: |
+          (cd ../state/ui && pnpm install --frozen-lockfile && pnpm build)
+          cargo build --locked --manifest-path ../state/Cargo.toml --bin state
+
       # The smoke action installed the pinned CLI. Use a fresh engine for
       # the handoff so only the test's workers can answer its calls.
       - name: Test Web page reader on a dedicated engine
@@ -672,14 +874,18 @@ jobs:
 
       # Opens the console the smoke just booted, with 129 worker page files, and
       # fails when a visit asks for more files or bytes than the limits in
-      # ade/web/e2e/stress/cold-start.spec.ts. The smoke installed the engine.
+      # ade/web/e2e/stress/cold-start.spec.ts, or when the saved chat list is
+      # late or another project's, or when an open chat receives more than the
+      # limits in chat-traffic.spec.ts. The smoke installed the engine.
       - name: Cold start limits (ade)
         if: github.event_name == 'pull_request' && matrix.worker == 'ade'
         working-directory: ade/web
         env:
           COLD_START_ADE_BIN: ${{ github.workspace }}/ade/target/debug/ade
+          COLD_START_SESSION_MANAGER_BIN: ${{ github.workspace }}/session-manager/target/debug/session-manager
         run: |
           set -euo pipefail
+          cargo build --locked --manifest-path ../../session-manager/Cargo.toml
           III_ENGINE_BIN="$(command -v iii)"
           export III_ENGINE_BIN
           pnpm exec playwright install --with-deps chromium
@@ -745,7 +951,7 @@ jobs:
           workspaces: iii-directory -> target
 
       - name: Stub the embedded console UI
-        run: mkdir -p ui/dist && touch ui/dist/page.js ui/dist/styles.css
+        run: mkdir -p ui/dist && touch ui/dist/page.js ui/dist/page-body.js ui/dist/styles.css
 
       - name: Build and prove the dense lane compiled in
         env:
@@ -1208,7 +1414,7 @@ jobs:
 
       - name: Build the console UI
         working-directory: ios-simulator/ui
-        run: pnpm install --frozen-lockfile && pnpm build
+        run: pnpm install --frozen-lockfile && pnpm build && pnpm --filter @iii-workers/device-ui test
 
       - name: Run clippy
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
@@ -1581,6 +1787,9 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+          # A pull request's checkout is its merge commit: the first parent is
+          # the base it was merged with.
+          fetch-depth: 2
 
       - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
 
@@ -1596,16 +1805,24 @@ jobs:
 
       - name: ADE design system (@shadcn/lint)
         # Raw palette colours, off-scale values, restyled components, inline
-        # styles and classes Tailwind cannot generate fail the build. Code
-        # older than the gate is counted in ade/web/eslint-suppressions.json;
+        # styles, classes Tailwind cannot generate and text that would stand
+        # still (ade/no-hidden-read) fail the build. Code older than the gate
+        # is counted in ade/web/eslint-suppressions.json;
         # a file may not grow its count, and a fixed finding must be pruned
         # (pnpm --filter chat-app lint:design:prune) so the count shrinks.
         run: pnpm --filter chat-app lint:design
 
-      - name: ADE design system baseline never grows
-        # ESLint accepts any count in eslint-suppressions.json, so a raised
-        # count would hide a new finding. Compare with the base revision;
-        # no baseline there (the gate's first) passes.
+      - name: ADE Biome and the console's own rules, what is new
+        # Only warns: without `--warn` it fails.
+        if: github.event_name == 'pull_request'
+        run: pnpm --filter chat-app lint:new --base HEAD^1 --warn
+
+      - name: ADE baselines never grow
+        # ESLint accepts any count in eslint-suppressions.json, and the React
+        # Compiler test any in react-compiler-skips.json, so a raised count
+        # would hide a new finding. Compare with the base revision; no
+        # baseline there (the gate's first) passes, and so does a rule the
+        # base's config doesn't have yet.
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
         run: |
@@ -1615,13 +1832,79 @@ jobs:
             git fetch --no-tags --depth=1 origin "$BASE_SHA"
             git show "$BASE_SHA:ade/web/eslint-suppressions.json" > "$base_file" 2>/dev/null || rm -f "$base_file"
           fi
-          node ade/web/scripts/check-suppression-growth.mjs "$base_file" ade/web/eslint-suppressions.json
+          for baseline in eslint-suppressions.json react-compiler-skips.json; do
+            base_file="$RUNNER_TEMP/base-$baseline"
+            if [[ "$known_base" == true ]]; then
+              git show "$BASE_SHA:ade/web/$baseline" > "$base_file" 2>/dev/null || rm -f "$base_file"
+            fi
+            config=''
+            if [[ "$known_base" == true && "$baseline" == eslint-suppressions.json ]]; then
+              config="$RUNNER_TEMP/base-eslint.config.mjs"
+              git show "$BASE_SHA:ade/web/eslint.config.mjs" > "$config" 2>/dev/null || config=''
+            fi
+            node ade/web/scripts/check-suppression-growth.mjs "$base_file" "ade/web/$baseline" ${config:+"$config"}
+          done
 
       - name: ADE console tests
         run: pnpm --filter chat-app test
+      # Budgets in processor time, for files whose diff once froze the console.
+      - name: Benchmark large diffs
+        run: pnpm --filter chat-app bench
 
       - name: ade/ui tests
         run: pnpm --filter '@iii-workers/console-worker-ui' test
+
+      # Clicks between workspaces in a real browser, over a made-up engine, and
+      # fails on counts: ade/web/e2e/stress/workspaces.spec.ts.
+      - name: Workspace switching limits
+        working-directory: ade/web
+        run: |
+          pnpm exec playwright install --with-deps --only-shell chromium
+          pnpm test:workspaces
+
+  # ──────────────────────────────────────────────────────────────
+  # The message list and the chat list in a real layout, which jsdom does not
+  # have: opening at the end, following an answer, holding the reader's place.
+  # Only for changes in ade/web itself (discover's ade_lists).
+  # ──────────────────────────────────────────────────────────────
+  ade-web-lists:
+    name: "ade-web: message list in a browser"
+    needs: discover
+    if: needs.discover.outputs.ade_lists == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version: 22
+          cache: 'pnpm'
+          cache-dependency-path: '**/pnpm-lock.yaml'
+
+      - name: Install the ADE console
+        run: pnpm --filter 'chat-app...' install --frozen-lockfile
+
+      - name: Install Chromium
+        working-directory: ade/web
+        run: pnpm exec playwright install --with-deps --only-shell chromium
+
+      - name: Message list and chat list tests
+        run: pnpm --filter chat-app test:lists
+
+      # A trace of every failed test: `pnpm exec playwright show-trace <zip>`.
+      - name: Keep the traces of failed tests
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ade-web-lists-traces
+          path: target/console-lists/results/
+          retention-days: 7
+          if-no-files-found: ignore
 
   # ──────────────────────────────────────────────────────────────
   # llm-router lifecycle contract: unlike the regular Rust job, this always

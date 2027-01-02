@@ -13,6 +13,9 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  Eye,
+  EyeOff,
+  FolderPlus,
   Keyboard,
   LayoutGrid,
   type LucideIcon,
@@ -27,17 +30,32 @@ import {
   X,
 } from '@iii-workers/icons'
 import { useCallback, useEffect, useMemo, useRef } from 'react'
+import { flushSync } from 'react-dom'
 import { CommandPalette } from '@/components/CommandPalette'
 import { ModelLibraryHost } from '@/components/chat/ModelLibraryHost'
 import { formatProviderLabel } from '@/components/chat/model-picker-presentation'
 import { ProviderIcon } from '@/components/chat/ProviderIcon'
 import {
+  AddProjectPage,
+  type AddProjectPageHandle,
+} from '@/components/projects/add-project/AddProjectPage'
+import { useAddProjectHost } from '@/components/projects/add-project/use-add-project-host'
+import { newChatPage } from '@/components/projects/new-chat-page'
+import { ProjectCloneToastCoordinator } from '@/components/projects/ProjectCloneToastCoordinator'
+import {
   RegistrySearch,
   useRegistryProviders,
 } from '@/components/RegistrySearch'
 import { useScreenOptions } from '@/components/workspace/use-screen-options'
+import { setBroadcasting, useBroadcasting } from '@/lib/broadcast/store'
+import { useChatProjects } from '@/hooks/use-chat-projects'
+import { recentFolderPaths } from '@/lib/backend/folders'
 import { hideSideChats } from '@/lib/chat-aside'
-import { requestChatShown } from '@/lib/chat-requests'
+import {
+  requestChatDialog,
+  requestChatShown,
+  requestProjectChat,
+} from '@/lib/chat-requests'
 import { useConversationsCtx } from '@/lib/conversations-context'
 import { shortcutPlatform } from '@/lib/keybindings/bindings'
 import {
@@ -46,6 +64,7 @@ import {
   keybinding,
 } from '@/lib/keybindings/registry'
 import { requestModelLibrary } from '@/lib/model-library/open'
+import { placeBeside } from '@/lib/new-chat-places'
 import {
   checkChromiumMissing,
   useChromiumMissing,
@@ -56,6 +75,9 @@ import {
 } from '@/lib/onboarding/open'
 import { usePageCommands } from '@/lib/page-commands'
 import { chatSearchEntries } from '@/lib/palette/chat-search'
+import { useNewChatQuestion } from '@/lib/palette/new-chat-page'
+import type { PalettePage } from '@/lib/palette/open-request'
+import { projectEntries } from '@/lib/palette/projects'
 import { usePaletteSources } from '@/lib/palette/providers'
 import type { PaletteEntry, PaletteLiveSearch } from '@/lib/palette/sources'
 import { type HeldChats, withUnlistedChats } from '@/lib/palette/unlisted-chats'
@@ -138,6 +160,9 @@ const PAGE_ACTIONS: Partial<Record<string, KeybindingActionId>> = {
   traces: 'page.traces',
 }
 
+const NO_CHATS: Conversation[] = []
+const NO_ENTRIES: PaletteEntry[] = []
+
 /** As many as `session::search` gives: side chats are taken out afterwards, and
  *  each repeats what its conversation says. */
 const CHAT_HITS = 100
@@ -183,6 +208,9 @@ export interface PaletteHostProps {
   onThemeChange: (theme: 'light' | 'dark') => void
   /** Text the palette opens with this time (`#` for files). */
   initialQuery?: string
+  /** The page it shows instead of its search. */
+  page?: PalettePage | null
+  onPageChange?: (page: PalettePage | null) => void
 }
 
 export function PaletteHost({
@@ -195,17 +223,25 @@ export function PaletteHost({
   theme,
   onThemeChange,
   initialQuery,
+  page = null,
+  onPageChange,
 }: PaletteHostProps) {
+  // A pane that asks for a new chat's project borrows the window.
+  const question = useNewChatQuestion()
   const { screenOptions, extPageTitles } = useScreenOptions()
   const {
     conversations,
     select,
-    createNew,
     active,
     backend,
     presentProviders,
   } = useConversationsCtx()
+  // Changes with every word of a reply, and a closed palette shows none of it.
+  const listed = open ? conversations : NO_CHATS
+  const broadcasting = useBroadcasting()
   const live = backend.id === 'real'
+  const { projects, available: hasProjects } = useChatProjects(live)
+  const addProjectPage = useRef<AddProjectPageHandle>(null)
   const pageCommands = usePageCommands()
   const extPages = useExtPages()
   const sources = usePaletteSources()
@@ -227,6 +263,11 @@ export function PaletteHost({
     },
     [openScreen],
   )
+  // One that isn't here can be added there.
+  const openWorkerToSetUp = (name: string) => {
+    setPendingWorkerSearch(name, { add: true })
+    openScreen('workers')
+  }
   const openFunction = useCallback(
     (functionId: string, worker: string) => {
       setPendingWorkerSearch(worker || functionId)
@@ -251,7 +292,9 @@ export function PaletteHost({
   // changes with every token a chat streams, and a search that started over
   // each time would not answer until the chat was done.
   const conversationsRef = useRef(conversations)
-  conversationsRef.current = conversations
+  useEffect(() => {
+    conversationsRef.current = conversations
+  }, [conversations])
   const liveSearch = useCallback<PaletteLiveSearch>(
     async ({ text, signal }) => {
       if (!live) return { entries: [], unread: 0 }
@@ -269,9 +312,12 @@ export function PaletteHost({
     [live, openChat],
   )
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `open` re-asks each command's `enabled` when the palette opens.
+  // Built each time the palette opens, which also re-asks each command's `enabled`.
   const localEntries = useMemo((): PaletteEntry[] => {
+    if (!open) return NO_ENTRIES
     const platform = shortcutPlatform()
+    const recentFolders = recentFolderPaths()
+    const beside = placeBeside(active, projects, recentFolders, hasProjects)
     const pages: PaletteEntry[] = screenOptions.map((option) => {
       const goTo = PAGE_ACTIONS[option.value]
       const definition = goTo ? keybinding(goTo) : undefined
@@ -297,7 +343,7 @@ export function PaletteHost({
     })
 
     // A side chat opens from its conversation's side panel, not from here.
-    const chats: PaletteEntry[] = hideSideChats(conversations)
+    const chats: PaletteEntry[] = hideSideChats(listed)
       .filter((conversation) => !conversation.draft)
       .slice(0, 40)
       .map((conversation) => ({
@@ -389,7 +435,7 @@ export function PaletteHost({
     }
 
     // Providers: each installed one opens its settings; each the registry
-    // offers that is not installed opens the Models dialog searched for it,
+    // offers that is not installed opens the Providers dialog searched for it,
     // where its Add provider action is.
     const providerMedia = (id: string, label: string, iconSvg?: string) => (
       <ProviderIcon iconSvg={iconSvg} label={label} providerId={id} />
@@ -448,12 +494,60 @@ export function PaletteHost({
         title: 'New chat',
         detail: 'Start a chat',
         keywords: ['conversation', 'session'],
+        shortcut: bindingsFor('chat.new', platform)[0],
         icon: SquarePen,
         run: () => {
-          requestChatShown(createNew())
           openScreen('chat')
+          requestChatDialog('new-chat')
         },
       },
+      ...(beside
+        ? [
+            {
+              id: 'action:new-chat-here',
+              kind: 'action',
+              title: `New chat in ${beside.name}`,
+              detail: 'The project of the chat that is open',
+              keywords: [...(keybinding('chat.newLocal').keywords ?? [])],
+              shortcut: bindingsFor('chat.newLocal', platform)[0],
+              icon: SquarePen,
+              // By its folder: the pane that opens may show another chat.
+              run: () => {
+                openScreen('chat')
+                requestProjectChat({ folder: beside.folder })
+              },
+            } satisfies PaletteEntry,
+          ]
+        : []),
+      {
+        id: 'action:new-chat-without-project',
+        kind: 'action',
+        title: 'New chat without a project',
+        keywords: [...(keybinding('chat.newWithoutProject').keywords ?? [])],
+        shortcut: bindingsFor('chat.newWithoutProject', platform)[0],
+        icon: SquarePen,
+        run: () => {
+          // The palette gives the focus back before the chat asks for it.
+          flushSync(() => {})
+          openScreen('chat')
+          requestChatDialog('new-chat-without-project')
+        },
+      },
+      ...(live && onPageChange
+        ? [
+            {
+              id: 'action:add-project',
+              kind: 'action',
+              title: 'Add project',
+              detail: 'Open a folder or clone a repository',
+              keywords: [...(keybinding('project.add').keywords ?? [])],
+              shortcut: bindingsFor('project.add', platform)[0],
+              icon: FolderPlus,
+              keepOpen: true,
+              run: () => onPageChange({ page: 'add-project' }),
+            } satisfies PaletteEntry,
+          ]
+        : []),
       {
         id: 'action:settings',
         kind: 'action',
@@ -497,9 +591,9 @@ export function PaletteHost({
       {
         id: 'action:models',
         kind: 'action',
-        title: 'Manage models',
-        detail: 'Pin and arrange models, configure providers',
-        keywords: ['models', 'favorites', 'pin', 'provider', 'llm'],
+        title: 'Model providers',
+        detail: 'Set up who serves the models',
+        keywords: ['models', 'provider', 'key', 'llm'],
         icon: LayoutGrid,
         run: () => requestModelLibrary(),
       },
@@ -525,6 +619,18 @@ export function PaletteHost({
         run: onOpenShortcuts,
       },
       {
+        id: 'action:broadcast',
+        kind: 'action',
+        title: broadcasting
+          ? 'Turn off broadcast mode'
+          : 'Turn on broadcast mode',
+        detail: 'Hide personal details on a stream or a shared screen',
+        keywords: ['stream', 'share screen', 'privacy', 'hide', 'blur'],
+        shortcut: bindingsFor('app.broadcast', platform)[0],
+        icon: broadcasting ? Eye : EyeOff,
+        run: () => setBroadcasting(!broadcasting),
+      },
+      {
         id: 'action:theme',
         kind: 'action',
         // Named for the intent ("change theme"); the detail says which way.
@@ -544,34 +650,91 @@ export function PaletteHost({
       (row) => !actionTitles.has(row.title.toLowerCase()),
     )
 
-    return [...actions, ...commands, ...workspaces, ...pages, ...chats]
+    const inProjects = projectEntries(projects, recentFolders, (folder) => {
+      openScreen('chat')
+      requestProjectChat({ folder })
+    })
+    return [
+      ...actions,
+      ...commands,
+      ...workspaces,
+      ...pages,
+      ...chats,
+      ...inProjects,
+    ]
   }, [
     screenOptions,
     extPageTitles,
     workspace,
     pageCommands,
     extPages,
-    // `enabled` is re-asked each time the palette opens.
     open,
-    conversations,
+    listed,
     openChat,
-    createNew,
     openScreen,
     onOpenSettings,
     onOpenShortcuts,
     theme,
     onThemeChange,
+    broadcasting,
     chromiumMissing,
     presentProviders,
     registryProviders,
+    live,
+    onPageChange,
+    projects,
+    hasProjects,
+    active,
   ])
+  const closePalette = () => {
+    question?.dismiss()
+    onOpenChange(false)
+    onPageChange?.(null)
+  }
+  const addProject = useAddProjectHost({
+    live,
+    chatId: page?.chatId,
+    screenOptions,
+    openScreen,
+    openChat,
+    openWorker: openWorkerToSetUp,
+    onClose: closePalette,
+    // The pane that asked may be gone by now: then back to the search.
+    onExit: () => {
+      if (!page?.onBack?.()) onPageChange?.(null)
+    },
+  })
 
   return (
     <>
       <ModelLibraryHost />
+      <ProjectCloneToastCoordinator
+        enabled={live}
+        onOpenProject={addProject.openExistingProject}
+      />
       <CommandPalette
         open={open}
-        onClose={() => onOpenChange(false)}
+        onClose={closePalette}
+        page={
+          question
+            ? newChatPage(question)
+            : open && page
+              ? {
+                  label: 'Add project',
+                  content: (
+                    <AddProjectPage
+                      // Another source is another beginning, and one asked for
+                      // before the engine's functions are known begins again.
+                      key={`${page.source ?? ''}/${!page.source || addProject.host.capabilities.loaded}`}
+                      ref={addProjectPage}
+                      source={page.source}
+                      {...addProject.host}
+                    />
+                  ),
+                  onEscape: () => addProjectPage.current?.back(),
+                }
+              : null
+        }
         registryNotice={
           live &&
           (registry.manualReason || registry.error || registry.searching) ? (

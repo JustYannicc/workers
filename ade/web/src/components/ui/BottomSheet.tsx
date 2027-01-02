@@ -10,6 +10,7 @@ import {
   SheetTitle,
   SheetTrigger,
 } from '@/components/shadcn/sheet'
+import { part } from '@/lib/parts'
 import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 
@@ -90,13 +91,15 @@ export function useBottomSheetPageNavigation() {
 }
 
 interface BottomSheetContentProps
-  extends Omit<DialogPrimitive.Popup.Props, 'initialFocus' | 'finalFocus'> {
+  extends Omit<DialogPrimitive.Popup.Props, 'initialFocus'> {
   /** Optional visible heading for simple, single-page sheets. */
   heading?: React.ReactNode
   description?: React.ReactNode
   closeLabel?: string
   headerClassName?: string
   overlayClassName?: string
+  /** Gets the focus back; without it, what had it before. */
+  returnFocusTo?: React.RefObject<HTMLElement | null>
 }
 
 /** Viewport-bounded mobile dialog with in-sheet page navigation and focus recovery. */
@@ -113,6 +116,7 @@ export const BottomSheetContent = React.forwardRef<
       closeLabel = 'Close',
       headerClassName,
       overlayClassName,
+      returnFocusTo,
       'aria-labelledby': ariaLabelledBy,
       'aria-describedby': ariaDescribedBy,
       ...props
@@ -142,58 +146,49 @@ export const BottomSheetContent = React.forwardRef<
       }
       pageActivationFrameRef.current = null
     }, [])
-    const openPage = React.useCallback(
-      (id: string, labelledBy: string, describedBy?: string) => {
-        cancelPageActivation()
-        setRenderedPageId(id)
-        setPageLabelledBy(labelledBy)
-        setPageDescribedBy(describedBy ?? null)
+    const openPage = (id: string, labelledBy: string, describedBy?: string) => {
+      cancelPageActivation()
+      setRenderedPageId(id)
+      setPageLabelledBy(labelledBy)
+      setPageDescribedBy(describedBy ?? null)
 
-        /* Page side-by-side needs the incoming page to reach its inactive
+      /* Page side-by-side needs the incoming page to reach its inactive
  offset for one paint before data-active flips. Mounting and
  activating in the same commit skips the transition entirely. */
-        setActivePageId(null)
-        if (
-          typeof window === 'undefined' ||
-          typeof window.requestAnimationFrame !== 'function' ||
-          (typeof window.matchMedia === 'function' &&
-            window.matchMedia('(prefers-reduced-motion: reduce)').matches)
-        ) {
-          setActivePageId(id)
-          return
-        }
+      setActivePageId(null)
+      if (
+        typeof window === 'undefined' ||
+        typeof window.requestAnimationFrame !== 'function' ||
+        (typeof window.matchMedia === 'function' &&
+          window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+      ) {
+        setActivePageId(id)
+        return
+      }
+      pageActivationFrameRef.current = window.requestAnimationFrame(() => {
         pageActivationFrameRef.current = window.requestAnimationFrame(() => {
-          pageActivationFrameRef.current = window.requestAnimationFrame(() => {
-            pageActivationFrameRef.current = null
-            setActivePageId(id)
-          })
+          pageActivationFrameRef.current = null
+          setActivePageId(id)
         })
-      },
-      [cancelPageActivation],
-    )
-    const closePage = React.useCallback(
-      (id: string) => {
-        cancelPageActivation()
-        setActivePageId((current) => (current === id ? null : current))
-      },
-      [cancelPageActivation],
-    )
+      })
+    }
+    const closePage = (id: string) => {
+      cancelPageActivation()
+      setActivePageId((current) => (current === id ? null : current))
+    }
     React.useEffect(
       () => () => {
         cancelPageActivation()
       },
       [cancelPageActivation],
     )
-    const pageNavigation = React.useMemo(
-      () => ({
-        activePageId,
-        renderedPageId,
-        pageHost,
-        openPage,
-        closePage,
-      }),
-      [activePageId, renderedPageId, pageHost, openPage, closePage],
-    )
+    const pageNavigation = {
+      activePageId,
+      renderedPageId,
+      pageHost,
+      openPage,
+      closePage,
+    }
     const pageAria =
       activePageId !== null
         ? {
@@ -220,6 +215,7 @@ export const BottomSheetContent = React.forwardRef<
           />
           <DialogPrimitive.Popup
             ref={ref}
+            {...part('sheet')}
             className={cn(
               'iii-ui-motion-sheet fixed inset-x-3 bottom-3 z-50 flex max-h-[calc(100dvh-1.5rem)] flex-col overflow-hidden overscroll-contain md:hidden',
               'rounded-lg border border-edge bg-panel-raised text-ink shadow-floating',
@@ -235,7 +231,7 @@ export const BottomSheetContent = React.forwardRef<
                   : null
               return closeButtonRef.current
             }}
-            finalFocus={() => returnFocusRef.current}
+            finalFocus={() => returnFocusTo?.current ?? returnFocusRef.current}
             {...pageAria}
             {...props}
           >

@@ -1,5 +1,6 @@
 import uiClasses from '@iii-dev/console-ui/ui-classes'
 import * as React from 'react'
+import { part } from '@/lib/parts'
 import { cn } from '@/lib/utils'
 
 const LIST_KEYS = ['ArrowDown', 'ArrowUp', 'Home', 'End']
@@ -65,14 +66,11 @@ export const List = React.forwardRef<
 >(({ className, onKeyDown, onFocus, ...props }, ref) => {
   const root = React.useRef<HTMLDivElement | null>(null)
   const focused = React.useRef<HTMLElement | null>(null)
-  const setRef = React.useCallback(
-    (element: HTMLDivElement | null) => {
-      root.current = element
-      if (typeof ref === 'function') ref(element)
-      else if (ref) ref.current = element
-    },
-    [ref],
-  )
+  const setRef = (element: HTMLDivElement | null) => {
+    root.current = element
+    if (typeof ref === 'function') ref(element)
+    else if (ref) ref.current = element
+  }
   // Rows come and go with every render (a filter, a live update): the stop
   // is re-chosen each time, so the list never ends up with none or many.
   React.useLayoutEffect(() => {
@@ -83,6 +81,7 @@ export const List = React.forwardRef<
     <div
       ref={setRef}
       data-list-root=""
+      {...part('list')}
       className={cn(uiClasses.list, className)}
       onKeyDown={(event) => {
         onKeyDown?.(event)
@@ -106,7 +105,12 @@ export const ListGroup = React.forwardRef<
   HTMLDivElement,
   React.HTMLAttributes<HTMLDivElement>
 >(({ className, ...props }, ref) => (
-  <div ref={ref} className={cn(uiClasses.listGroup, className)} {...props} />
+  <div
+    ref={ref}
+    {...part('list.group')}
+    className={cn(uiClasses.listGroup, className)}
+    {...props}
+  />
 ))
 ListGroup.displayName = 'ListGroup'
 
@@ -116,6 +120,7 @@ export const ListGroupLabel = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <div
     ref={ref}
+    {...part('list.label')}
     className={cn(uiClasses.listGroupLabel, className)}
     {...props}
   />
@@ -174,26 +179,38 @@ export const ListItem = React.forwardRef<HTMLButtonElement, ListItemProps>(
       aria-selected={
         as === 'div' ? (props['aria-selected'] ?? selected) : undefined
       }
+      {...part('list.item')}
       className={cn(uiClasses.listItem, className)}
       {...props}
     >
       {leading ? (
-        <span className={uiClasses.listItemIcon}>{leading}</span>
+        <span {...part('list.icon')} className={uiClasses.listItemIcon}>
+          {leading}
+        </span>
       ) : null}
       {label !== undefined || description !== undefined ? (
         <span className={uiClasses.listItemContent}>
           {label !== undefined ? (
-            <span className={uiClasses.listItemTitle}>{label}</span>
+            <span {...part('list.title')} className={uiClasses.listItemTitle}>
+              {label}
+            </span>
           ) : null}
           {description !== undefined ? (
-            <span className={uiClasses.listItemDescription}>{description}</span>
+            <span
+              {...part('list.description')}
+              className={uiClasses.listItemDescription}
+            >
+              {description}
+            </span>
           ) : null}
         </span>
       ) : (
         children
       )}
       {trailing ? (
-        <span className={uiClasses.listItemMeta}>{trailing}</span>
+        <span {...part('list.meta')} className={uiClasses.listItemMeta}>
+          {trailing}
+        </span>
       ) : null}
     </ListItemTag>
   ),

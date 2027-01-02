@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
 import { $getRoot, $getSelection, type LexicalEditor } from 'lexical'
-import { act } from 'react'
+import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
 import type { ChatBackend } from '@/lib/backend'
-import type { Message } from '@/types/chat'
+import { insertIntoComposer } from '@/lib/composer-insert'
+import type { Attachment, Message } from '@/types/chat'
 import type { PageCommand } from '@/types/injectable-ui'
 
 /**
@@ -17,7 +18,9 @@ const mocks = vi.hoisted(() => ({
   draft: '',
   /** What a page that is loaded now would find in the composer. */
   saved: '',
+  attachments: undefined as Attachment[] | undefined,
   saveDraftNow: vi.fn(),
+  draftSettled: vi.fn(),
   connection: 'connected',
 }))
 vi.mock('@/lib/iii-client', () => ({
@@ -38,22 +41,32 @@ vi.mock('@/lib/conversations-context', async (importOriginal) => ({
     setDraftText: (_id: string, text: string) => {
       mocks.draft = text
     },
-    getDraftAttachments: () => undefined,
+    getDraftAttachments: () => mocks.attachments,
     setDraftAttachments: () => {},
     saveDraftNow: mocks.saveDraftNow,
+    draftSettled: mocks.draftSettled,
     settleUnsentMessage: () => {},
   }),
 }))
-vi.mock('./MessageList', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  MessageList: () => null,
-}))
+vi.mock('./MessageList', async (importOriginal) => {
+  const { SteerMark } = await import('./steer-mark')
+  return {
+    ...(await importOriginal<object>()),
+    MessageList: ({ queue }: { queue?: ReactNode }) => (
+      <>
+        {queue}
+        <SteerMark messageId="m1" />
+      </>
+    ),
+  }
+})
 
 import { reloadReady } from '@/lib/reload-hold'
 import { ChatView } from './ChatView'
 import { loadEditorText } from './LexicalShell'
+import { testClock } from './test-clock'
 
-type Rows = { id: string; text: string }[]
+type Rows = { id: string; text: string; plain?: boolean }[]
 /** A message of its own in each test: one taken back never queues again. */
 let PLUMS: Rows[number]
 let count = 0
@@ -72,12 +85,16 @@ const queueMessage = vi.fn()
 const removeQueued = vi.fn()
 const abortRun = vi.fn()
 
+// Another test's Stop is long ago.
+const clock = testClock()
 beforeEach(() => {
+  clock.later(60_000)
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   // Lexical measures the caret; jsdom has no layout.
   Range.prototype.getBoundingClientRect ??= () => new DOMRect()
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   mocks.draft = ''
+  mocks.attachments = undefined
   mocks.saved = ''
   mocks.saveDraftNow
     .mockReset()
@@ -85,6 +102,7 @@ beforeEach(() => {
       mocks.saved = next?.text ?? mocks.draft
       return true
     })
+  mocks.draftSettled.mockReset().mockResolvedValue(undefined)
   PLUMS = { id: `e_idem_${++count}`, text: 'And the plums' }
   said = []
   mocks.connection = 'connected'
@@ -112,7 +130,11 @@ const onQueuedMessage = (_id: string, listener: () => void) => {
   return noop
 }
 /** The chat, once per view on screen. */
-async function open(draft = '', views = ['a']) {
+async function open(
+  draft = '',
+  views = ['a'],
+  status: 'working' | 'idle' = 'working',
+) {
   mocks.draft = draft
   await act(async () =>
     root.render(
@@ -126,7 +148,7 @@ async function open(draft = '', views = ['a']) {
               model: 'openai::gpt-6-astra',
               started: true,
               hydrated: true,
-              status: 'working',
+              status,
               messages: [],
               createdAt: 1,
               updatedAt: 2,
@@ -190,7 +212,8 @@ const stop = async () => {
 }
 const pressStop = () =>
   act(async () => {
-    for (const { id, run } of commands) if (id === 'stop') run?.()
+    for (const { id, run, enabled } of commands)
+      if (id === 'stop' && enabled?.() !== false) run?.()
   })
 const cameBack = () => {
   expect(removeQueued).toHaveBeenCalledExactlyOnceWith('s-1', PLUMS.id)
@@ -275,6 +298,52 @@ it('a page that goes away in the middle of a Stop has the message', async () => 
   expect(mocks.saved).toBe(mocks.draft)
 })
 
+it('a Stop saves the files of the draft where they stand in it', async () => {
+  const plan = { id: 'plan', name: 'plan.txt', type: 'text/plain', size: 1 }
+  mocks.attachments = [{ ...plan, offset: 4 }]
+  await open('see  for it')
+  await read([PLUMS])
+  await pressStop()
+  await pass()
+  const [, next] = mocks.saveDraftNow.mock.calls[0]
+  expect(next.text).toBe('And the plums\n\nsee  for it')
+  expect(next.attachments).toMatchObject([
+    { id: 'plan', offset: 'And the plums\n\nsee '.length },
+  ])
+})
+
+it('a Stop after a break saves over what the draft has become, not over what it was', async () => {
+  let settle = () => {}
+  mocks.draftSettled.mockReturnValue(
+    new Promise<void>((resolve) => {
+      settle = resolve
+    }),
+  )
+  await open('And the pears')
+  await read([PLUMS])
+  await pressStop()
+  await pass()
+  // Nobody knows yet what another device wrote meanwhile.
+  expect(mocks.saveDraftNow).not.toHaveBeenCalled()
+  expect(removeQueued).not.toHaveBeenCalled()
+  mocks.draft = 'From the phone\n\nAnd the pears'
+  await act(async () => settle())
+  await pass()
+  expect(mocks.saved).toBe('And the plums\n\nFrom the phone\n\nAnd the pears')
+  expect(mocks.draft).toBe(mocks.saved)
+  expect(abortRun).toHaveBeenCalledOnce()
+})
+
+it('a draft that stays unclear does not keep the Stop from going out', async () => {
+  mocks.draftSettled.mockReturnValue(new Promise(() => {}))
+  await open()
+  await read([PLUMS])
+  await stop()
+  expect(abortRun).not.toHaveBeenCalled()
+  await pass(2_000)
+  cameBack()
+})
+
 it('a message that had gone to the agent does not stay in the draft', async () => {
   removeQueued.mockResolvedValue(false)
   await open('And the pears')
@@ -338,6 +407,23 @@ it.each([
   expect(reload).not.toHaveBeenCalled()
   await act(async () => stopped())
   expect(reload).toHaveBeenCalledOnce()
+})
+
+it('says with the newest reading whether the agent has read a message', async () => {
+  const told = (reading: number, state: string) =>
+    act(async () => listQueued.mock.calls[reading][1]([{ id: 'm1', state }]))
+  const mark = () =>
+    host.querySelector('[data-steer-mark]')?.getAttribute('data-steer-mark')
+  await open()
+  await told(0, 'waiting')
+  await read([])
+  expect(mark()).toBe('waiting')
+  await act(async () => ring())
+  await act(async () => ring())
+  expect(listQueued).toHaveBeenCalledTimes(3)
+  await told(2, 'read')
+  await told(1, 'waiting')
+  expect(mark()).toBe('read')
 })
 
 it('Stop does not read a queue it knows', async () => {
@@ -420,26 +506,126 @@ it.each([
   },
 )
 
-// Prevents: an Enter during a Stop lost without a word, or sent with what the Stop took back.
-it('an Enter that waits while the Stop brings a message back stays in the box, and says so', async () => {
+it.each(['working', 'idle'] as const)(
+  'a second Escape takes back the Enter that waits for the Stop, with the agent %s by then',
+  async (by) => {
+    let back: () => void = () => {}
+    connected = () =>
+      new Promise<void>((resolve) => {
+        back = resolve
+      })
+    await open('No, the pears')
+    await read('fail')
+    await pressStop()
+    await pass()
+    await enter()
+    await open(mocks.draft, ['a'], by)
+    await pressStop()
+    await pass()
+    reads = []
+    await act(async () => back())
+    await pass()
+    while (reads.length > 0) await read([])
+    await pass()
+    expect(abortRun).toHaveBeenCalledOnce()
+    expect(queueMessage).not.toHaveBeenCalled()
+    expect(mocks.draft).toBe('No, the pears')
+  },
+)
+
+it('and the text a page sent meanwhile', async () => {
   let back: () => void = () => {}
   connected = () =>
     new Promise<void>((resolve) => {
       back = resolve
     })
-  await open('No, wait')
-  await read([PLUMS])
+  await open('No, the pears')
+  await read('fail')
   await pressStop()
-  await enter()
+  await pass()
+  await act(async () => insertIntoComposer('next step', { submit: true }))
+  await pass()
+  await pressStop()
+  await pass()
+  reads = []
   await act(async () => back())
   await pass()
-  expect(abortRun).toHaveBeenCalledOnce()
+  while (reads.length > 0) await read([])
+  await pass()
   expect(queueMessage).not.toHaveBeenCalled()
-  expect(mocks.draft).toBe('And the plums\n\nNo, wait')
-  const texts = said.map((m) => ('content' in m ? m.content : ''))
-  expect(texts.filter((text) => text.includes('was replaced'))).toHaveLength(1)
-  // Theirs to send now.
+  expect(mocks.draft).toContain('next step')
+})
+
+it('a second Stop of a turn leaves the next turn its own', async () => {
+  await open()
+  await read([])
+  await pressStop()
+  await pass()
+  while (reads.length > 0) await read([])
+  await pass()
+  // Out, and the agent works still.
+  await pressStop()
+  await pass()
+  while (reads.length > 0) await read([])
+  await pass()
+  const before = abortRun.mock.calls.length
+  await open(mocks.draft, ['a'], 'idle')
+  await pass()
+  await open(mocks.draft, ['a'], 'working')
+  await pass()
+  await pressStop()
+  await pass()
+  while (reads.length > 0) await read([])
+  await pass()
+  expect(abortRun.mock.calls.length).toBe(before + 1)
+})
+
+it.each([
+  ['found during the Stop', false],
+  ['known before', true],
+])(
+  'a Stop leaves a message whose files it does not have in the queue: %s',
+  async (_when, known) => {
+    const withFiles = [{ ...PLUMS, plain: false }]
+    await open()
+    await read(known ? withFiles : 'fail')
+    await stop()
+    if (!known) await read(withFiles)
+    expect(removeQueued).not.toHaveBeenCalled()
+    expect(mocks.draft).toBe('')
+    expect(abortRun).toHaveBeenCalledOnce()
+    expect(spoken()).toEqual([expect.stringContaining('could not pause')])
+  },
+)
+
+it('an Enter waits for the harness to answer the Stop', async () => {
+  let stopped: () => void = () => {}
+  abortRun.mockReturnValue(
+    new Promise<void>((resolve) => {
+      stopped = resolve
+    }),
+  )
+  await open('No, the pears')
+  await read([])
+  await pressStop()
+  await pass()
+  expect(abortRun).toHaveBeenCalledOnce()
   await enter()
+  expect(queueMessage).not.toHaveBeenCalled()
+  await act(async () => stopped())
+  await pass()
+  expect(queueMessage).toHaveBeenCalledOnce()
+})
+
+it('a Stop nobody answers does not hold back what is written for good', async () => {
+  abortRun.mockReturnValue(new Promise<void>(noop))
+  await open('No, the pears')
+  await read([])
+  await pressStop()
+  await enter()
+  await pass(29_000)
+  expect(queueMessage).not.toHaveBeenCalled()
+  await pass(1_000)
   expect(queueMessage).toHaveBeenCalledOnce()
 })
 
@@ -466,6 +652,86 @@ it('a Stop pressed while the connection is down waits for the queue until it is 
   cameBack()
 })
 
+const spoken = () => said.map((m) => ('content' in m ? m.content : ''))
+
+it('nobody can tell where the message is: it is in the box, and the chat says so', async () => {
+  await open()
+  await read([PLUMS])
+  removeQueued.mockRejectedValueOnce(new Error('timed out'))
+  await stop()
+  expect(mocks.draft).toBe(PLUMS.text)
+  expect(spoken()).toEqual([
+    expect.stringContaining('could not tell whether your queued message'),
+  ])
+  expect(abortRun).toHaveBeenCalledOnce()
+})
+
+it('it still waited after all: the next Stop takes it out, and it is in the box once', async () => {
+  await open()
+  await read([PLUMS])
+  removeQueued.mockRejectedValueOnce(new Error('timed out'))
+  await stop()
+  // Another view of the chat, where the turn still runs.
+  await open(mocks.draft, ['b'])
+  await read([PLUMS])
+  await pressStop()
+  await pass()
+  expect(removeQueued).toHaveBeenCalledTimes(2)
+  expect(mocks.draft).toBe(PLUMS.text)
+  expect(spoken().at(-1)).toContain('It is back in the composer')
+})
+
+it.each([
+  ['the same view, which knows the queue', ['a'], 'a', false],
+  ['the same view, which has to read the queue', ['a'], 'a', true],
+  ['another view of the chat', ['a', 'b'], 'b', false],
+])(
+  'Remove, then Stop before it has answered, in %s',
+  async (_where, views, view, isUnread) => {
+    let removed = (_removed: boolean) => {}
+    removeQueued.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          removed = resolve
+        }),
+    )
+    await open('', views)
+    for (const _ of views) await read([PLUMS])
+    await act(async () =>
+      host
+        .querySelector<HTMLElement>('[aria-label="Remove from queue"]')
+        ?.click(),
+    )
+    if (isUnread) {
+      await act(async () => ring())
+      await read('fail')
+    }
+    await open('', [view])
+    await pressStop()
+    await pass()
+    if (isUnread) await read([PLUMS])
+    // Before that the harness would write the message into the chat.
+    expect(abortRun).not.toHaveBeenCalled()
+    await act(async () => removed(true))
+    await pass()
+    expect(abortRun).toHaveBeenCalledOnce()
+    expect(removeQueued).toHaveBeenCalledOnce()
+    expect(mocks.draft).toBe('')
+    expect(spoken()).toEqual([])
+  },
+)
+
+it('a Stop that could not read the queue says so', async () => {
+  await open()
+  await read('fail')
+  await stop()
+  await read('fail')
+  expect(abortRun).toHaveBeenCalledOnce()
+  expect(spoken()).toEqual([
+    expect.stringContaining('could not check for queued messages'),
+  ])
+})
+
 it('Stop does not wait for a queue that never answers', async () => {
   await open()
   await read('fail')
@@ -473,6 +739,7 @@ it('Stop does not wait for a queue that never answers', async () => {
   expect(abortRun).not.toHaveBeenCalled()
   await pass(2_000)
   expect(abortRun).toHaveBeenCalledOnce()
+  expect(spoken().join()).toContain('could not check for queued messages')
 })
 
 const typeOn = async (text: string) => {

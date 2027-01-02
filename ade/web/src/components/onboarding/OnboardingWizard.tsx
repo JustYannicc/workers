@@ -17,11 +17,12 @@ import { Button as SharedButton } from '@/components/shadcn/button'
 import {
   Dialog,
   DialogClose,
-  DialogContent,
   DialogDescription,
   DialogTitle,
 } from '@/components/ui/Dialog'
 import { IconButton } from '@/components/ui/IconButton'
+import { StatusPanel } from '@/components/ui/StatusPanel'
+import { SetupDialogContent } from '@/components/ui/SetupDialogContent'
 import { Wordmark } from '@/components/ui/Wordmark'
 import { type AgentEntry, listAgents } from '@/lib/backend/directory-prompts'
 import { requestComposerFocus } from '@/lib/composer-insert'
@@ -177,6 +178,8 @@ export function OnboardingWizardHost() {
     () => new Set(),
   )
   const status = useRef<OnboardingStatus | null>(null)
+  /** Somebody asked for setup: opening it by itself must not move them. */
+  const requested = useRef(false)
   const refreshModels = ctx?.refreshModels
   // Setup that asks nothing: `null` until a first run starts it, and again
   // once its notice is dismissed or the wizard takes over.
@@ -239,7 +242,8 @@ export function OnboardingWizardHost() {
         ) {
           // Same default as a manual reopen: past the welcome once setup
           // has been finished.
-          if (state.status === 'completed') setStep('models')
+          if (state.status === 'completed' && !requested.current)
+            setStep('models')
           setOpen(true)
         }
       })
@@ -362,6 +366,7 @@ export function OnboardingWizardHost() {
   useEffect(
     () =>
       onOnboardingWizardRequest((target) => {
+        requested.current = true
         // Someone who finished setup has read the welcome: reopening goes
         // straight to Models.
         const next =
@@ -739,8 +744,7 @@ export function OnboardingWizardHost() {
           // Setup is a commitment: a click on the backdrop does not dismiss it.
           disablePointerDismissal
         >
-          <DialogContent
-            className=" flex h-[min(660px,calc(100dvh-32px))] max-h-none w-[min(1260px,calc(100vw-32px))] max-w-none flex-row overflow-hidden rounded-xl bg-dialog-surface p-0 font-sans text-sm font-normal leading-normal tracking-normal text-ink shadow-floating [&>button:last-child]:hidden"
+          <SetupDialogContent
             ref={popupRef}
             // Land on the step's primary action, not the first button in it.
             initialFocus={() => primaryAction(popupRef.current)}
@@ -848,7 +852,7 @@ export function OnboardingWizardHost() {
                 )}
               </m.div>
             </div>
-          </DialogContent>
+          </SetupDialogContent>
         </Dialog>
       </MotionConfig>
       {!open ? (
@@ -908,30 +912,35 @@ function FailedKitsNotice({
     <div
       role="status"
       aria-live="polite"
-      className="flex w-full flex-col gap-2 rounded-xl border border-alert/30 bg-alert-muted px-3.5 py-3 font-sans text-sm leading-5 text-ink shadow-floating"
+      className="flex w-full flex-col gap-2"
     >
       {kits.map((install) => (
-        <div key={install.kit} className="flex items-start gap-3">
-          <span className="min-w-0 flex-1 text-pretty">
-            The {install.kit} kit could not be installed
-            {install.message ? `: ${install.message}` : '.'}
-          </span>
-          <SharedButton
-            variant="ghost"
-            size="xs"
-            onClick={() => onRetry(install.kit)}
-          >
-            Try again
-          </SharedButton>
-          <IconButton
-            label={`Dismiss the ${install.kit} kit notice`}
-            tooltip="Dismiss"
-            size="xs"
-            onClick={() => onDismiss(install.kit)}
-          >
-            <X className="size-4" aria-hidden />
-          </IconButton>
-        </div>
+        <StatusPanel
+          key={install.kit}
+          variant="alert"
+          headline={`The ${install.kit} kit could not be installed`}
+          detail={install.message}
+          floating
+          action={
+            <>
+              <SharedButton
+                variant="ghost"
+                size="xs"
+                onClick={() => onRetry(install.kit)}
+              >
+                Try again
+              </SharedButton>
+              <IconButton
+                label={`Dismiss the ${install.kit} kit notice`}
+                tooltip="Dismiss"
+                size="xs"
+                onClick={() => onDismiss(install.kit)}
+              >
+                <X className="size-4" aria-hidden />
+              </IconButton>
+            </>
+          }
+        />
       ))}
     </div>
   )

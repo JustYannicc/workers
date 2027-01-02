@@ -63,6 +63,8 @@
 - The worker's sentences for people say "default account" where they said "global account", as
   the apps do, and "built-in account" for `default`. Fields, ids and logs stay, and so does the
   `move_error` of a pinned pane that went along with a switch, whose words the apps look for.
+- The tmux page shows the last session tree and listening ports while it checks
+  them again. It waits for the new list before attaching to a session.
 - `tmux::accounts::login_start` answers `not_installed` on a computer without Claude Code; it
   was `failed`, like a sign-in that went wrong. What the worker and its page say there gives
   the native installer's command, no longer npm's, and says the ADE can install it.
@@ -81,6 +83,25 @@
   moment earlier or later in each answer. So the shown time jumped between, say,
   17:00 and 16:59, and a limit card somebody put away came back. A reset named
   within two seconds of a whole minute is now that minute.
+- **A change of the settings no longer shows a mix.** For a moment the overview could have
+  parts of the old and of the new settings, for example that `tmux` can be installed here
+  while it named another program as missing.
+- **A process seen while it is still starting is looked at again.** For a moment a new process
+  goes by its name while its environment is empty or still its parent's. The worker kept what
+  it read then for as long as the process lived: a Claude Code pane on another account showed
+  the wrong account and no session, and could not be moved; a worker of a compose stack had no
+  name, and a stack could show the wrong folder. Claude Code's config folder is now read again
+  at every look in the first 10 seconds of each program its process runs, and then kept. Each
+  process scan reads names, folders and environments afresh, and on Linux a port no longer
+  stays with a process that has let go of it.
+- **An account's folder stays while Claude Code uses it, in a tmux pane or not.**
+  `tmux::accounts::remove` with `delete_files` counted one Claude Code per pane, by what the
+  feed showed, which could be a guess (below). One in a Chat, in the background, in a terminal
+  outside tmux or behind a wrapper script did not count, and its sign-in and conversations were
+  deleted under it. Every Claude Code process the worker can see is now asked right before the
+  deletion, on Linux also one in a container, and one that can't be told keeps the folder.
+  README says which ones of other users count, and what the worker can't see: a container in a
+  virtual machine, as Docker's are on macOS.
 
 ## 0.5.0
 

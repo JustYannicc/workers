@@ -84,6 +84,11 @@ pub fn spawn_entry_id() -> String {
     format!("e_spawn_{}", short_uuid())
 }
 
+/// The line of a fresh session (`e_fresh_<uuid>`).
+pub fn line_entry_id() -> String {
+    format!("e_fresh_{}", short_uuid())
+}
+
 /// The marker entry of a harness switch (`e_switch_<uuid>`).
 pub fn switch_entry_id() -> String {
     format!("e_switch_{}", short_uuid())
@@ -138,6 +143,12 @@ pub fn order_entry_id(turn_id: &str, step: u64) -> String {
 /// The session's frozen runtime context: `e_<turn_id>_<step>_runtime_context`.
 pub fn runtime_context_entry_id(turn_id: &str, step: u64) -> String {
     format!("e_{turn_id}_{step}_runtime_context")
+}
+
+/// The part of the chat that another agent had, as text for this turn and every
+/// later one: `e_<turn_id>_earlier`.
+pub fn earlier_part_entry_id(turn_id: &str) -> String {
+    format!("e_{turn_id}_earlier")
 }
 
 /// A names-only skill correction for one model generation. Redelivery of the

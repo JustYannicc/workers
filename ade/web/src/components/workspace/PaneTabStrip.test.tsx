@@ -114,11 +114,64 @@ describe('PaneTabStrip', () => {
     expect(onActivate).not.toHaveBeenCalled()
   })
 
+  it('offers a move only toward an available neighbour', async () => {
+    render()
+    async function menu(id: string) {
+      await act(async () => {
+        tab(id).querySelector<HTMLButtonElement>('[data-tab-menu]')?.click()
+      })
+      return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')]
+    }
+    const first = await menu('a')
+    expect(first.map((item) => item.textContent)).toEqual(['Move right'])
+    await act(async () => first[0].click())
+    expect(onMove).toHaveBeenLastCalledWith(0, 1)
+    const last = await menu('c')
+    expect(last.map((item) => item.textContent)).toEqual(['Move left'])
+    await act(async () => last[0].click())
+    expect(onMove).toHaveBeenLastCalledWith(2, 1)
+    expect(onActivate).not.toHaveBeenCalled()
+    const middle = await menu('b')
+    expect(middle.map((item) => item.textContent)).toEqual([
+      'Move left',
+      'Move right',
+    ])
+  })
+
+  // Stop is bound to Escape, and the dragged tab has the focus of its chat.
+  it('claims the Escape that ends a drag, and no other', () => {
+    render()
+    const pointer = (type: string, clientX: number) =>
+      act(() => {
+        tab('a').dispatchEvent(
+          new MouseEvent(type, { bubbles: true, button: 0, clientX }),
+        )
+      })
+    const pressEscape = () => {
+      const event = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      })
+      act(() => {
+        tab('a').dispatchEvent(event)
+      })
+      return event.defaultPrevented
+    }
+    expect(pressEscape()).toBe(false)
+    pointer('pointerdown', 0)
+    pointer('pointermove', 60)
+    expect(pressEscape()).toBe(true)
+    expect(pressEscape()).toBe(false)
+    pointer('pointerup', 60)
+    expect(onMove).not.toHaveBeenCalled()
+  })
+
   it('names each close after its tab and keeps the label whole for hover', () => {
     render()
     expect(tab('a').title).toBe('traces')
     expect(
-      [...host.querySelectorAll('button')].map((button) =>
+      [...host.querySelectorAll('button[aria-label^="Close "]')].map((button) =>
         button.getAttribute('aria-label'),
       ),
     ).toEqual(['Close traces', 'Close IDE', 'Close Browser'])

@@ -30,11 +30,21 @@ import {
 } from 'iii-browser-sdk'
 import { cloudConsoleBase } from '@/lib/cloud'
 import {
+  connectionLostError,
+  isConnectionGone,
+  notConnectedError,
+  onEngineReturned,
+  watchConnectionGone,
+} from '@/lib/engine-return'
+import {
   activeSavedEngine,
   engineSocketUrl,
+  engineWsOverride,
   redactEngineUrl,
   type SavedEngine,
 } from '@/lib/engines'
+import { fetchRuntime, type RuntimeAnswer } from '@/lib/runtime-info'
+import { LATE_DELIVERY_MS } from '@/lib/late-delivery'
 
 export type { IIIConnectionState }
 
@@ -60,7 +70,7 @@ export interface ObserveSource {
    * Unset, the target receives the observed function's output itself (the
    * host captures `output` and hands the handler `envelope.output`).
    */
-  capture?: Capture[]
+  capture?: readonly Capture[]
   /**
    * @deprecated iii removed `deliver`; use `capture`. Still accepted from
    * injected UI built against older consoles: `'output'` / `'input'` hand the
@@ -79,7 +89,13 @@ export interface ObserverOptions {
   max_in_flight?: number
 }
 
+/** Calls reach the target only while it is `active`. */
+export type ObserverState = ReturnType<ISdk['observe']>['state']
+
 export interface CallOptions {
+  /** Also while the connection counts as gone (`isConnectionGone`): only for
+   *  the question whether the engine is back. */
+  evenIfGone?: boolean
   timeoutMs?: number
   namespace?: string
 }
@@ -158,14 +174,22 @@ export interface IiiClient {
    *     `foo::${client.browserId}`,
    *   )
    * The observer stays pending until its function registers, so observing a
-   * source whose worker is absent never fails here.
+   * source whose worker is absent never fails here. `onState` hears when it
+   * is active, refused, or its worker is away. Calls made before `active` do not reach the target.
    */
   observe(
     source: string | ObserveSource,
     target: string,
     options?: ObserverOptions,
+    onState?: (state: ObserverState) => void,
   ): () => void
+  /** `connected` only once the engine answers again, after a break of a second
+   *  or more (`isConnectionGone`). */
   addConnectionStateListener(
+    handler: (state: IIIConnectionState) => void,
+  ): () => void
+  /** The socket's own state: open does not say that the engine is behind it. */
+  addSocketStateListener(
     handler: (state: IIIConnectionState) => void,
   ): () => void
   dispose(): Promise<void>
@@ -313,19 +337,21 @@ export function wrapSdk(
   const observerDisposers = new Set<() => void>()
   // Observers whose target is handed one field of the envelope (no
   // `capture` asked, or a legacy `deliver`), by observer id.
-  const projections = new Map<string, 'input' | 'output'>()
+  const projections = new Map<string, { field: 'input' | 'output' }>()
 
   function project(data: unknown): unknown {
     if (typeof data !== 'object' || data === null) return data
     const observerId = (data as { observer_id?: unknown }).observer_id
     if (typeof observerId !== 'string') return data
-    const field = projections.get(observerId)
+    const field = projections.get(observerId)?.field
     if (!field) return data
     // As the raw delivery did: a call without the field gives null.
     return (data as Record<string, unknown>)[field] ?? null
   }
 
   const DEFAULT_CALL_TIMEOUT_MS = 5 * 60 * 1000
+  /** How long a call waits for a connection that has just gone. */
+  const HELD_AT_MOST_MS = 10_000
 
   // Corrected once from the engine's answer when a `compose::*` call misses
   // (an ADE worker too old to report it, or a daemon that moved).
@@ -336,17 +362,91 @@ export function wrapSdk(
     return controlPlaneNamespace(functionId)
   }
 
-  function sdkCall<T>(
+  // The engine answers on the connection a call came in on. When that one is
+  // gone the answer is too, and the SDK waits for it until the timeout, five
+  // minutes by default. Calls made in a blink are sent after it. In a longer
+  // break they fail: the SDK would keep them and send them on return, however
+  // late that is.
+  type Waiting = { sent: boolean; giveUp: (error: Error) => void }
+  const waiting = new Set<Waiting>()
+  const unanswerable = new Set<Waiting>()
+  let connected = false
+  let hasConnected = false
+  type Held = { send: () => void; fail: (error: Error) => void }
+  const held = new Set<Held>()
+  const release = (go: (call: Held) => void) => {
+    const calls = [...held]
+    held.clear()
+    for (const call of calls) go(call)
+  }
+  // Refused for good, the SDK has its own word for it.
+  let failed = false
+  /** A socket can be open before anybody is behind it: while the connection
+   *  counts as gone only the question whether it is back goes out. */
+  const settleHeld = () => {
+    if (isConnectionGone()) release(({ fail }) => fail(notConnectedError()))
+    else if (failed || connected) release(({ send }) => send())
+  }
+  const offGone = watchConnectionGone(settleHeld)
+  sdk.addConnectionStateListener?.((state) => {
+    connected = state === 'connected'
+    failed = state === 'failed'
+    if (connected) hasConnected = true
+    settleHeld()
+    if (connected) for (const call of waiting) call.sent = true
+    else for (const call of waiting) if (call.sent) unanswerable.add(call)
+  })
+  const giveUpLost = () => {
+    const lost = [...unanswerable]
+    unanswerable.clear()
+    for (const { giveUp } of lost) giveUp(connectionLostError())
+  }
+  const offReturned = onEngineReturned(giveUpLost)
+  // Also before a reload, which waits for what is still being saved.
+  const offLost = watchConnectionGone(() => {
+    if (!isConnectionGone()) giveUpLost()
+  })
+
+  async function sdkCall<T>(
     functionId: string,
     payload: Record<string, unknown>,
     timeoutMs: number,
     namespace: string | undefined,
+    evenIfGone = false,
   ): Promise<T> {
-    return sdk.call<unknown, T>({
-      function_id: functionId,
-      payload,
-      timeoutMs,
-      ...(namespace === undefined ? {} : { namespace }),
+    // Again when it breaks once more in the same moment.
+    while (!evenIfGone) {
+      if (isConnectionGone()) throw notConnectedError()
+      if (!hasConnected || failed || connected) break
+      let timer: ReturnType<typeof setTimeout> | undefined
+      await new Promise<void>((send, fail) => {
+        const call: Held = { send, fail }
+        held.add(call)
+        // A page without the note never hears that it is gone.
+        timer = setTimeout(
+          () => {
+            held.delete(call)
+            fail(notConnectedError())
+          },
+          Math.min(timeoutMs, HELD_AT_MOST_MS),
+        )
+      }).finally(() => clearTimeout(timer))
+    }
+    return new Promise<T>((resolve, reject) => {
+      const call: Waiting = { sent: connected, giveUp: reject }
+      waiting.add(call)
+      sdk
+        .call<unknown, T>({
+          function_id: functionId,
+          payload,
+          timeoutMs,
+          ...(namespace === undefined ? {} : { namespace }),
+        })
+        .then(resolve, reject)
+        .finally(() => {
+          waiting.delete(call)
+          unanswerable.delete(call)
+        })
     })
   }
 
@@ -364,11 +464,23 @@ export function wrapSdk(
       payload = { file: connection.composeFile, ...payload }
     }
     if (options?.namespace !== undefined) {
-      return sdkCall<T>(functionId, payload, timeoutMs, options.namespace)
+      return sdkCall<T>(
+        functionId,
+        payload,
+        timeoutMs,
+        options.namespace,
+        options.evenIfGone,
+      )
     }
     const namespace = routedNamespace(functionId)
     try {
-      return await sdkCall<T>(functionId, payload, timeoutMs, namespace)
+      return await sdkCall<T>(
+        functionId,
+        payload,
+        timeoutMs,
+        namespace,
+        options?.evenIfGone,
+      )
     } catch (error) {
       // Compose serves `compose::*` only in its daemon's namespace. When the
       // engine names it, follow it: otherwise every install fails with
@@ -464,6 +576,7 @@ export function wrapSdk(
     source: string | ObserveSource,
     target: string,
     options?: ObserverOptions,
+    onState?: (state: ObserverState) => void,
   ): () => void {
     const spec: ObserveSource =
       typeof source === 'string' ? { function_id: source } : source
@@ -488,13 +601,21 @@ export function wrapSdk(
       target,
       options,
     )
-    if (field) projections.set(handle.id, field)
+    const projection = field && { field }
+    if (projection) projections.set(handle.id, projection)
+    else projections.delete(handle.id)
+    if (onState) handle.onStateChange((state) => onState(state))
     let active = true
     const disposeObserver = () => {
       if (!active) return
       active = false
       observerDisposers.delete(disposeObserver)
-      projections.delete(handle.id)
+      // A handler that stays for what is still on its way gets it as before.
+      // Another observer may have taken over the id meanwhile.
+      setTimeout(() => {
+        if (projections.get(handle.id) === projection)
+          projections.delete(handle.id)
+      }, LATE_DELIVERY_MS)
       handle.dispose().catch(() => {
         // SDK already disposed; the engine drops the observer with the tab.
       })
@@ -503,13 +624,40 @@ export function wrapSdk(
     return disposeObserver
   }
 
-  function addConnectionStateListener(
+  function addSocketStateListener(
     handler: (state: IIIConnectionState) => void,
   ): () => void {
     return sdk.addConnectionStateListener(handler)
   }
 
+  function addConnectionStateListener(
+    handler: (state: IIIConnectionState) => void,
+  ): () => void {
+    let socket: IIIConnectionState = 'connecting'
+    let told: IIIConnectionState | undefined
+    const tell = () => {
+      const state =
+        socket === 'connected' && isConnectionGone() ? 'reconnecting' : socket
+      if (state === told) return
+      told = state
+      handler(state)
+    }
+    const offSocket = sdk.addConnectionStateListener((state) => {
+      socket = state
+      tell()
+    })
+    const offWatch = watchConnectionGone(tell)
+    return () => {
+      offSocket()
+      offWatch()
+    }
+  }
+
   async function dispose(): Promise<void> {
+    offReturned()
+    offLost()
+    offGone()
+    release(({ fail }) => fail(notConnectedError()))
     for (const unregister of [...handlerUnregisters]) {
       unregister()
     }
@@ -527,6 +675,7 @@ export function wrapSdk(
     on,
     observe,
     addConnectionStateListener,
+    addSocketStateListener,
     dispose,
   }
 }
@@ -540,13 +689,6 @@ export function wrapSdk(
  *      to the engine.
  * Outside a browser (tests), default to `ws://127.0.0.1:49134`.
  */
-function engineWsOverride(): string | undefined {
-  const override = import.meta.env?.VITE_ENGINE_WS_URL as string | undefined
-  return typeof override === 'string' && override.length > 0
-    ? override
-    : undefined
-}
-
 function resolveWsUrl(): string {
   const override = engineWsOverride()
   if (override) return override
@@ -565,13 +707,9 @@ function resolveWsUrl(): string {
  */
 async function resolveNamespace(): Promise<string | undefined> {
   if (typeof window === 'undefined' || !window.location) return undefined
-  const url = new URL('./runtime', window.location.href)
-  let response: Response
+  let response: RuntimeAnswer
   try {
-    response = await fetch(url, {
-      cache: 'no-store',
-      signal: AbortSignal.timeout(10_000),
-    })
+    response = await fetchRuntime()
   } catch (cause) {
     throw new Error(
       'Runtime namespace request failed; refusing to connect to default',
@@ -583,12 +721,7 @@ async function resolveNamespace(): Promise<string | undefined> {
       `Runtime namespace request failed with HTTP ${response.status}; refusing to connect to default`,
     )
   }
-  const value = (await response.json()) as {
-    namespace?: unknown
-    engine_url?: unknown
-    compose_namespace?: unknown
-    compose_file?: unknown
-  }
+  const { value } = response
   // Older ADE workers do not report the engine; the indicator then names
   // the proxy it reached instead.
   _runtimeEngineUrl =

@@ -256,6 +256,12 @@ export function subagentName(conversation: Conversation): string | null {
   )
 }
 
+/** A chat's name as it is now; null while it goes by its id only. */
+export function chatNameOf(chat: Conversation): string | null {
+  if (chat.parentId && !isSideChat(chat)) return subagentName(chat)
+  return chat.title === chat.id ? null : chat.title.trim() || null
+}
+
 export function resolveSubagentAppearance(
   conversation: Conversation,
 ): ResolvedSubagentAppearance {
@@ -340,6 +346,7 @@ function hasStoppedMarker(conversation: Conversation): boolean {
   ) {
     const message = conversation.messages[index]
     if (message.id.endsWith('_stopped')) return true
+    if (message.role === 'system' && message.turnStopped) return true
     if (message.role === 'assistant' && message.stopReason === 'aborted') {
       return true
     }

@@ -23,6 +23,7 @@ import { SegmentedControl } from '@/components/ui/ModeToggle'
 import { Selector } from '@/components/ui/Selector'
 import { SettingsSection } from '@/components/ui/Settings'
 import { Skeleton } from '@/components/ui/Skeleton'
+import { useLive } from '@/hooks/use-live-text'
 import { Notice, SearchBox, TextInput } from './components/kit'
 import type {
   Checkout,
@@ -169,6 +170,7 @@ function PackageSource({
     current === 'latest' || current === 'next' ? current : 'pin',
   )
   const [pick, setPick] = useState<string | undefined>(undefined)
+  const minute = useLive(() => Math.floor(Date.now() / 60_000) * 60_000)
 
   useEffect(() => {
     let cancelled = false
@@ -270,7 +272,9 @@ function PackageSource({
                     description: [
                       ...v.tags,
                       v.version === current ? 'declared now' : null,
-                      v.created_at ? formatRelative(v.created_at) : null,
+                      v.created_at
+                        ? formatRelative(v.created_at, minute)
+                        : null,
                     ]
                       .filter(Boolean)
                       .join(' · '),
@@ -316,7 +320,6 @@ function PackageSource({
             <div className="wk-buttons">
               <Button
                 variant="ghost"
-                className="wk-press"
                 onClick={() => {
                   setPolicy(
                     current === 'latest' || current === 'next'
@@ -330,7 +333,6 @@ function PackageSource({
               </Button>
               <Button
                 variant="default"
-                className="wk-press"
                 disabled={actions.busy}
                 onClick={() => void update()}
               >
@@ -472,11 +474,7 @@ function PathSource({
                       headline="The run command is not built here"
                       detail={`${declared.run} does not exist in this checkout, so ${declared.name} will not start until it is.`}
                       action={
-                        <Button
-                          variant="outline"
-                          className="wk-press"
-                          onClick={onOpenSettings}
-                        >
+                        <Button variant="outline" onClick={onOpenSettings}>
                           Change it
                         </Button>
                       }
@@ -507,16 +505,11 @@ function PathSource({
                   : 'Nothing else depends on it.'}
               </p>
               <div className="wk-buttons">
-                <Button
-                  variant="ghost"
-                  className="wk-press"
-                  onClick={() => setPath(declared.ref)}
-                >
+                <Button variant="ghost" onClick={() => setPath(declared.ref)}>
                   Cancel
                 </Button>
                 <Button
                   variant="default"
-                  className="wk-press"
                   disabled={actions.busy}
                   onClick={() => void pointTo(target.path)}
                 >
@@ -588,9 +581,7 @@ function CheckoutPicker({
             />
           ) : null}
           {checkout.path === current ? (
-            <Badge variant="secondary" className="wk-badge font-inter">
-              current
-            </Badge>
+            <Badge variant="secondary">current</Badge>
           ) : null}
           {checkout.committed_at ? (
             <span className="wk-mono wk-faint" title="Last commit">
@@ -637,7 +628,7 @@ function CheckoutPicker({
             <>
               <Button
                 variant="ghost"
-                className="wk-picker-group wk-press"
+                className="wk-picker-group"
                 aria-expanded={otherOpen}
                 onClick={() => setShowOther((open) => !open)}
               >

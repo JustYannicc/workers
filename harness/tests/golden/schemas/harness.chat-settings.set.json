@@ -123,6 +123,40 @@
             },
             "description": "What a conversation does at its provider's usage limit: `carry_on`, false by default. Always in the answer: clients hide its control on a harness whose answer has no `limits`, which reads here as the default."
           },
+          "next_prompt": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/NextPromptConfig"
+              }
+            ],
+            "default": {
+              "enabled": false
+            },
+            "description": "Whether an open chat suggests the person's next message (`harness::next-prompt`), on by default. Always in the answer: clients ask for none, and hide the switch, where it is missing."
+          },
+          "queue": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/QueueConfig"
+              }
+            ],
+            "default": {
+              "go_on_after_restart": false
+            },
+            "description": "What a conversation's queued messages do after a restart: `go_on_after_restart`, false by default. Always in the answer: clients hide its control on a harness whose answer has no `queue`, which reads here as the default."
+          },
+          "repositories": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/RepositoriesConfig"
+              }
+            ],
+            "default": {
+              "merge_method": null,
+              "remove_agent_credits": true
+            },
+            "description": "What a merge from the console starts with (`crate::repositories`), for every project that says nothing else. Always in the answer: clients hide its controls on a harness without it."
+          },
           "titles": {
             "allOf": [
               {
@@ -131,6 +165,19 @@
             ],
             "default": "harness",
             "description": "Who names a new conversation from its first message (chat-ux W3.3): always `\"harness\"` on this harness, not settable. The apps' probe. Always in the answer; an older harness's answer without it reads as the default."
+          },
+          "worktrees": {
+            "allOf": [
+              {
+                "$ref": "#/definitions/WorktreesConfig"
+              }
+            ],
+            "default": {
+              "from_remote": true,
+              "new_chats": false,
+              "tidy_after_days": null
+            },
+            "description": "Whether new chats get a git worktree of their own, for the projects that inherit it. Always in the answer: clients hide its controls on a harness whose answer has no `worktrees`."
           }
         },
         "required": [
@@ -172,7 +219,7 @@
           },
           "skip_permissions": {
             "default": false,
-            "description": "Claude Code runs with `--dangerously-skip-permissions` in the conversations of every project that inherits it: it edits files, runs commands and uses tools without asking. Off by default (D1). A project's `skip_permissions` overrides it.",
+            "description": "Claude Code runs with `--dangerously-skip-permissions` in the conversations of every project that inherits it: it edits files, runs commands and uses tools without asking. Off by default (D1). A project's `skip_permissions` overrides it, and so does a permission mode picked in the chat.",
             "type": "boolean"
           }
         },
@@ -224,6 +271,60 @@
         },
         "type": "object"
       },
+      "MergeMethod": {
+        "description": "How a pull request goes in.",
+        "enum": [
+          "merge",
+          "squash",
+          "rebase"
+        ],
+        "type": "string"
+      },
+      "NextPromptConfig": {
+        "description": "[`ChatEntry::next_prompt`]: the suggested next prompt. Read leniently, as [`ClaudeCodeConfig`].",
+        "properties": {
+          "enabled": {
+            "default": true,
+            "description": "After a reply, the end of an open chat goes to the small writing model, whose provider can be another one than the chat's. On by default.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "QueueConfig": {
+        "description": "[`ChatEntry::queue`]: what a conversation's queued messages do. Read leniently, as [`ClaudeCodeConfig`] is.",
+        "properties": {
+          "go_on_after_restart": {
+            "default": false,
+            "description": "What waited behind a turn when the harness or the worker of its agent started again goes on by itself, instead of waiting for the person. Off by default.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "RepositoriesConfig": {
+        "description": "The Chat setting, with every field.",
+        "properties": {
+          "merge_method": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/MergeMethod"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The method a merge starts with. `null`: the one last chosen on the device."
+          },
+          "remove_agent_credits": {
+            "default": true,
+            "description": "The lines agents put about themselves into a merge or squash message are taken out.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
       "Titles": {
         "description": "[`ChatSettings::titles`].",
         "oneOf": [
@@ -235,6 +336,33 @@
             "type": "string"
           }
         ]
+      },
+      "WorktreesConfig": {
+        "description": "[`ChatEntry::worktrees`]. Read leniently, as [`ClaudeCodeConfig`].",
+        "properties": {
+          "from_remote": {
+            "default": true,
+            "description": "The base branch is fetched first, so that the worktree starts from the remote's newest commit. On by default. Holds for every project whose `worktree` names no `from_remote`, also one with `mode: \"on\"`.",
+            "type": "boolean"
+          },
+          "new_chats": {
+            "default": false,
+            "description": "A new chat in a git repository gets a worktree and a branch of its own. Off by default. A project's `worktree` overrides it.",
+            "type": "boolean"
+          },
+          "tidy_after_days": {
+            "default": null,
+            "description": "Worktrees made for chats that nobody used for this many days are removed, once a day, when nothing gets lost with them. A whole number from 1 to 365; `null`, the default, removes none.",
+            "format": "uint16",
+            "maximum": 365.0,
+            "minimum": 1.0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
       }
     },
     "properties": {

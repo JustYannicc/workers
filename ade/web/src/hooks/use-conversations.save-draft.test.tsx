@@ -2,10 +2,12 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { uploadAttachments } from '@/lib/attachments/store'
 import { getIiiClient } from '@/lib/iii-client'
 import {
   fetchTranscriptTail,
   listSessions,
+  type SetDraftResponse,
   setSessionDraft,
 } from '@/lib/sessions/api'
 import type { SessionMeta } from '@/lib/sessions/types'
@@ -20,6 +22,10 @@ vi.mock('@/lib/sessions/api', async (original) => ({
   getSession: vi.fn(),
   fetchTranscriptTail: vi.fn(),
   setSessionDraft: vi.fn(),
+}))
+vi.mock('@/lib/attachments/store', async (original) => ({
+  ...(await original<typeof import('@/lib/attachments/store')>()),
+  uploadAttachments: vi.fn(),
 }))
 vi.mock('@/lib/sessions/events', () => ({
   subscribeSessionDirectory: () => () => {},
@@ -90,6 +96,37 @@ it('saves what the draft is about to become at once', async () => {
   expect(api.getDraftText('s-1')).toBe('And the pears')
 })
 
+it('saves a file where it is about to stand, and is through when one is gone', async () => {
+  const file = (id: string, offset: number) => ({
+    id,
+    attachmentId: id,
+    name: `${id}.txt`,
+    type: 'text/plain',
+    size: 1,
+    offset,
+  })
+  vi.mocked(setSessionDraft).mockImplementation(async (_id, draft, ids) => {
+    if (ids?.includes('gone'))
+      throw new Error('session/invalid_request: unknown attachment gone; …')
+    const attachments = ids?.map((attachment_id) => ({ attachment_id })) ?? []
+    return { draft, attachments } as SetDraftResponse
+  })
+  await act(async () => {
+    api.setDraftText('s-1', 'And the pears')
+    const next = {
+      text: 'See  first\n\nAnd the pears',
+      attachments: [file('plan', 4), file('gone', 10)],
+    }
+    expect(await api.saveDraftNow('s-1', next)).toBe(true)
+  })
+  expect(setSessionDraft).toHaveBeenLastCalledWith(
+    's-1',
+    'See @attachment(id="plan") first\n\nAnd the pears',
+    ['plan'],
+  )
+  expect(api.getDraftAttachments('s-1')).toBeUndefined()
+})
+
 it('says whether it is saved, and saves again when it was not', async () => {
   vi.mocked(setSessionDraft).mockRejectedValueOnce(new Error('gone'))
   await act(async () => {
@@ -133,6 +170,61 @@ it('a save whose answer was lost counts as not known', async () => {
     await api.saveDraftNow('s-1')
   })
   expect(setSessionDraft).toHaveBeenLastCalledWith('s-1', 'And the pears', [])
+})
+
+const picture = () => ({
+  id: 'chip',
+  name: 'gate.png',
+  size: 3,
+  type: 'image/png',
+  file: new File(['png'], 'gate.png', { type: 'image/png' }),
+})
+
+it('a file still on its way is waited for, and the text is saved before it', async () => {
+  let stored = () => {}
+  vi.mocked(uploadAttachments).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        stored = () =>
+          resolve({
+            uploaded: [{ attachmentId: 'att-1' }],
+            failures: [],
+          } as never)
+      }),
+  )
+  await act(async () => {
+    api.setDraftText('s-1', 'And the pears')
+    api.setDraftAttachments('s-1', [picture()], { reason: 'attach' } as never)
+    const onWords = vi.fn()
+    const saved = api.saveDraftNow('s-1', undefined, onWords)
+    await vi.waitFor(() => expect(onWords).toHaveBeenCalledOnce())
+    expect(setSessionDraft).toHaveBeenLastCalledWith('s-1', 'And the pears', [])
+    stored()
+    expect(await saved).toBe(true)
+  })
+  expect(setSessionDraft).toHaveBeenLastCalledWith('s-1', 'And the pears', [
+    'att-1',
+  ])
+})
+
+it('a file that could not be stored is not said to be saved, and goes again', async () => {
+  vi.mocked(uploadAttachments).mockResolvedValue({
+    uploaded: [],
+    failures: [],
+  } as never)
+  await act(async () => {
+    api.setDraftText('s-1', 'And the pears')
+    api.setDraftAttachments('s-1', [picture()], { reason: 'attach' } as never)
+    expect(await api.saveDraftNow('s-1')).toBe(false)
+    vi.mocked(uploadAttachments).mockResolvedValue({
+      uploaded: [{ attachmentId: 'att-2' }],
+      failures: [],
+    } as never)
+    expect(await api.saveDraftNow('s-1')).toBe(true)
+  })
+  expect(setSessionDraft).toHaveBeenLastCalledWith('s-1', 'And the pears', [
+    'att-2',
+  ])
 })
 
 it('what the draft is about to become does not come back as the draft', async () => {

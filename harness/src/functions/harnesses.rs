@@ -26,7 +26,7 @@
 //! registers `<namespace>::harness::turn` ([`resolve_route`]).
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -41,14 +41,15 @@ use crate::clients::session::StoredSession;
 use crate::deps::Deps;
 use crate::discovery::FunctionsSnapshot;
 use crate::error::HarnessError;
+use crate::functions::switch::SwitchWhen;
 use crate::observed::{Delivered, delivered_event};
 
 pub const LIST_ID: &str = "harness::harnesses::list";
 pub const LIST_DESC: &str = "Internal control-plane: the harnesses that can run a Chat conversation on this \
      engine (the agent loop, its tools and its sign-in), { default: \"iii\", harnesses: [{ id, name, \
      description, worker, state: \"ready\" | \"sign_in\" | \"install\" | \"soon\", detail?, mark?, \
-     icon_svg?, account_family, limits_detail?, capabilities: { model, effort, profiles, attachments, compact, stop, switch_from, \
-     switch_to, accounts, retry, steer, background, permissions, delegation, side_chats, instructions, limits } }] }. iii (this worker's own loop) comes first, \
+     icon_svg?, account_family, limits_detail?, capabilities: { model, effort, profiles, attachments, compact, clear, stop, switch_from, \
+     switch_to, accounts, retry, steer, background, permissions, delegation, side_chats, instructions, limits }, follows_chat_mode? }], switch_when: [\"next_message\"] }. iii (this worker's own loop) comes first, \
      then every \
      harness an agent worker describes with `<namespace>::harness::describe`. Only `ready` harnesses \
      can start a conversation; one with `model` lists its models in harness::harnesses::models. One \
@@ -90,6 +91,11 @@ pub const ON_MODELS_CHANGED_FN: &str = "harness::harnesses::on-models-changed";
 pub const ON_MODELS_CHANGED_DESC: &str = "A harness's model list changed: { harness, provider? }; read \
      harness::harnesses::models { harness } again. For iii, llm-router's models or providers changed \
      (a provider registered, reconciled its models, came or went, or its credential changed).";
+
+pub const ON_CHANGED_FN: &str = "harness::harnesses::on-changed";
+pub const ON_CHANGED_DESC: &str = "A harness came or went, and this worker knows it: { connected }, the \
+     namespaces of the agent workers that can run a turn now. Read harness::harnesses::list, or \
+     harness::resume::get for a chat of one that was away, again.";
 
 /// The internal observer target that turns llm-router's change events into
 /// [`ON_MODELS_CHANGED_FN`] for `iii`.
@@ -231,6 +237,11 @@ pub struct HarnessCapabilities {
     /// agent compacts. Without it, `harness::send` refuses `/compact`.
     #[serde(default)]
     pub compact: bool,
+    /// The `/clear` command: a fresh session in the same chat, whose history
+    /// stays. iii draws a line in its own transcript; another harness's worker
+    /// lets go of its agent session first (`<namespace>::harness::release`).
+    #[serde(default)]
+    pub clear: bool,
     /// Stopping a running turn.
     #[serde(default)]
     pub stop: bool,
@@ -311,6 +322,11 @@ pub struct HarnessCapabilities {
     /// runs there, and only the agent's own rules hold it.
     #[serde(default)]
     pub limits: bool,
+    /// Its agent works in the folder each turn names (`cwd`). Without it a
+    /// conversation stays in the folder of its first turn, so a client does not
+    /// offer to move it.
+    #[serde(default)]
+    pub follows_folder: bool,
 }
 
 /// One harness in the catalogue.
@@ -348,6 +364,11 @@ pub struct HarnessEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits_detail: Option<String>,
     pub capabilities: HarnessCapabilities,
+    /// The agent asks as the chat's permission mode says, and a turn with
+    /// `follow_chat_mode: true` has it do so in a chat that was handed over.
+    /// Of any other, nobody knows what it does without asking.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follows_chat_mode: bool,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, JsonSchema)]
@@ -361,6 +382,9 @@ pub struct HarnessesListResponse {
     /// `iii` first, then the described harnesses: `ready` ones, then
     /// `sign_in`, `install` and `soon`, each by name.
     pub harnesses: Vec<HarnessEntry>,
+    /// What `harness::switch` takes as `when`. A harness that does not say so
+    /// ignores `when` and moves the chat at once.
+    pub switch_when: Vec<SwitchWhen>,
 }
 
 /// The answer of `<namespace>::harness::describe`: an entry whose `worker`
@@ -389,6 +413,9 @@ struct Description {
     limits_detail: Option<String>,
     #[serde(default)]
     capabilities: HarnessCapabilities,
+    /// Read as any JSON value too: only `true` says it.
+    #[serde(default)]
+    follows_chat_mode: Option<Value>,
 }
 
 /// The harness worker's own loop, as the catalogue lists it.
@@ -405,6 +432,7 @@ pub fn iii_entry() -> HarnessEntry {
         // Its `claude-code` turns run on Claude Code's accounts (D139).
         account_family: Some(crate::accounts_facade::tmux::CLAUDE_CODE.into()),
         limits_detail: None,
+        follows_chat_mode: true,
         capabilities: HarnessCapabilities {
             model: true,
             effort: true,
@@ -412,9 +440,10 @@ pub fn iii_entry() -> HarnessEntry {
             attachments: true,
             attachment_mentions: true,
             compact: true,
+            clear: true,
             stop: true,
-            switch_from: false,
-            switch_to: false,
+            switch_from: true,
+            switch_to: true,
             accounts: true,
             retry: true,
             steer: true,
@@ -425,6 +454,7 @@ pub fn iii_entry() -> HarnessEntry {
             side_chats: true,
             instructions: true,
             limits: true,
+            follows_folder: true,
         },
     }
 }
@@ -479,11 +509,38 @@ fn is_describe_function(function_id: &str) -> bool {
         .is_some_and(|namespace| !namespace.is_empty() && !namespace.contains("::"))
 }
 
+/// Whether the installed Claude Code worker follows a handed-over chat's mode.
+pub(crate) async fn claude_follows_mode(deps: &Deps) -> Option<bool> {
+    let id = crate::skip_permissions::HARNESS;
+    let function_id = format!("{id}{DESCRIBE_SUFFIX}");
+    let answer = describe(deps, &function_id).await?;
+    Some(
+        answer["follows_chat_mode"] == true
+            && entry_from(&function_id, answer).is_ok_and(|entry| entry.id == id),
+    )
+}
+
+/// Whether `harness` says now that its agent follows the chat's permission
+/// mode. `None` when it can't say: no answer, or it is not ready, as one whose
+/// agent was not looked at yet.
+pub(crate) async fn follows_chat_mode(deps: &Deps, harness: &str) -> Option<bool> {
+    let function_id = format!("{harness}{DESCRIBE_SUFFIX}");
+    let entry = entry_from(&function_id, describe(deps, &function_id).await?).ok()?;
+    let follows = entry.follows_chat_mode;
+    (follows || entry.state == HarnessState::Ready).then_some(follows)
+}
+
 /// One describe call; `None` (logged) when it fails or times out.
 async fn describe(deps: &Deps, function_id: &str) -> Option<Value> {
     let call = deps.iii.call(CallRequest {
         function_id: function_id.to_string(),
-        payload: json!({}),
+        // An agent that only takes a chat over with its permission mode has to
+        // know that this harness says so in each turn.
+        payload: if namespace_of(function_id) == crate::skip_permissions::HARNESS {
+            json!({ "follow_chat_mode": true })
+        } else {
+            json!({})
+        },
         action: None,
         timeout_ms: Some(DESCRIBE_TIMEOUT_MS),
     });
@@ -546,6 +603,7 @@ pub fn catalogue<'a>(
     HarnessesListResponse {
         default: III.into(),
         harnesses,
+        switch_when: vec![SwitchWhen::NextMessage],
     }
 }
 
@@ -605,6 +663,7 @@ fn entry_from(function_id: &str, value: Value) -> Result<HarnessEntry, String> {
         account_family,
         limits_detail: detail(description.limits_detail).filter(|_| !capabilities.limits),
         capabilities,
+        follows_chat_mode: description.follows_chat_mode == Some(Value::Bool(true)),
     })
 }
 
@@ -993,6 +1052,8 @@ pub async fn on_router_changed(
     {
         crate::limit_wait::sign_in_changed(deps, provider, op).await;
     }
+    // iii's own chats go on after a restart once their provider is there.
+    deps.kicks.held.notify_one();
     let event = ModelsChangedEvent {
         harness: III.into(),
         provider,
@@ -1004,6 +1065,45 @@ pub async fn on_router_changed(
     )
     .await;
     Ok(RouterChangeAck { ok: true })
+}
+
+/// `harness::harnesses::on-changed`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HarnessesChangedEvent {
+    /// The namespaces of the agent workers that can run a turn, sorted. iii's own loop is
+    /// always there and not among them.
+    pub connected: BTreeSet<String>,
+}
+
+fn connected(snapshot: &FunctionsSnapshot) -> HarnessesChangedEvent {
+    let public = snapshot.functions.iter().map(|f| &f.function_id);
+    let ids = snapshot.internal_ids.iter().chain(public);
+    let connected = ids
+        .filter_map(|id| id.strip_suffix(TURN_SUFFIX))
+        // Routing reads both, and a worker registers one after the other.
+        .filter(|namespace| registered(snapshot, &format!("{namespace}{DESCRIBE_SUFFIX}")))
+        .map(str::to_string)
+        .collect();
+    HarnessesChangedEvent { connected }
+}
+
+/// Announce each harness that came or went, after this worker's own list of functions
+/// has it: `engine::on-functions-changed` reaches others before that.
+pub fn announce_changes(iii: &Arc<IIIClient>, functions: crate::discovery::FunctionsCell) {
+    let iii = iii.clone();
+    let mut swaps = crate::discovery::subscribe_changes();
+    tokio::spawn(async move {
+        let mut known = connected(functions.read().await.as_ref());
+        while swaps.changed().await.is_ok() {
+            let now = connected(functions.read().await.as_ref());
+            if now == known {
+                continue;
+            }
+            let event = serde_json::to_value(&now).unwrap_or(Value::Null);
+            crate::events::emit_void(&iii, ON_CHANGED_FN, event).await;
+            known = now;
+        }
+    });
 }
 
 /// Observe llm-router's change events with [`ON_ROUTER_CHANGED_ID`]. Each
@@ -1072,12 +1172,7 @@ pub fn check_session_harness(
         Some(requested) if requested != stored => Err(HarnessError::rejected(
             "harness_mismatch",
             format!(
-                "Session {session_id} runs in {stored:?}, not {requested:?}. {}",
-                if stored != III {
-                    "Its harness can be switched from the harness selector.".to_string()
-                } else {
-                    format!("Start a new chat in {requested} instead.")
-                }
+                "Session {session_id} runs in {stored:?}, not {requested:?}. Its harness can be switched from the harness selector."
             ),
             json!({ "session_id": session_id, "harness": stored, "requested": requested }),
         )),
@@ -1137,6 +1232,9 @@ pub struct ForeignTarget {
     /// Whether it takes `/compact` (`capabilities.compact`): `harness::send`
     /// passes the command to it as its turn's message instead of refusing it.
     pub compact: bool,
+    /// The harness declares `clear`: its worker lets go of a chat for a fresh
+    /// session.
+    pub clear: bool,
     /// The harness declares `steer`: a send while its turn runs is handed to
     /// `<namespace>::harness::steer` before it would be queued.
     pub steer: bool,
@@ -1165,6 +1263,9 @@ pub struct ForeignTarget {
     pub limits: bool,
     /// Why it doesn't now ([`HarnessEntry::limits_detail`]).
     pub limits_detail: Option<String>,
+    /// The harness declares `follows_folder`: its agent works in the folder
+    /// each turn names.
+    pub follows_folder: bool,
 }
 
 /// Where a send runs.
@@ -1214,6 +1315,7 @@ pub fn targets(described: &[(String, Value)]) -> HashMap<String, ForeignTarget> 
                 account_family: entry.account_family.clone(),
                 retry: entry.capabilities.retry,
                 compact: entry.capabilities.compact,
+                clear: entry.capabilities.clear,
                 steer: entry.capabilities.steer,
                 said: entry.capabilities.said,
                 effort: entry.capabilities.effort,
@@ -1223,6 +1325,7 @@ pub fn targets(described: &[(String, Value)]) -> HashMap<String, ForeignTarget> 
                 instructions: entry.capabilities.instructions,
                 limits: entry.capabilities.limits,
                 limits_detail: entry.limits_detail,
+                follows_folder: entry.capabilities.follows_folder,
             },
         );
     }
@@ -1295,6 +1398,16 @@ pub async fn resolve_route(
         Some(id) => deps.session().await.stored(id).await?,
         None => None,
     };
+    route_of(deps, requested, session_id, stored).await
+}
+
+/// [`resolve_route`] with the session already read.
+pub(super) async fn route_of(
+    deps: &Deps,
+    requested: Option<&str>,
+    session_id: Option<&str>,
+    stored: Option<StoredSession>,
+) -> Result<(Route, Option<StoredSession>), HarnessError> {
     let harness = wanted_harness(requested, session_id, stored.as_ref())?;
     if harness == III {
         return Ok((Route::Iii, stored));
@@ -1468,7 +1581,7 @@ mod tests {
     }
 
     #[test]
-    fn switching_is_read_from_the_description_and_iii_offers_neither() {
+    fn iii_takes_and_gives_chats_and_follows_their_mode() {
         let list = catalogue(vec![
             (
                 "acp-agy::harness::describe",
@@ -1479,7 +1592,7 @@ mod tests {
             ("codex::harness::describe", codex("ready")),
         ]);
         let iii = &list.harnesses[0];
-        assert!(!iii.capabilities.switch_from && !iii.capabilities.switch_to);
+        assert!(iii.capabilities.switch_from && iii.capabilities.switch_to);
         assert_eq!(list.harnesses[1].id, "acp-agy");
         assert!(list.harnesses[1].capabilities.switch_from);
         assert!(list.harnesses[1].capabilities.switch_to);
@@ -1488,9 +1601,21 @@ mod tests {
         assert!(!list.harnesses[2].capabilities.switch_to);
         // The ADE reads the keys from the wire, so both are always written.
         let wire = serde_json::to_value(&list).unwrap();
-        assert_eq!(wire["harnesses"][0]["capabilities"]["switch_from"], false);
-        assert_eq!(wire["harnesses"][0]["capabilities"]["switch_to"], false);
+        assert_eq!(wire["harnesses"][0]["follows_chat_mode"], true);
+        assert_eq!(wire["harnesses"][0]["capabilities"]["switch_from"], true);
+        assert_eq!(wire["harnesses"][0]["capabilities"]["switch_to"], true);
         assert_eq!(wire["harnesses"][1]["capabilities"]["switch_to"], true);
+        // Only `true` says it, and the rest of a description counts without it.
+        for (said, follows) in [
+            (json!(true), true),
+            (json!("yes"), false),
+            (Value::Null, false),
+        ] {
+            let mut agent = codex("ready");
+            agent["follows_chat_mode"] = said;
+            let entry = entry_from("codex::harness::describe", agent).unwrap();
+            assert_eq!(entry.follows_chat_mode, follows);
+        }
         assert!(LIST_DESC.contains(
             "stop, switch_from, switch_to, accounts, retry, steer, background, permissions, \
              delegation, side_chats, instructions, limits }"
@@ -1965,6 +2090,17 @@ mod tests {
         assert_eq!(wanted_harness(None, None, None).unwrap(), "iii");
     }
 
+    // Prevents: a harness announced as back while a chat of it still can't go on.
+    #[test]
+    fn a_harness_is_connected_once_both_its_functions_are_there() {
+        let there = |internal: &[&str]| connected(&snapshot(&["state::get"], internal)).connected;
+        assert!(there(&["acp-a::harness::turn"]).is_empty());
+        let both = ["acp-a::harness::describe", "acp-a::harness::turn"];
+        assert_eq!(there(&both), BTreeSet::from(["acp-a".to_string()]));
+        // iii's own.
+        assert!(there(&["harness::turn", "harness::harnesses::list"]).is_empty());
+    }
+
     fn snapshot(functions: &[&str], internal: &[&str]) -> Arc<FunctionsSnapshot> {
         let mut snapshot = crate::discovery::snapshot_of(
             functions
@@ -2173,6 +2309,7 @@ mod tests {
                 account_family: None,
                 retry: false,
                 compact: false,
+                clear: false,
                 steer: false,
                 said: false,
                 effort: false,
@@ -2182,6 +2319,7 @@ mod tests {
                 instructions: false,
                 limits: false,
                 limits_detail: None,
+                follows_folder: false,
             })
         );
         assert!(routes.lookup(&now, "iii").is_none());
@@ -2223,10 +2361,9 @@ mod tests {
             message(error),
             "Session s1 runs in \"claude-code\", not \"iii\". Its harness can be switched from the harness selector."
         );
-        // An iii chat cannot switch in phase 1.
         assert_eq!(
             message(check_session_harness(Some("acp-x"), "s1", "iii").unwrap_err()),
-            "Session s1 runs in \"iii\", not \"acp-x\". Start a new chat in acp-x instead."
+            "Session s1 runs in \"iii\", not \"acp-x\". Its harness can be switched from the harness selector."
         );
     }
 }

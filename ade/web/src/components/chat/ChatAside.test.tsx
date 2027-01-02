@@ -280,6 +280,21 @@ describe('ChatAside side chat', () => {
     expect(view.querySelector('[data-side-chat="fork-1"]')).not.toBeNull()
   })
 
+  it('starts another once the one it had was deleted elsewhere', async () => {
+    route(() => Promise.resolve(forked()))
+    mocks.ctx = makeCtx([main])
+    render({ seq: 1, tab: 'side-chat' })
+    await settle()
+    mocks.ctx = makeCtx([main, fork])
+    render({ seq: 1, tab: 'side-chat' })
+    expect(forkCalls()).toHaveLength(1)
+    mocks.ctx = makeCtx([main])
+    render({ seq: 1, tab: 'side-chat' })
+    render({ seq: 2, tab: 'side-chat' })
+    await settle()
+    expect(forkCalls()).toHaveLength(2)
+  })
+
   it('deletes a fork whose tag could not be written, and says so', async () => {
     route(() => Promise.resolve(forked()))
     mocks.setSessionMeta.mockRejectedValue(new Error('set-meta down'))
@@ -464,6 +479,28 @@ describe('ChatAside on a phone', () => {
       expect(shown).toHaveBeenCalledWith({ entryId: 'e-482' }),
     )
     expect(shown).toHaveBeenCalledTimes(1)
+  })
+
+  // Prevents: a menu left open over the chat, its drawer gone.
+  it('closes on a swipe across it, not across what it has opened', () => {
+    mocks.ctx = makeCtx([main, fork])
+    const onSheetOpenChange = vi.fn()
+    extra = { onSheetOpenChange }
+    render()
+    const swipe = (over: Element | null | undefined) =>
+      act(() => {
+        for (const [type, clientX] of [
+          ['pointerdown', 40],
+          ['pointerup', 200],
+        ] as const) {
+          over?.dispatchEvent(new MouseEvent(type, { clientX, bubbles: true }))
+        }
+      })
+    act(() => button('Side chat options')?.click())
+    swipe(button('Discard side chat…'))
+    expect(onSheetOpenChange).not.toHaveBeenCalled()
+    swipe(document.querySelector('[data-side-panel-phone]'))
+    expect(onSheetOpenChange).toHaveBeenCalledWith(false)
   })
 
   it('closes on its shortcut, though portaled out of the chat pane', () => {

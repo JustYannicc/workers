@@ -198,6 +198,35 @@ async fn a_chat_at_work_reads_it_at_its_next_step_or_after_its_turn() {
     assert!(entry["origin"]["peer_message"].is_object());
 }
 
+// Prevents: a message in the other agent's hands twice, because its worker took it and the
+// answer to that was lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_that_was_read_though_nobody_answered_does_not_come_again() {
+    let stack = stack().await;
+    works(&stack, "shop", "k1").await;
+    works(&stack, "api", "k2").await;
+    stack.data.lock().unwrap().steer = json!("error");
+
+    let told = tell(&stack, "shop", "api", "I change orders.rs now").await;
+    assert_eq!(told.state, State::Queued);
+    let turns = stack.calls(TURN).len();
+
+    let entry_id = format!("e_{}", told.message_id.unwrap());
+    let turn_id = stack.record("api").await.turn_id;
+    let read = json!({ "session_id": "api", "turn_id": turn_id, "kind": "progress",
+        "read": [entry_id] });
+    let read = serde_json::from_value(read).unwrap();
+    crate::functions::ext_turn::report(&stack.deps, read)
+        .await
+        .unwrap();
+    let (_, entry) = last(&stack, "api");
+    assert_eq!(entry["entry_id"], json!(entry_id));
+    assert_eq!(entry["sender"]["session_id"], "shop");
+
+    ends(&stack, "api").await;
+    assert_eq!(stack.calls(TURN).len(), turns, "nothing waited any more");
+}
+
 // Prevents: a message from another project read before the person allows it,
 // and a person asked again for two chats they already let talk.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -236,6 +265,8 @@ async fn another_project_waits_for_the_person_once() {
         (&json!(true), &json!("other_project"))
     );
     assert_eq!(held["choices"][0]["label"], "Deliver");
+    // "shop" runs in another harness.
+    assert_eq!(held["sender"]["verified"], false);
     // The person reads it in the chat, once, before they answer.
     let mut shown = stack.appended("docs");
     shown.retain(is_person_only);
@@ -615,16 +646,30 @@ async fn a_yes_closes_the_other_chats_card_before_its_message_goes() {
 }
 
 fn agent_message(from: &str, text: &str) -> Message {
-    let chat = Chat {
-        session_id: from.into(),
-        ..Chat::default()
-    };
-    let from = Caller {
-        chat,
+    written(&writer(from, false), text, None)
+}
+
+fn writer(from: &str, verified: bool) -> Caller {
+    Caller {
+        chat: Chat {
+            session_id: from.into(),
+            ..Chat::default()
+        },
         turn_id: "t".into(),
-        verified: false,
-    };
-    written(&from, text, None)
+        verified,
+        at_most: None,
+    }
+}
+
+// Prevents: a chat that only says who it is, shown to the person like one that
+// is known.
+#[test]
+fn the_card_hears_whether_the_writer_is_known() {
+    for known in [true, false] {
+        let message = written(&writer("shop", known), "Done", None);
+        assert_eq!(message.shown["verified"], known);
+        assert_eq!(message.sender.other["verified"], known);
+    }
 }
 
 // Prevents: the yes of two chats given to two others whose ids spell the same.
@@ -753,7 +798,15 @@ async fn what_no_turn_began_to_read_is_given_again_and_once() {
         .unwrap();
     let say = async || {
         let text = AgentMessage::user_text("The person declined".to_string());
-        inject_once(&stack.deps, "api", text, "e_msg_1_told", Marks::default()).await
+        inject_once(
+            &stack.deps,
+            "api",
+            text,
+            "e_msg_1_told",
+            Marks::default(),
+            HeldTo::default(),
+        )
+        .await
     };
     // Beside it, the chat says that the turn failed.
     let said = || {
@@ -1151,4 +1204,58 @@ async fn peers_finds_no_chat_by_a_private_value() {
         "by its id"
     );
     assert_eq!(list(json!({ "search": "docs site" })).await, []);
+}
+
+// Prevents: a turn that a rule started, which asks before each call, and has another chat do
+// the work without asking.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_turn_that_asks_first_writes_is_read_in_one_that_asks_too() {
+    let stack = stack().await;
+    stack.data.lock().unwrap().sessions.insert(
+        "own".into(),
+        json!({ "session_id": "own", "title": "Notes", "harness": III, "metadata": {} }),
+    );
+    let at_most = async || {
+        let turn = crate::state::get_turn(&stack.deps.iii, "own", 1_000).await;
+        turn.unwrap().unwrap().at_most
+    };
+    for asks in [None, Some(AtMost::Ask)] {
+        let mut last = crate::types::turn::tests::record();
+        last.session_id = "own".into();
+        last.turn_id = "t_own".into();
+        last.status = crate::types::turn::TurnStatus::Completed;
+        crate::state::put_turn(&stack.deps.iii, &last, 1_000)
+            .await
+            .unwrap();
+        let mut message = agent_message("shop", "Please tidy the notes.");
+        message.at_most = asks;
+        // As it is kept while the person is asked.
+        let message: Message = serde_json::from_value(json!(message)).unwrap();
+        deliver(&stack.deps, "own", &message, "person", None)
+            .await
+            .unwrap();
+        assert_eq!(at_most().await, asks);
+    }
+    // A chat of another harness can't be held to that.
+    let mut message = agent_message("shop", "Please tidy the notes.");
+    message.at_most = Some(AtMost::Ask);
+    let refused = deliver(&stack.deps, "api", &message, "direct", None).await;
+    let code = refused.unwrap_err().rejected_code();
+    assert_eq!(code.as_deref(), Some("limits_not_held"));
+    // Nor is the person asked first about what comes to nothing.
+    let chat = |id: &str| Chat {
+        session_id: id.into(),
+        harness: "cc-steer".into(),
+        ..Chat::default()
+    };
+    let from = Caller {
+        chat: chat("shop"),
+        turn_id: "t".into(),
+        verified: true,
+        at_most: Some(AtMost::Ask),
+    };
+    let refused = route(&stack.deps, &from, &chat("docs"), message).await;
+    let code = refused.unwrap_err().rejected_code();
+    assert_eq!(code.as_deref(), Some("limits_not_held"));
+    assert!(cards(&stack).await.is_empty());
 }

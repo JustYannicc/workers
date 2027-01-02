@@ -4,13 +4,12 @@
  * `workers`, …), a worker-injected page (`ext:<page-id>`), or the chat
  * view (`chat`).
  *
- * Tabs are server-persisted by the ADE worker in
- * `<data_dir>/workspace.json` (`lib/workspace-layout.ts`) as one flat
- * document — `tabs` plus the active pointer `activeTabId` and its
- * provenance — following the same read-modify-write convention as the
- * traces saved views, so the layout follows the engine: every browser
- * pointing at this engine sees the same tabs. It is ephemeral state and is
- * deliberately kept out of the committed `console` configuration entry.
+ * Every window has its own tabs (`lib/window-layout.ts`). They are one flat
+ * document: `tabs` plus the active pointer `activeTabId` and its provenance.
+ * The ADE worker stores that of the window used last in
+ * `<data_dir>/workspace.json` (`lib/workspace-layout.ts`). It is ephemeral
+ * state and is deliberately kept out of the committed `console` configuration
+ * entry.
  */
 
 import {
@@ -18,6 +17,9 @@ import {
   standaloneRouteFromHash,
   type View,
 } from '@/hooks/use-hash-route'
+import { removeStackRow, withStacks } from '@/lib/pane-stack-edits'
+import { neighborPane, type PaneStack, readStacks } from '@/lib/pane-stacks'
+import { splitWidths } from '@/lib/pane-widths'
 import { moveItem } from '@/lib/reorder'
 
 /** `chat`, `chat:<session-id>`, a routed view, or `ext:<page-id>`. */
@@ -96,6 +98,8 @@ export interface WorkspaceTab {
    * while it still holds its pane's screen.
    */
   paneTabs?: Record<string, { id: string; screen: TabScreen }[]>
+  /** Top-to-bottom groups of panes. Every pane keeps its flat slot. */
+  paneStacks?: PaneStack[]
 }
 
 /** Effective column count: the explicit choice, else the screen count. */
@@ -109,6 +113,11 @@ export function tabColumns(tab: WorkspaceTab): number {
 
 /** Narrowest a column can be dragged/normalized to, as a fraction. */
 export const MIN_COLUMN_FRACTION = 0.12
+
+/** Leave room for an equal share even with many panes. */
+export function minColumnFraction(count: number): number {
+  return Math.min(MIN_COLUMN_FRACTION, 1 / (count * 2))
+}
 
 /**
  * Normalized column fractions (summing to 1, one per column). Stored
@@ -206,6 +215,7 @@ export function withPaneSplit(
   side: OpenDirection,
   screen: TabScreen | null = null,
   makePaneId: () => string = newPaneId,
+  vertical = false,
 ): WorkspaceTab {
   const columns = tabColumns(tab)
   const paneIds = tabPaneIds(tab)
@@ -215,22 +225,21 @@ export function withPaneSplit(
     { length: columns },
     (_, i) => tab.screens[i] ?? null,
   )
+  const {
+    sizes,
+    insertAt,
+    neighbor: neighbour,
+  } = splitWidths(tab, index, side, vertical)
   if (screen !== null) {
     if (screens.includes(screen)) return tab
-    const neighbour = side === 'right' ? index + 1 : index - 1
     if (neighbour >= 0 && neighbour < columns && screens[neighbour] === null) {
       screens[neighbour] = screen
       return { ...tab, columns, screens }
     }
   }
   if (columns >= MAX_COLUMNS) return tab
-  const sizes = tabSizes(tab)
-  const half = sizes[index] / 2
-  sizes[index] = half
-  const insertAt = side === 'right' ? index + 1 : index
   screens.splice(insertAt, 0, screen)
   paneIds.splice(insertAt, 0, makePaneId())
-  sizes.splice(insertAt, 0, half)
   return { ...tab, columns: columns + 1, screens, paneIds, sizes }
 }
 
@@ -243,7 +252,7 @@ export function withOnlyPane(tab: WorkspaceTab, paneId: string): WorkspaceTab {
   const index = paneIds.indexOf(paneId)
   if (index < 0 || paneIds.length <= 1) return tab
   return {
-    ...tab,
+    ...withStacks(tab, []),
     columns: 1,
     screens: [tab.screens[index] ?? null],
     paneIds: [paneId],
@@ -337,11 +346,7 @@ export function swappedPlacement(
   }
   if (placement.reuseBeside && placement.relativeTo) {
     const direction = placement.direction ?? 'right'
-    const at = tab.screens.indexOf(placement.relativeTo)
-    const beside =
-      at < 0
-        ? null
-        : (tab.screens[direction === 'right' ? at + 1 : at - 1] ?? null)
+    const beside = adjacentScreen(tab, placement.relativeTo, direction)
     const swapped = swap(
       beside,
       withAdjacentChatSwapped(
@@ -364,6 +369,18 @@ export function swappedPlacement(
   return null
 }
 
+function adjacentScreen(
+  tab: WorkspaceTab,
+  anchor: TabScreen,
+  direction: OpenDirection,
+) {
+  const at = tab.screens.indexOf(anchor)
+  if (at < 0) return null
+  const ids = tabPaneIds(tab)
+  const neighbor = neighborPane(tab, ids[at], direction)
+  return neighbor ? tab.screens[ids.indexOf(neighbor)] : null
+}
+
 /**
  * Put `screen` in the column directly on `direction`'s side of `anchor` when that column shows a session chat.
  * `null` when there is no such column (or the tab already shows `screen`).
@@ -375,9 +392,7 @@ export function withAdjacentChatSwapped(
   screen: TabScreen,
   makePaneId: () => string = newPaneId,
 ): WorkspaceTab | null {
-  const at = tab.screens.indexOf(anchor)
-  if (at < 0) return null
-  const beside = tab.screens[direction === 'right' ? at + 1 : at - 1]
+  const beside = adjacentScreen(tab, anchor, direction)
   if (!beside || sessionIdForChatScreen(beside) === null) return null
   return withScreenSwapped(tab, beside, screen, makePaneId)
 }
@@ -424,7 +439,12 @@ export function withScreenOpenedBeside(
   )
   // An empty column next to the anchor, on the asked-for side, before any
   // other empty one: the caller said where it wants this.
-  const besideAnchor = direction === 'right' ? anchorIndex + 1 : anchorIndex - 1
+  const paneIds = tabPaneIds(tab)
+  const neighbor =
+    anchorIndex < 0
+      ? undefined
+      : neighborPane(tab, paneIds[anchorIndex], direction)
+  const besideAnchor = neighbor ? paneIds.indexOf(neighbor) : -1
   const adjacentEmpty =
     anchorIndex >= 0 && besideAnchor >= 0 && screens[besideAnchor] === null
       ? besideAnchor
@@ -441,11 +461,8 @@ export function withScreenOpenedBeside(
   const insertAt =
     anchorIndex < 0
       ? columns
-      : direction === 'right'
-        ? anchorIndex + 1
-        : anchorIndex
+      : splitWidths(tab, anchorIndex, direction, false).insertAt
   screens.splice(insertAt, 0, screen)
-  const paneIds = tabPaneIds(tab)
   paneIds.splice(insertAt, 0, makePaneId())
   const newFraction = 1 / (columns + 1)
   const sizes = tabSizes(tab).map((size) => size * (1 - newFraction))
@@ -472,8 +489,18 @@ export function withScreenSwapped(
   if (at < 0 || screens.includes(screen)) return null
   screens[at] = screen
   const paneIds = tabPaneIds(tab)
+  const replaced = paneIds[at]
   paneIds[at] = makePaneId()
-  return { ...tab, columns, screens, paneIds }
+  const next = { ...tab, columns, screens, paneIds }
+  if (!tab.paneStacks) return next
+  return withStacks(
+    next,
+    readStacks(tab).map((stack) =>
+      stack.map((row) =>
+        row.paneId === replaced ? { ...row, paneId: paneIds[at] } : row,
+      ),
+    ),
+  )
 }
 
 /**
@@ -507,11 +534,12 @@ export function withColumnRemoved(
     { length: columns },
     (_, i) => tab.screens[i] ?? null,
   ).filter((_, i) => i !== column)
-  const remaining = tabSizes(tab).filter((_, i) => i !== column)
+  const unstacked = removeStackRow(tab, column)
+  const remaining = tabSizes(unstacked).filter((_, i) => i !== column)
   const paneIds = tabPaneIds(tab).filter((_, i) => i !== column)
   const total = remaining.reduce((sum, s) => sum + s, 0)
   return {
-    ...tab,
+    ...unstacked,
     columns: columns - 1,
     screens,
     paneIds,
@@ -583,7 +611,12 @@ const RETIRED_SIDE_CHAT_SCREEN = 'side-chat'
     overlay page, never as a workspace-tab screen. Per-worker pages
     (worktrees, memory, browser, github) are injected UI — they attach as
     `ext:<page-id>` screens, not first-party routes. */
-const ROUTED_SCREENS: readonly View[] = ['traces', 'workers']
+const ROUTED_SCREENS: readonly View[] = [
+  'traces',
+  'workers',
+  'pull-requests',
+  'issues',
+]
 
 export function isRoutedScreen(screen: TabScreen): screen is View {
   return (ROUTED_SCREENS as readonly string[]).includes(screen)
@@ -617,6 +650,8 @@ export function screenForView(view: View): TabScreen | null {
 export function deepLinkScreen(hash: string): TabScreen | null {
   if (hash === '' || hash === '#' || hash === '#/') return null
   if (standaloneRouteFromHash(hash) !== null) return null
+  // An old address of the chat, which is no view of its own any more.
+  if (hash === '#/chat') return CHAT_SCREEN
   const view = routeFromHash(hash)
   return view === null ? null : screenForView(view)
 }
@@ -670,20 +705,24 @@ function isValidTab(v: unknown): v is WorkspaceTab {
   )
 }
 
-/** A fresh workspace: the classic chat-beside-traces layout, one tab. */
+/** A fresh workspace: one tab with the chat alone. */
 export function defaultTabs(): WorkspaceTab[] {
-  return [{ id: 'tab-home', columns: 2, screens: [CHAT_SCREEN, 'traces'] }]
+  return [{ id: 'tab-home', columns: 1, screens: [CHAT_SCREEN] }]
 }
 
 /**
- * The classic chat-beside-traces tab — the one the strip lands on when no
- * active pointer is recorded (or the recorded one no longer exists).
+ * A tab as a fresh workspace has it, the chat alone, or as one had it before,
+ * the chat beside traces: the one the strip lands on when no active pointer is
+ * recorded (or the recorded one no longer exists).
  */
 export function isDefaultLayoutTab(tab: WorkspaceTab): boolean {
-  return tab.screens[0] === CHAT_SCREEN && tab.screens[1] === 'traces'
+  const [first, second] = tab.screens
+  return (
+    first === CHAT_SCREEN && (tab.screens.length === 1 || second === 'traces')
+  )
 }
 
-/** `activeTab` resolution: the pointer's tab, else chat+traces, else first. */
+/** `activeTab` resolution: the pointer's tab, else a default one, else first. */
 export function resolveActiveTab(
   tabs: WorkspaceTab[],
   pointer: string | undefined,

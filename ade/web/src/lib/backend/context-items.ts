@@ -12,7 +12,11 @@
  * visible (pull request states; the engine caches each for 120 s).
  */
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { onEngineReturned } from '@/lib/engine-return'
+import { noteHostTime } from '@/lib/host-clock'
 import { getIiiClient } from '@/lib/iii-client'
+import { type CheckCounts, readCheckCounts } from '@/lib/pull-request-checks'
+import { isWebUrl } from '@/lib/open-web-page'
 
 export const CONTEXT_ITEMS_FUNCTION_ID = 'harness::context-items'
 const TURN_COMPLETED_FUNCTION_ID = 'harness::on-turn-completed'
@@ -23,10 +27,24 @@ export interface ContextSubagentItem {
   session_id: string
   title: string
   status: string
+  awaiting_answer?: boolean
+  phase?: 'stopped' | 'queued' | 'waiting'
+  forked_from?: string
   display?: string
   started_at_ms: number
   ended_at_ms?: number
   descendants: number
+}
+
+export interface NestedSubagentItem extends ContextSubagentItem {
+  parent_session_id: string
+}
+
+/** The last turn of a sub-agent at any depth; without an end while it runs. */
+export interface SubagentTurn {
+  session_id: string
+  started_at_ms: number
+  ended_at_ms?: number
 }
 
 export interface ContextPullRequestItem {
@@ -36,6 +54,8 @@ export interface ContextPullRequestItem {
   title?: string
   state?: 'open' | 'draft' | 'merged' | 'closed'
   checks?: 'passing' | 'failing' | 'pending'
+  /** Absent from a harness that only says the word. */
+  check_counts?: CheckCounts
   entry_id: string
   source: 'created' | 'mentioned'
 }
@@ -91,6 +111,9 @@ export interface ContextItems {
   message_count: number
   generated_at_ms: number
   subagents: ContextSubagentItem[]
+  nested_subagents?: NestedSubagentItem[]
+  /** Empty from a harness that predates it. */
+  subagent_turns: SubagentTurn[]
   pull_requests: ContextPullRequestItem[]
   links: ContextLinkItem[]
   attachments: ContextAttachmentItem[]
@@ -123,6 +146,23 @@ function oneOf<T extends string>(
   return options.includes(value as T) ? (value as T) : undefined
 }
 
+function subagent(s: Record<string, unknown>): ContextSubagentItem | null {
+  const id = str(s.session_id)
+  if (!id) return null
+  return {
+    session_id: id,
+    title: str(s.title) ?? id,
+    status: str(s.status) ?? 'unknown',
+    awaiting_answer: s.awaiting_answer === true,
+    phase: oneOf(s.phase, ['stopped', 'queued', 'waiting'] as const),
+    forked_from: str(s.forked_from),
+    display: str(s.display),
+    started_at_ms: num(s.started_at_ms) ?? 0,
+    ended_at_ms: num(s.ended_at_ms),
+    descendants: num(s.descendants) ?? 0,
+  }
+}
+
 /** The response, defensively: unknown fields dropped, rows without ids skipped. */
 export function parseContextItems(raw: unknown): ContextItems {
   const r = record(raw)
@@ -130,26 +170,32 @@ export function parseContextItems(raw: unknown): ContextItems {
     session_id: str(r.session_id) ?? '',
     message_count: num(r.message_count) ?? 0,
     generated_at_ms: num(r.generated_at_ms) ?? 0,
-    subagents: list(r.subagents).flatMap((s) => {
-      const id = str(s.session_id)
-      if (!id) return []
-      return [
-        {
-          session_id: id,
-          title: str(s.title) ?? id,
-          status: str(s.status) ?? 'unknown',
-          display: str(s.display),
-          started_at_ms: num(s.started_at_ms) ?? 0,
-          ended_at_ms: num(s.ended_at_ms),
-          descendants: num(s.descendants) ?? 0,
-        },
-      ]
+    subagents: list(r.subagents).flatMap((s) => subagent(s) ?? []),
+    nested_subagents: list(r.nested_subagents).flatMap((s) => {
+      const item = subagent(s)
+      const parent = str(s.parent_session_id)
+      return item && parent && parent !== item.session_id
+        ? [{ ...item, parent_session_id: parent }]
+        : []
+    }),
+    subagent_turns: list(r.subagent_turns).flatMap((t) => {
+      const id = str(t.session_id)
+      const started = num(t.started_at_ms)
+      return id && started
+        ? [
+            {
+              session_id: id,
+              started_at_ms: started,
+              ended_at_ms: num(t.ended_at_ms),
+            },
+          ]
+        : []
     }),
     pull_requests: list(r.pull_requests).flatMap((p) => {
       const repo = str(p.repo)
       const number = num(p.number)
       const url = str(p.url)
-      if (!repo || number === undefined || !url) return []
+      if (!repo || number === undefined || !url || !isWebUrl(url)) return []
       return [
         {
           repo,
@@ -158,6 +204,7 @@ export function parseContextItems(raw: unknown): ContextItems {
           title: str(p.title),
           state: oneOf(p.state, ['open', 'draft', 'merged', 'closed'] as const),
           checks: oneOf(p.checks, ['passing', 'failing', 'pending'] as const),
+          check_counts: readCheckCounts(p.check_counts),
           entry_id: str(p.entry_id) ?? '',
           source: p.source === 'created' ? 'created' : 'mentioned',
         } satisfies ContextPullRequestItem,
@@ -165,7 +212,7 @@ export function parseContextItems(raw: unknown): ContextItems {
     }),
     links: list(r.links).flatMap((l) => {
       const url = str(l.url)
-      if (!url) return []
+      if (!url || !isWebUrl(url)) return []
       let host = str(l.host)
       if (!host) {
         try {
@@ -238,28 +285,31 @@ export async function fetchContextItems(
   sessionId: string,
 ): Promise<ContextItems> {
   const client = await getIiiClient()
-  return parseContextItems(
+  const items = parseContextItems(
     await client.call(CONTEXT_ITEMS_FUNCTION_ID, { session_id: sessionId }),
   )
+  noteHostTime(items.generated_at_ms)
+  return items
 }
 
 /**
- * Everything the pane would list, for the badge: subagents, pull requests
- * (less the dismissed ones), links, attachments, images and sidechats.
+ * Everything the pane would list, for the badge: pull requests (less the
+ * dismissed ones), links, attachments, images and `related`, the count its
+ * "Related chats" shows.
  */
 export function contextItemCount(
   items: ContextItems,
+  related: number,
   dismissedPrs: ReadonlySet<string> = new Set(),
 ): number {
   return (
-    items.subagents.length +
+    related +
     items.pull_requests.filter(
       (pr) => !dismissedPrs.has(`${pr.repo}#${pr.number}`),
     ).length +
     items.links.length +
     items.attachments.length +
-    items.images.length +
-    items.side_chats.length
+    items.images.length
   )
 }
 
@@ -366,6 +416,7 @@ export function useContextItems(
         if (cancelled) return
         const localFnId = `ade::context-items-turn::${instanceId}`
         off.push(client.on(localFnId, () => refreshRef.current()))
+        off.push(onEngineReturned(() => refreshRef.current()))
         off.push(
           client.observe(
             {

@@ -1,8 +1,16 @@
 import type { ChecklistState } from '@/components/chat/checklist/checklist'
 import type { PlacedFileBlock } from '@/lib/attachments/placement'
 import type { SnapshotAutocompact } from '@/lib/autocompact'
-import type { ChatNeed, ModelId, ObserverWaiting } from '@/types/chat'
+import type { MessageSender } from '@/lib/sessions/sender'
+import type { EarlierCount } from '@/lib/sessions/handover'
+import type {
+  HandoverChoice,
+  StoredPick,
+} from '@/lib/sessions/pending-handover'
+import type { ModelId, ObserverWaiting } from '@/types/chat'
+import type { HarnessRefusal } from './harness-refusal'
 import type { HarnessImageBlock } from './harness-send'
+import type { NeedsYou } from './needs-you'
 import type { SessionObserverInfo } from './observers'
 
 /**
@@ -27,12 +35,16 @@ export type StreamEvent =
       functionId: string
       /** Engine namespace of a held call; echoed back when resolving it. */
       namespace?: string
+      /** The same, only when the call does not run where it was made. */
+      calledNamespace?: string
       input: unknown
       pendingApproval?: boolean
       /** iii function_call_id — needed to resolve approval. */
       functionCallId?: string
       /** iii session_id owning this call — needed to resolve approval. */
       sessionId?: string
+      /** The turn the held call belongs to. */
+      turnId?: string
       /**
        * Present when the pending approval is a filesystem-access request
        * (`PendingApprovalRecord.kind === 'filesystem_access'`) rather than a
@@ -69,6 +81,8 @@ export type StreamEvent =
        */
       kind: 'fcall-approval-cleared'
       functionCallId: string
+      /** iii session_id owning this call. */
+      sessionId?: string
       /**
        * True when the approval was allowed: the released call is now
        * executing, so the card flips to the running state until its result
@@ -111,8 +125,11 @@ export type StreamEvent =
       entryId?: string
       /** The assistant output above is preserved evidence, not a successful result. */
       partialResultAvailable?: boolean
-      /** The code `harness::send` was refused with (`harness_mismatch`). */
+      /** The code `harness::send` was refused with. */
       code?: string
+      /** The send was to hand the chat over, or named an agent the chat is not
+       *  with, and the harness wrote nothing. */
+      handoverRefusal?: HarnessRefusal
     }
   | {
       /**
@@ -129,8 +146,11 @@ export type StreamEvent =
     }
 
 export interface ChatStreamOptions {
+  /** The harness has answered: the message is its own now. Also after `signal`
+      aborted, when nobody reads the stream any more. */
+  onSent?: () => void
   /** The send was refused after `signal` aborted, when the stream is over. */
-  onSendFailed?: (error: Error) => void
+  onSendFailed?: (error: Error, handoverRefusal?: HarnessRefusal) => void
   signal?: AbortSignal
   /**
    * Reasoning effort for the turn. `default` omits the override; exact native
@@ -144,6 +164,13 @@ export interface ChatStreamOptions {
    * it onto its own priority route. Absent keeps the request unchanged.
    */
   speed?: import('@/types/chat').SpeedLevel
+  /**
+   * Every option of the model as `{ id, value }`, effort and speed among
+   * them: `options.model_options`. The harness keeps a turn's list for the
+   * next one, so once a chat chose something each send names all of it, and
+   * `[]` goes back to the model's own. Absent while nothing was chosen.
+   */
+  modelOptions?: import('@/types/chat').Conversation['modelOptions']
   /**
    * Per-session filesystem scope root. The real backend forwards it as
    * `harness::send` `options.metadata.fs_scope.root`.
@@ -168,6 +195,8 @@ export interface ChatStreamOptions {
    * (chat harnesses M2). Absent on an engine without the catalogue.
    */
   harness?: string
+  /** `options.after_turn`: wait for the end of the running turn. */
+  afterTurn?: boolean
   /** First-send skill curation. Undefined/empty means all skills. */
   skills?: string[]
   /**
@@ -254,10 +283,11 @@ export interface ChatStreamOptions {
 }
 
 /** Events that an approval watcher can deliver outside a running turn. */
-export type ApprovalStreamEvent = Extract<
-  StreamEvent,
-  { kind: 'fcall-start' | 'fcall-approval-cleared' }
->
+export type ApprovalStreamEvent =
+  | Extract<StreamEvent, { kind: 'fcall-start' | 'fcall-approval-cleared' }>
+  /** The gate's whole list: a call that isn't in it doesn't wait any more.
+   * `held` has the `callKey` of each, and its turn. */
+  | { kind: 'approvals-listed'; held: ReadonlyMap<string, string> }
 
 export interface ApprovalWatchOptions {
   /** Root session displayed by the chat surface. */
@@ -266,7 +296,8 @@ export interface ApprovalWatchOptions {
   approvalGateAvailable?: boolean
   /** Filters global approval events to this conversation and its descendants. */
   approvalSessionMatcher?: ChatStreamOptions['approvalSessionMatcher']
-  /** Changes when the visible child-session tree changes, forcing a catch-up. */
+  /** Changes when the visible child-session tree changes or the transcript was
+   * read, forcing a catch-up. */
   refreshKey?: string
 }
 
@@ -291,7 +322,25 @@ export type CompactResult =
 
 export type HarnessSwitchResult =
   | { status: 'switched'; from: string; to: string }
-  | { status: 'refused'; code: string | null; message: string }
+  | ({ status: 'refused' } & HarnessRefusal)
+
+export type HarnessPickResult =
+  | {
+      status: 'picked'
+      /** As the chat's metadata has it now; null when the pick was taken back. */
+      pending: StoredPick | null
+      /** How much of the chat would go along, when the harness counted it. */
+      earlier?: EarlierCount
+    }
+  | ({ status: 'refused' } & HarnessRefusal)
+
+/** `unconfirmed`: the turn ended first, or the worker could not hand it over. `joined`: the harness's worker does not tell. */
+export type SteeredState = 'joined' | 'waiting' | 'read' | 'unconfirmed'
+export interface SteeredMessage {
+  /** The message's transcript entry. */
+  id: string
+  state: SteeredState
+}
 
 /**
  * Preview of a message parked in the harness's server-side queue while a step
@@ -312,7 +361,44 @@ export interface QueuedMessagePreview {
   channel?: QueuedMessageChannel
   /** The row's origin as queued; `{notification: true}` marks a notification. */
   origin?: unknown
+  /** Held since the harness started again or a Stop: sent on `resumeQueued`, or with
+   *  the person's next message, never by itself. */
+  held?: boolean
+  /** Held while somebody edits it: it goes on once that is done. */
+  forEdit?: boolean
+  /** Held for a usage limit: it goes on by itself once that is over. */
+  forLimit?: boolean
+  /** Its client shows held messages, so a Stop can hold it (`stopAndHold`). */
+  canHold?: boolean
+  /** `text` is all there is to the message, so a new text can replace it. */
+  plain?: boolean
+  /** It waits for the end of the running turn instead of joining it. */
+  afterTurn?: boolean
+  /** iii's running turn reads it, between two steps. */
+  joins?: boolean
+  /** Words said aloud: they never join another harness's turn as typed ones. */
+  aloud?: boolean
+  /** Held because the agent did not say whether it took it: only the person sends it
+   *  again. */
+  unconfirmed?: boolean
+  /** What its own turn runs on. Absent when it joins another, and when its harness picks. */
+  model?: ModelId
+  /** The effort it names; `null` for a command, which has none. */
+  effort?: string | null
+  /** `model` and `effort` are the conversation's: another pick changes them. */
+  follows?: boolean
+  /** What queued it: the row waits here, but is not the person's. */
+  sender?: MessageSender
 }
+
+/** What became of a queued message that was sent at once (`harness::send_queued`). */
+export type SentNow =
+  | 'joined'
+  | 'started'
+  | 'next'
+  | 'unconfirmed'
+  | 'held'
+  | 'gone'
 
 export type QueuedMessageChannel = 'direct' | 'invoked-agent' | 'notification'
 
@@ -332,6 +418,52 @@ export interface ContextUsageReport {
    * them. Absent from an older harness.
    */
   autocompact?: SnapshotAutocompact | null
+}
+
+/** A call the harness holds until the person answers its card, as the card
+ *  tells it: what the harness asks about, never what the transcript says. */
+export interface HeldCall {
+  sessionId: string
+  questionId: string
+  /** The card's question: an answer names it. */
+  header: string
+  functionId: string
+  /** What the harness asks, with the machine when it is another one. */
+  what: string
+  /** The arguments as text, as the harness has them. */
+  input: string
+  /** The arguments are not whole: nobody can approve what they can't read. */
+  truncated: boolean
+  /** The labels of the card's choices; an answer is one of them. */
+  allow: string
+  deny: string
+  /** Absent when every such call asks. */
+  always?: string
+}
+
+export type HeldCallDecision = 'allow' | 'always' | 'deny'
+/** What `harness::resume::get` says of a chat. */
+export interface ResumeState {
+  /** Set when it can: the agent goes on, gets the message it never had, or
+   *  only held messages are sent. */
+  how: 'continue' | 'resend' | 'release' | null
+  /** The turn this is about, for {@link ChatBackend.resumeTurn}. */
+  turnId: string | null
+  /** Why not, for reasons that pass without the chat changing: a turn that
+   *  is just ending, a card, a harness that is not there. */
+  passing: boolean
+}
+
+/** What was picked in the composer. */
+export interface PickedModel {
+  model?: ModelId
+  thinkingLevel?: ChatStreamOptions['thinkingLevel']
+  speed?: ChatStreamOptions['speed']
+}
+
+/** With nothing picked it goes on as the last turn did. */
+export interface ResumeOptions extends PickedModel {
+  turnId: string | null
 }
 
 export interface ChatBackend {
@@ -387,9 +519,36 @@ export interface ChatBackend {
    * The session's server-side message queue (`harness::status` → `queued`):
    * everything parked while the current step streams — including messages
    * from other tabs and subagent/observer notifications, not just this
-   * tab's sends. Empty when idle; rejects when it could not be read.
+   * tab's sends. With no turn running, those left are `held` or about to
+   * be read; rejects when it could not be read.
    */
-  listQueued?(sessionId: string): Promise<QueuedMessagePreview[]>
+  listQueued?(
+    sessionId: string,
+    /**
+     * Gets what the same answer says of the messages sent into a running turn
+     * of another harness: whether its agent has read them. `onQueuedMessage`
+     * rings when that changes, too.
+     */
+    onSteered?: (steered: SteeredMessage[]) => void,
+  ): Promise<QueuedMessagePreview[]>
+  /**
+   * Send what the harness holds (`harness::resume_queued`);
+   * resolves to how many messages that were.
+   */
+  resumeQueued?(sessionId: string): Promise<number>
+  /** Whether a chat that stopped can go on, and how (`harness::resume::get`). */
+  resumeState?(sessionId: string): Promise<ResumeState>
+  /**
+   * Observe what can change a `resumeState` that is `passing`, or that could
+   * not be read. Also fires once by itself, for what happened before it
+   * observed. Returns an unsubscribe.
+   */
+  onResumeChanged?(sessionId: string, onEvent: () => void): () => void
+  /**
+   * The person's Resume (`harness::resume`): the chat goes on where it
+   * stopped, then what the harness holds is sent.
+   */
+  resumeTurn?(sessionId: string, options: ResumeOptions): Promise<void>
   /** Resolves once the engine can be reached: at once while it is. */
   connected?(): Promise<void>
   /**
@@ -417,7 +576,8 @@ export interface ChatBackend {
    * (`harness::unqueue`). Lets the composer pull a queued message back for
    * editing without the old version also draining into the transcript. A row
    * that already drained is a harmless no-op, and resolves `false` (the
-   * message went to the agent).
+   * message went to the agent). Rejects when it cannot be told where the
+   * message is: it may have been taken out.
    */
   removeQueued?(sessionId: string, entryId: string): Promise<boolean>
   /**
@@ -430,6 +590,32 @@ export interface ChatBackend {
     entryId: string,
     beforeEntryId: string | null,
   ): Promise<boolean>
+  /**
+   * Send one queued message at once (`harness::send_queued`): into the running turn,
+   * or as a new one. The others stay as they are.
+   */
+  sendQueued?(sessionId: string, entryId: string): Promise<SentNow>
+  /**
+   * Hold one queued message at its place while the person edits it, or let it go on
+   * (`harness::hold_queued`). Resolves to whether it is held now: `false` for `true` when
+   * it has left the queue or can't be held. `editor`: the place it is open in. It goes on
+   * once each place is done; without one, whoever still has it open.
+   */
+  holdQueued?(
+    sessionId: string,
+    entryId: string,
+    held: boolean,
+    editor?: string,
+  ): Promise<boolean>
+  /**
+   * Put what the person picked since into the waiting messages that follow the
+   * conversation's model (`harness::repick_queued`). Resolves to how many changed; rejects
+   * when it is refused, and then none did.
+   */
+  repickQueued?(
+    sessionId: string,
+    picked: PickedModel & { harness?: string },
+  ): Promise<number>
   /**
    * Edit a still-parked queued message in place (`harness::edit_queued`),
    * preserving its delivery position — unlike remove + re-queue, which moves
@@ -445,7 +631,7 @@ export interface ChatBackend {
       attachedImages?: HarnessImageBlock[]
       attachedFiles?: PlacedFileBlock[]
     },
-  ): Promise<void>
+  ): Promise<boolean>
   /**
    * Observe `harness::on-message-queued` for a session: called when any
    * client's message parks in the server-side queue mid-stream — the signal
@@ -477,6 +663,15 @@ export interface ChatBackend {
    * events rung during an outage are gone. Returns an unsubscribe.
    */
   onAskChanged?(sessionId: string, onEvent: () => void): () => void
+  /**
+   * The calls of the session that wait for the person on a card of the
+   * harness's own, by function call id: an open entry of `harness::ask::list`
+   * that asks about a call (a conversation's limits, `functions.ask`). A call
+   * the approval gate holds is not among them.
+   */
+  heldCalls?(sessionId: string): Promise<ReadonlyMap<string, HeldCall>>
+  /** Answer such a card (`harness::ask::answer`) with one of its choices. */
+  answerHeldCall?(call: HeldCall, choice: string): Promise<void>
   /**
    * Clear a stale question card (`harness::ask::dismiss`): the harness
    * closes the ask entry as dismissed and delivers nothing, so the agent is
@@ -530,7 +725,7 @@ export interface ChatBackend {
    * (`harness::needs-you::list`), keyed by session id. Rejects when the
    * snapshot is unavailable.
    */
-  listNeedsYou?(): Promise<Map<string, ChatNeed>>
+  listNeedsYou?(): Promise<NeedsYou>
   /**
    * `harness::on-needs-you` for every session (plus one catch-up call per
    * reconnect): the signal to refetch `listNeedsYou`.
@@ -548,6 +743,13 @@ export interface ChatBackend {
    * harness keeps running the turn to completion.
    */
   abortRun?(sessionId: string): Promise<void>
+  /**
+   * Stop that leaves the queue where it is, `held` (`harness::stop_and_hold`).
+   * `onTheirWay`: entry ids of messages whose send has not answered yet; they
+   * are held when they arrive. Only with `stopAndHold` (`useChatCapabilities`).
+   * Resolves to false when the turn is stopped but the queue is not held.
+   */
+  stopAndHold?(sessionId: string, onTheirWay: string[]): Promise<boolean>
   /** Read-only, server-budgeted preview; never calls a summarizer or writes history. */
   previewModelSwitch?(
     sessionId: string,
@@ -571,14 +773,22 @@ export interface ChatBackend {
    * `/compact` typed in the chat, for a server-backed session: the text goes
    * through `harness::send`, which runs it as a compaction instead of a turn
    * and reports start and outcome to every client watching the session.
-   * Resolves once accepted; `messageId` is the send's idempotency key.
+   * Resolves once accepted; `messageId` is the send's idempotency key. `queued`: the
+   * agent works, and the command waits its turn.
    */
   sendCompactCommand?(
     sessionId: string,
     model: ModelId,
     text: string,
     messageId: string,
-  ): Promise<void>
+  ): Promise<{ queued: boolean }>
+  /**
+   * Sends a plain `/clear` (`capabilities.clear`): the agent sees nothing that
+   * was said before it. Resolves to whether it waits in the queue, and rejects
+   * with the harness's reason when it is refused. `key` is its idempotency
+   * key: asked again with the same one, it does nothing.
+   */
+  clearSession?(sessionId: string, key: string): Promise<boolean>
   /**
    * `harness::switch` between turns. A refusal carries the harness's
    * sentence, shown as is.
@@ -586,5 +796,16 @@ export interface ChatBackend {
   switchHarness?(
     sessionId: string,
     harness: string,
+    options?: { anyway?: boolean },
   ): Promise<HarnessSwitchResult>
+  /**
+   * `harness::switch` that counts with the chat's next message: until then the
+   * chat stays where it is. Naming the harness that has it takes a pick back.
+   * Only for a harness that says it can (`switchesWithNextMessage`).
+   */
+  pickHarness?(
+    sessionId: string,
+    harness: string,
+    choice?: HandoverChoice,
+  ): Promise<HarnessPickResult>
 }

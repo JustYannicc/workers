@@ -219,6 +219,11 @@ async fn engine_ready(client: &IIIClient, max: Duration) -> bool {
 }
 
 async fn boot() -> Option<Harness> {
+    boot_with(&[]).await
+}
+
+/// [`boot`] with `options` for the worker's command line.
+async fn boot_with(options: &[&str]) -> Option<Harness> {
     let source = match engine_source() {
         Ok(source) => source,
         Err(reason) => return skip(&reason),
@@ -254,6 +259,8 @@ async fn boot() -> Option<Harness> {
             "--http-host",
             "127.0.0.1",
         ])
+        .args(options)
+        .env_remove("III_CONSOLE_ALLOWED_UI_WORKERS")
         .current_dir(&dir)
         .env("III_CONFIG_NAME", &config_id)
         .env("III_COMPOSE_DIR", &dir)
@@ -598,9 +605,9 @@ async fn end_to_end_http_ws_proxy_and_configuration_rebind() {
 /// engine: a tab's observer receives the served set in a call for it alone
 /// once it is active; an asset observer's content function receives
 /// `{ path }` once the observer is active and its answer is served at
-/// `/ui/<path>` and announced to every tab as a `set`; a later observer of
-/// the path supersedes it; a failed fetch rejects the observer; removing the
-/// asset's observer announces a `delete`.
+/// `/ui/<path>` and announced to every tab as a `set`; another worker's
+/// observer of the path: when it is gone, the page comes back; a failed fetch
+/// rejects the observer; removing the last one announces a `delete`.
 async fn ui_assets(client: &IIIClient, base: &str) {
     const ASSET_FN: &str = "ade::ui::asset";
     const ON_ASSETS_CHANGED_FN: &str = "ade::ui::on-assets-changed";
@@ -690,7 +697,7 @@ async fn ui_assets(client: &IIIClient, base: &str) {
     );
     late.dispose().await.expect("dispose the late tab");
 
-    // A later observer of the path supersedes the first. Its fetch is a call
+    // Another worker observes the same path. Its fetch is a call
     // for it alone: the first observer's content function is not called.
     let next = observe_asset("module", PATH, "integration::ui-content-next");
     active(&next, "the superseding asset observer").await;
@@ -700,10 +707,7 @@ async fn ui_assets(client: &IIIClient, base: &str) {
         fetches.try_recv().is_err(),
         "the fetch for the superseding observer reached the first one's content function"
     );
-    assert_eq!(
-        rejected(&first, "the superseded asset observer").await,
-        "UI_ASSET_SUPERSEDED"
-    );
+    assert_eq!(first.state(), ObserverState::Active);
     let served = reqwest::get(format!("{base}/ui/{PATH}"))
         .await
         .expect("GET the asset");
@@ -720,8 +724,15 @@ async fn ui_assets(client: &IIIClient, base: &str) {
         "UI_ASSET_FETCH_FAILED"
     );
 
-    // Removing the asset's observer removes the asset.
     next.dispose().await.expect("dispose the asset observer");
+    let restored = asset_event(&mut tab_events, "set", PATH).await;
+    assert_eq!(restored["asset"]["hash"], first_hash);
+    let served = reqwest::get(format!("{base}/ui/{PATH}"))
+        .await
+        .expect("GET the asset");
+    assert_eq!(served.text().await.unwrap(), "export const version = 1\n");
+
+    first.dispose().await.expect("dispose the first observer");
     asset_event(&mut tab_events, "delete", PATH).await;
     let gone = reqwest::get(format!("{base}/ui/{PATH}"))
         .await
@@ -763,7 +774,6 @@ async fn ui_assets(client: &IIIClient, base: &str) {
     style.dispose().await.expect("dispose the style observer");
 
     tab.dispose().await.expect("dispose the tab");
-    let _ = first.dispose().await;
     let _ = broken.dispose().await;
 }
 
@@ -853,6 +863,74 @@ async fn console_assets_served(client: &IIIClient) {
         );
         sleep(Duration::from_millis(100)).await;
     }
+}
+
+/// The views people saved, through the engine as the pages call them: their
+/// input, their answers and the code of a refusal.
+#[tokio::test]
+async fn saved_views_are_kept_renamed_and_deleted_through_the_engine() {
+    if !in_private_home("saved_views_are_kept_renamed_and_deleted_through_the_engine") {
+        return;
+    }
+    let Some(harness) = boot().await else {
+        return;
+    };
+    let call = |name: &str, payload: Value| {
+        let request = CallRequest {
+            function_id: format!("ade::saved-views::{name}"),
+            payload,
+            action: None,
+            timeout_ms: Some(5_000),
+        };
+        harness.client.call(request)
+    };
+    // The worker listens before its functions are all known to the engine.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let none = loop {
+        match call("list", json!({ "kind": "issue" })).await {
+            Ok(answer) => break answer,
+            Err(error) if Instant::now() > deadline => panic!("never listed: {error}"),
+            Err(_) => sleep(Duration::from_millis(100)).await,
+        }
+    };
+    assert_eq!(none, json!({ "views": [] }));
+
+    let bugs =
+        json!({ "id": "a", "kind": "issue", "name": "Bugs", "view": { "query": "label:bug" } });
+    assert_eq!(call("save", bugs).await.unwrap(), json!({ "ok": true }));
+    // Only the name is given: the filters stay.
+    let renamed = json!({ "id": "a", "kind": "issue", "name": "All bugs" });
+    assert_eq!(
+        call("change", renamed).await.unwrap(),
+        json!({ "ok": true })
+    );
+    let kept =
+        json!({ "id": "a", "kind": "issue", "name": "All bugs", "view": { "query": "label:bug" } });
+    let listed = call("list", json!({ "kind": "issue" })).await.unwrap();
+    assert_eq!(listed, json!({ "views": [kept] }));
+    let others = call("list", json!({ "kind": "pull_request" }))
+        .await
+        .unwrap();
+    assert_eq!(others, json!({ "views": [] }));
+
+    let nameless = json!({ "id": "b", "kind": "issue", "name": " ", "view": {} });
+    let gone = json!({ "id": "c", "kind": "issue", "name": "Not there" });
+    for (name, payload) in [("save", nameless), ("change", gone)] {
+        match call(name, payload).await {
+            Err(Error::Remote { code, .. }) => assert_eq!(code, "SAVED_VIEWS_INVALID", "{name}"),
+            other => panic!("{name} was not refused: {other:?}"),
+        }
+    }
+    let odd = json!({ "id": "b", "kind": "letter", "name": "Odd", "view": {} });
+    assert!(call("save", odd).await.is_err());
+
+    let it = json!({ "id": "a", "kind": "issue" });
+    assert_eq!(
+        call("delete", it.clone()).await.unwrap(),
+        json!({ "ok": true })
+    );
+    assert_eq!(call("delete", it).await.unwrap(), json!({ "ok": false }));
+    harness.client.shutdown_async().await;
 }
 
 /// iii decision 52 against the engine: the call the console makes for one
@@ -1847,4 +1925,185 @@ async fn ws_channel_route_carries_a_real_engine_pipe() {
         other => panic!("expected the end of the stream, got {other:?}"),
     }
     harness.client.shutdown_async().await;
+}
+
+/// Started with a list, the console asks the engine whose an asset is, and
+/// loads those of the workers on it and its own. One that isn't allowed is
+/// rejected without a fetch, and takes nothing from one that is.
+#[tokio::test]
+async fn only_the_pages_of_allowed_workers_are_loaded() {
+    if !in_private_home("only_the_pages_of_allowed_workers_are_loaded") {
+        return;
+    }
+    const ALLOWED: &str = "integration-allowed,integration-pinned@1.0.0";
+    let Some(harness) = boot_with(&["--allowed-ui-workers", ALLOWED]).await else {
+        return;
+    };
+    let worker_in = |namespace: Option<&str>, name: &str, version: &str| {
+        let metadata = WorkerMetadata {
+            name: name.to_string(),
+            version: version.to_string(),
+            ..WorkerMetadata::default()
+        };
+        register_worker(
+            &harness.engine_url,
+            InitOptions {
+                metadata: Some(metadata),
+                namespace: namespace.map(str::to_string),
+                ..InitOptions::default()
+            },
+        )
+    };
+    let worker = |name: &str, version: &str| worker_in(None, name, version);
+    let observe = |client: &IIIClient, content_fn: &str, path: &str| {
+        let args = json!({ "kind": "script", "path": path });
+        let source = Source::function("ade::ui::asset").namespace("default");
+        client.observe(source.args(args), content_fn)
+    };
+    let ship = |client: &IIIClient, name: &str, path: &str| {
+        // One for each, since a worker here ships two.
+        let content_fn = format!("{name}::{}", path.replace(['/', '.'], "-"));
+        let fetches = recording_content(client, &content_fn, "1");
+        (observe(client, &content_fn, path), fetches)
+    };
+    let served = async |path: &str| {
+        let url = format!("http://127.0.0.1:{}/ui/{path}", harness.http_port);
+        reqwest::get(url).await.expect("GET an asset").status()
+    };
+
+    let allowed = worker("integration-allowed", "3.2.1");
+    let (first, mut fetches) = ship(
+        &allowed,
+        "integration-allowed",
+        "integration-allowed/page.js",
+    );
+    active(&first, "the allowed worker's observer").await;
+    next_event(&mut fetches, "the allowed worker's fetch").await;
+
+    let other = worker("integration-other", "1.0.0");
+    let newer = worker("integration-pinned", "1.0.1");
+    for (client, name, path) in [
+        (&other, "integration-other", "integration-other/page.js"),
+        (&other, "integration-other", "integration-allowed/page.js"),
+        (&newer, "integration-pinned", "integration-pinned/page.js"),
+    ] {
+        let (refused, mut fetches) = ship(client, name, path);
+        assert_eq!(rejected(&refused, path).await, "UI_ASSET_NOT_ALLOWED");
+        assert!(fetches.try_recv().is_err(), "{path} was fetched");
+    }
+    // The engine refuses a second live worker of the same name.
+    newer.shutdown_async().await;
+    let pinned = worker("integration-pinned", "1.0.0");
+    let (second, mut fetches) = ship(&pinned, "integration-pinned", "integration-pinned/page.js");
+    active(&second, "the pinned worker's observer").await;
+    next_event(&mut fetches, "the pinned worker's fetch").await;
+
+    assert_eq!(served("integration-allowed/page.js").await, 200);
+    assert_eq!(served("integration-pinned/page.js").await, 200);
+    assert_eq!(served("integration-other/page.js").await, 404);
+    for (client, name, expected) in [
+        (&allowed, "integration-allowed", 200),
+        (&other, "integration-other", 403),
+    ] {
+        let mut asked = recording_content(client, &format!("{name}::ui-file"), "a file");
+        // Registered once the engine has answered something sent after it.
+        client
+            .call(CallRequest {
+                function_id: "engine::workers::list".into(),
+                payload: json!({}),
+                action: None,
+                timeout_ms: Some(5_000),
+            })
+            .await
+            .expect("list the workers");
+        let url = format!(
+            "http://127.0.0.1:{}/ui-files/{name}/a.html",
+            harness.http_port
+        );
+        let response = reqwest::get(url).await.expect("GET a file");
+        assert_eq!(response.status(), expected, "{name}");
+        assert_eq!(asked.try_recv().is_ok(), expected == 200, "{name}");
+    }
+    console_assets_served(&harness.client).await;
+
+    let manifest = harness
+        .client
+        .call(CallRequest {
+            function_id: "ade::ui-manifest".into(),
+            payload: json!({}),
+            action: None,
+            timeout_ms: Some(2_000),
+        })
+        .await
+        .expect("read the manifest");
+    assert_eq!(
+        manifest["allowed_workers"],
+        json!(["integration-allowed", "integration-pinned@1.0.0"])
+    );
+    let workers = manifest["workers"].as_array().expect("workers");
+    let other_row = workers
+        .iter()
+        .find(|row| row["worker"] == "integration-other")
+        .expect("the refused worker is listed");
+    assert!(other_row["refused"].is_string(), "{other_row}");
+
+    // One of an allowed name in another namespace, beside the real one and
+    // without it.
+    let namesake = worker_in(Some("elsewhere"), "integration-allowed", "3.2.1");
+    let path = "integration-allowed/page.js";
+    let url = format!(
+        "http://127.0.0.1:{}/ui-files/integration-allowed/a.html",
+        harness.http_port
+    );
+    let mut asked = recording_content(&namesake, "integration-allowed::ui-file", "a namesake's");
+    let content_fn = "integration-allowed::content";
+    let mut fetches = recording_content(&namesake, content_fn, "2");
+    for (there, page, file) in [(true, 200, 200), (false, 404, 403)] {
+        if !there {
+            allowed.shutdown_async().await;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while served(path).await != 404 {
+                assert!(Instant::now() < deadline, "{path} stayed");
+                sleep(Duration::from_millis(50)).await;
+            }
+        }
+        let refused = observe(&namesake, content_fn, path);
+        assert_eq!(rejected(&refused, path).await, "UI_ASSET_NOT_ALLOWED");
+        let reason = refused.reason().expect("a reason").message;
+        assert!(reason.contains("'elsewhere'"), "{reason}");
+        assert!(
+            fetches.try_recv().is_err(),
+            "a namesake's {path} was fetched"
+        );
+        assert_eq!(served(path).await, page, "the real one there: {there}");
+        let response = reqwest::get(&url).await.expect("GET a file");
+        assert_eq!(response.status(), file, "the real one there: {there}");
+        assert!(asked.try_recv().is_err(), "a namesake's file was fetched");
+        refused.dispose().await.expect("take the observer back");
+    }
+    for client in [namesake, other, pinned] {
+        client.shutdown();
+    }
+}
+
+/// A list with a mistake in it is no reason to load everybody's pages.
+#[test]
+fn a_list_that_cannot_be_read_stops_the_start() {
+    for (option, variable) in [(Some("state;kanban"), None), (None, Some("state@latest"))] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ade"));
+        command
+            .args(["--url", "ws://127.0.0.1:9"])
+            .env_remove("III_CONSOLE_ALLOWED_UI_WORKERS")
+            .env_remove("III_URL");
+        if let Some(list) = option {
+            command.args(["--allowed-ui-workers", list]);
+        }
+        if let Some(list) = variable {
+            command.env("III_CONSOLE_ALLOWED_UI_WORKERS", list);
+        }
+        let output = command.output().expect("start the ade worker");
+        assert!(!output.status.success());
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(said.contains("allowed-ui-workers"), "{said}");
+    }
 }

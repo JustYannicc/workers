@@ -16,7 +16,7 @@ import type { Said } from './as-said'
 import { type CaptureHandle, MIC_DENIED, MIC_INSECURE, startCapture } from './capture'
 import { dictationStart, dictationStop } from './client'
 import { base64FromInt16, problemOf } from './format'
-import type { TranscriptEvent } from './types'
+import type { DictationStopResponse, TranscriptEvent } from './types'
 
 const LOCAL_FN = 'iii::voice-ui::transcript'
 const MAX_INFLIGHT_PUSHES = 4
@@ -143,6 +143,9 @@ export class DictationController {
   /** Whether the last dictation to end was thrown away, by any path (bar, key, held mic). */
   private lastDiscard = false
   private said: Said | null = null
+  private readonly shownCleanupHints = new Set<string>()
+  /** Takes what the worker wrote of a dictation that it ended because dictation was switched off. */
+  private onSwitchedOff: ((text: string) => void) | null = null
   private generation = 0
   private seq = 0
   private inflight = 0
@@ -323,6 +326,9 @@ export class DictationController {
         // Final/closed events may arrive before the Stop response. Keep every
         // surface out of listening until that one shared shutdown has settled.
         this.set(this.stopping && event.kind !== 'error' ? { ...next, status: 'stopping' } : next)
+        // At once: the next press would take the place these words are for.
+        const text = next.committed.join(' ')
+        if (event.kind === 'closed' && event.reason === 'switched_off' && !this.stopping && text) this.onSwitchedOff?.(text)
       })
       this.offHandler = () => { active = false; off() }
       // The microphone opens alongside the session, not after it: still
@@ -391,6 +397,11 @@ export class DictationController {
 
   stop = (): Promise<string> => this.finish(false)
 
+  /** `deliver` gets the words of a dictation that the worker ends before this page does, as dictation is switched off. */
+  whenSwitchedOff(deliver: (text: string) => void): void {
+    this.onSwitchedOff = deliver
+  }
+
   private finish(discard: boolean): Promise<string> {
     if (this.stopPromise) {
       if (discard && this.stopMode) {
@@ -444,6 +455,7 @@ export class DictationController {
       // A later Cancel suppresses the result even if Stop was already sent.
       this.set(mode.discard ? { ...initialDictationReduceState }
         : { ...this.state, status: this.state.error ? 'error' : 'idle', partial: '', outcome })
+      if (!mode.discard && res) this.cleanupHint(res, text)
       return mode.discard ? '' : res?.text ?? this.state.committed.join(' ')
     } catch (err) {
       this.releaseSession()
@@ -451,6 +463,23 @@ export class DictationController {
       this.set((s) => failedState(mode.discard ? initialDictationReduceState : s, err))
       return mode.discard ? '' : this.state.committed.join(' ')
     }
+  }
+
+  private cleanupHint(result: DictationStopResponse, text: string): void {
+    if (result.cleanup_model) {
+      this.shownCleanupHints.clear()
+      return
+    }
+    const ended = this.state
+    const code = result.cleanup_problem?.code
+    if (!text || !result.cleanup_error || ended.outcome || ended.status !== 'idle') return
+    if (code !== 'choose_model' || this.shownCleanupHints.has(code)) return
+    // The callers awaiting stop() get the words before the timer runs.
+    window.setTimeout(() => {
+      if (this.state !== ended) return
+      this.shownCleanupHints.add(code)
+      this.set({ ...ended, outcome: 'To clean up future dictations, save the model with its provider in Voice settings.' })
+    }, 0)
   }
 
   cancel = async (): Promise<void> => {

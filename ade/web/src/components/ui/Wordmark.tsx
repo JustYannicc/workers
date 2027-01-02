@@ -22,6 +22,7 @@ interface WordmarkProps {
   /**
    * `auto` swaps ink/white with `[data-theme]` (default). `ink` and `inverse`
    * pin a variant for panels that don't follow the page theme.
+   * `live` knows `inverse` too, for a build that isn't a stable release.
    */
   tone?: 'auto' | 'ink' | 'inverse'
 }
@@ -128,7 +129,11 @@ export function Wordmark({
         <svg
           viewBox={III_MARK_VIEWBOX}
           aria-hidden="true"
-          className={cn('size-6 shrink-0 fill-ink', className)}
+          className={cn(
+            'size-6 shrink-0',
+            tone === 'inverse' ? 'fill-(--stage-ink)' : 'fill-ink',
+            className,
+          )}
         >
           <WordmarkGlyphs live trademark={false} />
         </svg>
@@ -184,22 +189,38 @@ export function Wordmark({
   const sizeClass = cn(IMG_CLASS, className)
 
   if (tone === 'ink') {
-    return <img src={inkUrl} alt="iii" className={sizeClass} />
+    return (
+      <img
+        data-broadcast-safe=""
+        src={inkUrl}
+        alt="iii"
+        className={sizeClass}
+      />
+    )
   }
 
   if (tone === 'inverse') {
-    return <img src={whiteUrl} alt="iii" className={sizeClass} />
+    return (
+      <img
+        data-broadcast-safe=""
+        src={whiteUrl}
+        alt="iii"
+        className={sizeClass}
+      />
+    )
   }
 
   return (
     <span role="img" aria-label="iii" className="inline-flex">
       <img
+        data-broadcast-safe=""
         src={inkUrl}
         alt=""
         aria-hidden
         className={cn(sizeClass, '[html[data-theme=dark]_&]:hidden')}
       />
       <img
+        data-broadcast-safe=""
         src={whiteUrl}
         alt=""
         aria-hidden

@@ -61,10 +61,10 @@ const list: Conversation[] = [
   conversation('Regex for log lines', 10, { workingDir: '/home/u/scratch' }),
 ]
 
-function render(
-  props: Partial<Parameters<typeof ConversationSidebar>[0]> = {},
-) {
-  return renderToStaticMarkup(
+type Props = Partial<Parameters<typeof ConversationSidebar>[0]>
+
+function sidebar(props: Props) {
+  return (
     <TooltipProvider>
       <ConversationSidebar
         conversations={list}
@@ -73,11 +73,25 @@ function render(
         onRename={vi.fn()}
         onRemove={vi.fn()}
         chatProjects={[acme, mobile]}
-        onNewProject={vi.fn()}
+        onAddProject={vi.fn()}
         {...props}
       />
-    </TooltipProvider>,
+    </TooltipProvider>
   )
+}
+
+const render = (props: Props = {}) => renderToStaticMarkup(sidebar(props))
+
+/** On a page: a list reads what the browser keeps as it opens. */
+async function open(props: Props) {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  const host = document.createElement('div')
+  const root = createRoot(host)
+  await act(async () => root.render(sidebar(props)))
+  const html = host.innerHTML
+  await act(async () => root.unmount())
+  vi.unstubAllGlobals()
+  return html
 }
 
 afterEach(() => window.localStorage.clear())
@@ -173,14 +187,7 @@ describe('the list grouped by project (§1.3.1)', () => {
     )
   })
 
-  it('puts New project next to New chat', () => {
-    const html = render({ onCreate: vi.fn() })
-    expect(html.indexOf('New project')).toBeGreaterThan(
-      html.indexOf('New chat'),
-    )
-  })
-
-  it('keeps the folder grouping and one-line rows on an engine without projects', () => {
+  it('keeps the folder grouping and one-line rows on an engine without projects', async () => {
     window.localStorage.setItem('iii-chat-grouping-chosen', '1')
     window.localStorage.setItem(
       'iii-chat-list-view',
@@ -190,8 +197,7 @@ describe('the list grouped by project (§1.3.1)', () => {
         sort: 'activity',
       }),
     )
-    const html = render({ chatProjects: undefined })
-    expect(html).not.toContain('New project')
+    const html = await open({ chatProjects: undefined })
     expect(html).not.toContain('No conversations yet')
     expect(html).toContain('No project')
     expect(html).not.toContain('data-kind="folder"')

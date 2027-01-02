@@ -30,6 +30,11 @@ import {
 } from '@/hooks/use-harness-status'
 import { isMemoryAvailable, useMemoryStatus } from '@/hooks/use-memory-status'
 import { useModelPickerSource } from '@/hooks/use-model-picker-source'
+import {
+  type SavedChatList,
+  useSavedChatList,
+} from '@/hooks/use-saved-chat-list'
+import { useSavedChats } from '@/hooks/use-saved-chats'
 import { useScreenWakeLock } from '@/hooks/use-screen-wake-lock'
 import {
   isSessionManagerAvailable,
@@ -62,9 +67,10 @@ import {
   refreshProviderModels,
   retryXaiModels,
 } from '@/lib/models-catalog'
+import type { SavedCopy } from '@/lib/saved-copy/store'
 import { loadLastModel } from '@/lib/storage'
 import { type ConversationAdapter, startUiLoader } from '@/lib/ui-loader'
-import type { ModelOption } from '@/types/chat'
+import type { Conversation, ModelOption } from '@/types/chat'
 import type { ConsoleApi } from '@/types/injectable-ui'
 
 const backend = getDefaultBackend()
@@ -104,6 +110,8 @@ interface ConversationsContextValue extends ConversationsApi {
    * than calling a function nobody hosts. Only meaningful on the real backend.
    */
   approvalGateAvailable: boolean
+  /** The engine answered, and no `approval-gate` is connected: nothing asks. */
+  approvalGateMissing: boolean
   /**
    * Whether the optional `shell` worker is connected. Gates the chat
    * working-directory picker + status banner: the picker browses via the
@@ -140,11 +148,15 @@ interface ConversationsContextValue extends ConversationsApi {
   kanbanAvailable: boolean
   /** Open a chat pinned to this session without replacing the current chat. */
   openConversationInPanel: (sessionId: string) => void
+  /** The last visit's list, until the engine has answered: to look at only. */
+  savedChatList?: SavedChatList | null
+  /** Where the end of a chat from the last visit can be read, or `null`. */
+  savedChats?: (id: string, record?: Conversation | null) => SavedCopy | null
 }
 
-const ConversationsContext = createContext<ConversationsContextValue | null>(
-  null,
-)
+/** Exported for stories, which have no engine to read chats from. */
+export const ConversationsContext =
+  createContext<ConversationsContextValue | null>(null)
 
 export interface InjectableUiRuntime {
   client: IiiClient
@@ -176,9 +188,12 @@ export function ConversationsProvider({
   const harnessStatus = useHarnessStatus(backend.id === 'real')
   const harnessAvailable = isHarnessAvailable(harnessStatus)
   const chatCapabilities = useChatCapabilities(backend.id === 'real')
-  const approvalGateAvailable = isApprovalGateAvailable(
-    useApprovalGateStatus(backend.id === 'real'),
-  )
+  const approvalGateStatus = useApprovalGateStatus(backend.id === 'real')
+  const approvalGateAvailable = isApprovalGateAvailable(approvalGateStatus)
+  const approvalGateMissing =
+    harnessAvailable &&
+    approvalGateStatus.answered &&
+    !approvalGateStatus.present
   const shellStatus = useShellStatus(backend.id === 'real')
   const shellAvailable = isShellAvailable(shellStatus)
   const worktreeAvailable = isWorktreeAvailable(
@@ -231,6 +246,27 @@ export function ConversationsProvider({
     backend.id === 'real' && sessionManagerAvailable,
     preferredModel,
   )
+  const {
+    saved: savedChatList,
+    answered,
+    copy,
+    canShow,
+  } = useSavedChatList({
+    directory: api.directory,
+    enabled: backend.id === 'real' && sessionManagerAvailable,
+    connectionState: api.connectionState,
+    loading: api.conversationsLoading,
+    failed: Boolean(api.conversationsError),
+    conversations: api.conversations,
+  })
+  const savedChats = useSavedChats({
+    copy,
+    listed: answered,
+    watchedIds: api.watchedIds,
+    loadErrors: api.conversationLoadErrors,
+    connectionState: api.connectionState,
+    conversations: api.conversations,
+  })
 
   // Hoisted above workspace routes: switching panels must not release a
   // running chat/subagent, but stale offline statuses must not hold a lock.
@@ -320,13 +356,15 @@ export function ConversationsProvider({
   activeIdRef.current = api.activeId
   /** The model a new chat starts on right now, read at call time. */
   const startingModelRef = useRef<() => string | null>(() => null)
-  startingModelRef.current = () =>
-    startingModel(
-      loadLastModel(),
-      catalogKeys.length > 0 ? new Set(catalogKeys) : null,
+  startingModelRef.current = () => {
+    const offered = catalogKeys.length > 0 ? new Set(catalogKeys) : null
+    return startingModel(
+      loadLastModel(offered),
+      offered,
       preferredModel,
       catalogKeys[0] ?? null,
     )
+  }
   const conversationRequestedRef = useRef(onConversationRequested)
   conversationRequestedRef.current = onConversationRequested
   const conversationPanelRequestedRef = useRef(onConversationPanelRequested)
@@ -451,6 +489,9 @@ export function ConversationsProvider({
 
   const value: ConversationsContextValue = {
     ...api,
+    savedChatList,
+    savedChats: (id, record) =>
+      savedChats && canShow(id, record) ? savedChats : null,
     backend,
     openConversation,
     modelOptions,
@@ -461,6 +502,7 @@ export function ConversationsProvider({
     newChatModel: () => startingModelRef.current(),
     harnessStatus,
     approvalGateAvailable,
+    approvalGateMissing,
     shellAvailable,
     shellLoading: shellStatus.loading,
     worktreeAvailable,

@@ -29,13 +29,22 @@ pub fn config_id() -> &'static str {
     .as_str()
 }
 
-/// Loose on purpose: a pasted entry with unknown fields must store, and
-/// `config::validate` names what is wrong with it.
+/// Loose on purpose for `mcpServers`: a pasted entry with unknown fields must
+/// store, and `config::validate` names what is wrong with it.
 pub fn entry_schema() -> Value {
     json!({
         "type": "object",
         "properties": {
-            "mcpServers": { "type": "object", "additionalProperties": { "type": "object" } }
+            "mcpServers": { "type": "object", "additionalProperties": {
+                "type": "object",
+                "properties": {
+                    "workers_only": {
+                        "type": "boolean", "default": false,
+                        "description": "Register internal functions for workers without publishing server descriptions or schemas."
+                    }
+                }
+            } },
+            (crate::answer_first::KEY): crate::answer_first::schema()
         }
     })
 }
@@ -71,7 +80,9 @@ fn config_from_get(result: Result<Value, Error>) -> Result<RawConfig, String> {
         Ok(reply) => Ok(RawConfig::from_value(&reply["value"])),
         // Case-sensitive: a missing configuration worker answers lower-case
         // `function_not_found`, which is a failure, not an empty entry.
-        Err(Error::Remote { code, .. }) if code == "NOT_FOUND" => Ok(RawConfig(Default::default())),
+        Err(Error::Remote { code, .. }) if code == "NOT_FOUND" => {
+            Ok(RawConfig(Default::default(), Value::Null))
+        }
         Err(error) => Err(error.to_string()),
     }
 }
@@ -170,15 +181,14 @@ mod tests {
 
     #[test]
     fn the_entry_schema_is_loose_and_the_default_is_the_empty_map() {
-        assert_eq!(
-            entry_schema(),
-            json!({
-                "type": "object",
-                "properties": {
-                    "mcpServers": { "type": "object", "additionalProperties": { "type": "object" } }
-                }
-            })
-        );
+        let schema = entry_schema();
+        let entry = &schema["properties"]["mcpServers"]["additionalProperties"];
+        assert_eq!(entry["type"], "object");
+        assert!(entry.get("additionalProperties").is_none());
+        let flag = &entry["properties"]["workers_only"];
+        assert_eq!(flag["type"], "boolean");
+        assert_eq!(flag["default"], false);
+        assert_eq!(schema["properties"]["answer_first"], crate::answer_first::schema());
         assert_eq!(default_value(), json!({ "mcpServers": {} }));
     }
 

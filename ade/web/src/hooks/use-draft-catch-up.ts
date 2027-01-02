@@ -8,6 +8,7 @@ import {
   placesOf,
   reconcileDraftAttachments,
 } from '@/lib/attachments/draft-attachments'
+import type { KeptDraft } from '@/lib/draft-after-break'
 import { joinFiles, joinTexts } from '@/lib/join-drafts'
 import { replaceLiveDraft } from '@/lib/live-drafts'
 import { getSession } from '@/lib/sessions/api'
@@ -18,6 +19,11 @@ import type { SavedDraft } from './use-conversations'
 
 /** After such a pause the next key may be the first since another browser. */
 const PAUSE_MS = 5_000
+
+/** The same files, in whatever order: this tab lists them as they were
+ *  attached, the session's words as they stand there. */
+const sameFiles = (a: readonly string[], b: readonly string[]) =>
+  a.length === b.length && a.every((file) => b.includes(file))
 
 const isEmpty = ({ text, files }: DraftContent) =>
   !text.trim() && files.length === 0
@@ -50,11 +56,13 @@ export function useDraftCatchUp({
   draftAttachmentsRef,
   loadedDraftFilesRef,
   writtenHereRef,
+  keptDraftsRef,
   lastSavedDraftRef,
   isSaving,
   setConversations,
   save,
   follow,
+  read,
 }: {
   enabled: boolean
   /** The chats that are open in this window (server-backed ones). */
@@ -68,12 +76,16 @@ export function useDraftCatchUp({
   loadedDraftFilesRef: RefObject<Map<string, Attachment[]>>
   /** The chats a person wrote in here. */
   writtenHereRef: RefObject<Set<string>>
+  /** Those that stayed after a break; see `KeptDraft`. */
+  keptDraftsRef: RefObject<Map<string, KeptDraft>>
   lastSavedDraftRef: RefObject<Map<string, SavedDraft>>
   /** Something in the composer hasn't reached the session yet. */
   isSaving: (id: string) => boolean
   setConversations: (change: (list: Conversation[]) => Conversation[]) => void
   save: (id: string, draft: { text: string; attachmentIds: string[] }) => void
   follow: (id: string, meta: SessionMeta) => Promise<void>
+  /** That is what the session holds, also where a save got no answer. */
+  read: (id: string, there: DraftContent) => void
 }) {
   /** What this tab saved while a read was under way, by chat. A read whose
    *  entry is gone belongs to a connection that is. */
@@ -97,13 +109,13 @@ export function useDraftCatchUp({
   /** When a key was last pressed in each chat, or its draft was read. */
   const lastKey = useRef(new Map<string, number>())
 
-  const latest = useRef({ isSaving, save, follow })
+  const latest = useRef({ isSaving, save, follow, read })
   useEffect(() => {
-    latest.current = { isSaving, save, follow }
+    latest.current = { isSaving, save, follow, read }
   })
 
   const catchUp = useCallback(
-    async (id: string) => {
+    async (id: string, isWrittenOn = false) => {
       const chatNow = () => conversationsRef.current.find((c) => c.id === id)
       const filesOf = (chat: Conversation) =>
         draftAttachmentsRef.current.get(id) ?? chat.draftAttachments ?? []
@@ -113,10 +125,18 @@ export function useDraftCatchUp({
       if (latest.current.isSaving(id)) return
       const first = filled.current.get(id)
       const saved = lastSavedDraftRef.current.get(id)
-      const before: DraftContent = {
-        text: saved?.text ?? first?.text ?? '',
-        files: saved?.attachmentIds ?? first?.files ?? [],
-      }
+      // A copy that stayed gives way to a newer draft, unless somebody is
+      // writing in it: then it is theirs, and the session had none of it.
+      const before: DraftContent =
+        keptDraftsRef.current.get(id) === 'copy' && !isWrittenOn
+          ? {
+              text: draftTextsRef.current.get(id) ?? '',
+              files: draftAttachmentIds(filesOf(chat)),
+            }
+          : {
+              text: saved?.text ?? first?.text ?? '',
+              files: saved?.attachmentIds ?? first?.files ?? [],
+            }
       const ours = new Set<string>()
       written.current.set(id, ours)
       lastKey.current.set(id, Date.now())
@@ -134,13 +154,14 @@ export function useDraftCatchUp({
         text: held.draftText ?? '',
         files: draftAttachmentIds(parked),
       }
+      if (ours.size === 0) latest.current.read(id, there)
       const known = places.current.get(id)
       const spots = spotsOf(parked)
       places.current.set(id, spots)
       // What this tab saved last, marks and all: nobody else wrote since.
       const words = meta.draft ?? ''
       const isSaved =
-        saved?.words === words && there.files.join() === before.files.join()
+        saved?.words === words && sameFiles(there.files, before.files)
       const moved =
         spots !== '' &&
         (saved?.words !== undefined || (known !== undefined && spots !== known))
@@ -152,7 +173,7 @@ export function useDraftCatchUp({
         ours.has(words) ||
         ((there.text === before.text ||
           (!there.text.trim() && !before.text.trim())) &&
-          there.files.join() === before.files.join() &&
+          sameFiles(there.files, before.files) &&
           // Of words written on here since, only this browser knows the places.
           !(moved && mine === there.text))
       )
@@ -177,6 +198,7 @@ export function useDraftCatchUp({
       draftAttachmentsRef.current.delete(id)
       draftAttachmentsRef.current.set(id, files)
       filled.current.set(id, there)
+      keptDraftsRef.current.delete(id)
       const ids = draftAttachmentIds(files)
       const more =
         wrote || text !== there.text || ids.join() !== there.files.join()
@@ -209,6 +231,7 @@ export function useDraftCatchUp({
       draftAttachmentsRef,
       draftPlacingRef,
       draftTextsRef,
+      keptDraftsRef,
       lastSavedDraftRef,
       writtenHereRef,
       setConversations,
@@ -276,13 +299,20 @@ export function useDraftCatchUp({
       const now = Date.now()
       const last = lastKey.current.get(id) ?? 0
       lastKey.current.set(id, now)
-      if (now - last < PAUSE_MS || !looked.current.has(id)) return
-      void catchUp(id).catch(() => undefined)
+      // One that stayed after a break is saved for the first time again: what
+      // the session holds by now is not known, however short the pause.
+      const isSoon = now - last < PAUSE_MS && !keptDraftsRef.current.has(id)
+      if (isSoon || !looked.current.has(id)) return
+      void catchUp(id, true).catch(() => undefined)
     },
-    [catchUp],
+    [catchUp, keptDraftsRef],
   )
+  /** An open composer was filled again, with what the session holds now. */
+  const refilled = useCallback((id: string, there: DraftContent) => {
+    if (filled.current.has(id)) filled.current.set(id, there)
+  }, [])
   return useMemo(
-    () => ({ beforeKey, noteSaved, shown, emptied }),
-    [beforeKey, noteSaved, shown, emptied],
+    () => ({ beforeKey, noteSaved, shown, emptied, refilled }),
+    [beforeKey, noteSaved, shown, emptied, refilled],
   )
 }

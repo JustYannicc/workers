@@ -150,6 +150,7 @@ const HARNESS_PERSONS: &[&str] = &[
     "harness::filesystem::revoke",
     "harness::link",
     "harness::link-card",
+    "harness::next-prompt",
     "harness::unlink",
     // It writes in the name of the chat that calls: from here none does, and a
     // guest could name another.
@@ -165,6 +166,15 @@ const HARNESS_PERSONS: &[&str] = &[
     "harness::unqueue",
     "harness::edit_queued",
     "harness::move_queued",
+    // Hold the person's queue, and send what is held there.
+    "harness::stop_and_hold",
+    "harness::resume_queued",
+    "harness::send_queued",
+    "harness::hold_queued",
+    "harness::repick_queued",
+    // Goes on in any chat, also one the person stopped.
+    "harness::resume",
+    "harness::resume::get",
     "harness::teardown",
     "harness::child-report",
     "harness::observer::deliver",
@@ -389,6 +399,9 @@ fn validate_function(function_id: &str) -> Result<(), String> {
         || (function_id.starts_with("cockpit::") && !COCKPIT_GUESTS.contains(&function_id))
         // What the person picked leads the next palette they open.
         || function_id == "palette::picked"
+        // The runs of every chat, for the console's page. An agent lists those
+        // of its own chat with `workflow::list`.
+        || matches!(function_id, "workflow::list-all" | "workflow::on-run-changed")
         // What the Chat draws of a file, for the iii app alone: a guest has `getObject`.
         || function_id == "storage::readForMessage"
         || [
@@ -446,6 +459,8 @@ fn validate_function(function_id: &str) -> Result<(), String> {
             "home::state::",
             // A call that is charged by the minute, and the person's yes to it.
             "voice::talk::",
+            // How the linked items of many chats stand, for the console's list.
+            "harness::links::",
             "provider-openai-codex::state::",
             "mcp-client::",
             // `acp-client::agents::probe` starts processes.

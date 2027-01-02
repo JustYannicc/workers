@@ -5,7 +5,14 @@
  * (the gate hard-denies approval::* function ids).
  */
 
-import { getIiiClient } from '@/lib/iii-client'
+import { errorCode, errorMessage } from '@iii-dev/console-ui/format'
+import { storedSessionHarness } from '@/lib/harnesses'
+import { type CallOptions, getIiiClient } from '@/lib/iii-client'
+import { getSession } from '@/lib/sessions/api'
+import {
+  canConfirmMove,
+  type HandoverQuestion,
+} from '@/lib/sessions/pending-handover'
 
 export type PermissionMode = 'manual' | 'auto' | 'full'
 
@@ -21,6 +28,7 @@ export interface ApprovalSettings {
   mode: PermissionMode
   always_allow: AlwaysAllowEntry[]
   approved_always: AlwaysAllowEntry[]
+  source?: 'defaults' | 'stored'
   mode_set_at: number
 }
 
@@ -71,14 +79,46 @@ function coerceSettings(raw: unknown): ApprovalSettings {
   }
 }
 
+/** The settings, and why this console may not change them; null when it may, or when the gate doesn't say (an older one). */
+export interface ApprovalSettingsRead {
+  settings: ApprovalSettings
+  lockedReason: string | null
+}
+
+/** A chat's next change of the mode waits for the one before, so none may hang for long. */
+export const MODE_TIMEOUT_MS = 10_000
+/** A call the gate never answers stops here, so that what was asked after it
+    gets its turn. The connection drops one that was still to be sent. */
+export const GATE_GIVES_UP_MS = 30_000
+const LIMIT = { timeoutMs: GATE_GIVES_UP_MS }
+
 export async function getApprovalSettings(
   sessionId: string,
-): Promise<ApprovalSettings> {
+  options?: CallOptions,
+): Promise<ApprovalSettingsRead> {
   const client = await getIiiClient()
-  const raw = await client.call('approval::get-settings', {
-    session_id: sessionId,
-  })
-  return coerceSettings(raw)
+  const raw = await client.call(
+    'approval::get-settings',
+    {
+      session_id: sessionId,
+    },
+    options ?? LIMIT,
+  )
+  const reply = raw as {
+    not_a_decider?: unknown
+    source?: unknown
+    settings?: Partial<ApprovalSettings>
+  } | null
+  const reason = reply?.not_a_decider
+  const settings = coerceSettings(raw)
+  // A missing timestamp also displays as zero, but cannot authorize seeding.
+  if (reply?.source === 'stored') settings.source = 'stored'
+  if (reply?.source === 'defaults' && reply.settings?.mode_set_at === 0)
+    settings.source = 'defaults'
+  return {
+    settings,
+    lockedReason: typeof reason === 'string' && reason ? reason : null,
+  }
 }
 
 export async function setApprovalMode(
@@ -86,11 +126,66 @@ export async function setApprovalMode(
   mode: PermissionMode,
 ): Promise<ApprovalSettings> {
   const client = await getIiiClient()
-  const raw = await client.call('approval::set-mode', {
-    session_id: sessionId,
-    mode,
-  })
+  const raw = await client.call(
+    'approval::set-mode',
+    {
+      session_id: sessionId,
+      mode,
+    },
+    { timeoutMs: MODE_TIMEOUT_MS },
+  )
   return coerceSettings(raw)
+}
+
+/** The gate takes a yes for 24 hours at most, by its own clock. This much less
+ *  is asked for, since the clock of the device may be ahead of it. */
+const CLOCK_MARGIN_MS = 60 * 60 * 1000
+const LONGEST_YES_MS = 24 * 60 * 60 * 1000 - CLOCK_MARGIN_MS
+
+/** Only the approval gate can accept the question the person saw. */
+export async function confirmMove(
+  sessionId: string,
+  to: string,
+  question: HandoverQuestion,
+): Promise<'accepted' | 'changed' | 'refused'> {
+  if (!canConfirmMove(question)) return 'refused'
+  const until = Date.now() + Math.min(question.valid_for_ms, LONGEST_YES_MS)
+  if (!Number.isSafeInteger(until)) return 'refused'
+  try {
+    const session = await getSession(sessionId)
+    if (
+      !session ||
+      typeof session.title !== 'string' ||
+      !Number.isSafeInteger(session.created_at)
+    )
+      return 'refused'
+    const client = await getIiiClient()
+    const answer = await client.call<{
+      confirmed_at: number
+      until: number
+    } | null>('approval::confirm-move', {
+      session_id: sessionId,
+      title: session.title,
+      created_at: session.created_at,
+      from: storedSessionHarness(session),
+      to,
+      question_id: question.id,
+      sentence: question.sentence,
+      mode: question.mode,
+      until,
+    })
+    return answer &&
+      Number.isFinite(answer.confirmed_at) &&
+      Number.isFinite(answer.until) &&
+      answer.until > answer.confirmed_at
+      ? 'accepted'
+      : 'refused'
+  } catch (error) {
+    return errorCode(error) === 'approval/move_changed' ||
+      /^(?:handler error: )?approval\/move_changed:/.test(errorMessage(error))
+      ? 'changed'
+      : 'refused'
+  }
 }
 
 export async function addAlwaysAllow(
@@ -98,10 +193,14 @@ export async function addAlwaysAllow(
   functionId: string,
 ): Promise<ApprovalSettings> {
   const client = await getIiiClient()
-  const raw = await client.call('approval::add-always-allow', {
-    session_id: sessionId,
-    function_id: functionId,
-  })
+  const raw = await client.call(
+    'approval::add-always-allow',
+    {
+      session_id: sessionId,
+      function_id: functionId,
+    },
+    LIMIT,
+  )
   return coerceSettings(raw)
 }
 
@@ -110,10 +209,14 @@ export async function removeAlwaysAllow(
   functionId: string,
 ): Promise<ApprovalSettings> {
   const client = await getIiiClient()
-  const raw = await client.call('approval::remove-always-allow', {
-    session_id: sessionId,
-    function_id: functionId,
-  })
+  const raw = await client.call(
+    'approval::remove-always-allow',
+    {
+      session_id: sessionId,
+      function_id: functionId,
+    },
+    LIMIT,
+  )
   return coerceSettings(raw)
 }
 
@@ -123,11 +226,15 @@ export async function approveAlways(
   namespace?: string,
 ): Promise<ApprovalSettings> {
   const client = await getIiiClient()
-  const raw = await client.call('approval::approve-always', {
-    session_id: sessionId,
-    function_id: functionId,
-    ...(namespace !== undefined ? { namespace } : {}),
-  })
+  const raw = await client.call(
+    'approval::approve-always',
+    {
+      session_id: sessionId,
+      function_id: functionId,
+      ...(namespace !== undefined ? { namespace } : {}),
+    },
+    LIMIT,
+  )
   return coerceSettings(raw)
 }
 

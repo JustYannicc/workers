@@ -29,6 +29,8 @@ pub struct CallError {
     text: String,
     /// The function's own answer, not a worker or an engine out of reach.
     pub answered: bool,
+    /// Nobody offers the function.
+    pub missing: bool,
 }
 
 impl CallError {
@@ -38,9 +40,24 @@ impl CallError {
         let away = ["function_not_found", "invocation_stopped", "timeout"];
         let answered = matches!(error, iii_sdk::Error::Remote { code, .. }
             if !away.iter().any(|a| code.eq_ignore_ascii_case(a)));
+        let missing = matches!(error, iii_sdk::Error::Remote { code, .. }
+            if code.eq_ignore_ascii_case(away[0]));
         Self {
             text: format!("{function_id}: {error}"),
             answered,
+            missing,
+        }
+    }
+}
+
+impl CallError {
+    /// Not sent: the conversation is another agent's, or nobody knows whose
+    /// (`whose.rs`).
+    pub(crate) fn withheld(function_id: &str) -> Self {
+        Self {
+            text: format!("{function_id}: the conversation is not known to be Claude Code's"),
+            answered: false,
+            missing: false,
         }
     }
 }
@@ -56,6 +73,17 @@ impl std::error::Error for CallError {}
 impl Worker {
     /// Its error is a [`CallError`].
     pub async fn call(
+        &self,
+        function_id: &str,
+        payload: Value,
+        timeout_ms: u64,
+    ) -> anyhow::Result<Value> {
+        self.may_write(function_id, &payload, timeout_ms).await?;
+        self.call_anyway(function_id, payload, timeout_ms).await
+    }
+
+    /// [`Self::call`], whosever the conversation is (`whose.rs`).
+    pub(crate) async fn call_anyway(
         &self,
         function_id: &str,
         payload: Value,
@@ -116,6 +144,9 @@ impl Worker {
 
     /// Fire and forget.
     pub fn call_void(&self, function_id: &str, payload: Value) {
+        if !self.may_write_now(function_id, &payload) {
+            return;
+        }
         #[cfg(test)]
         if let Some(calls) = self
             .calls
@@ -152,6 +183,14 @@ impl Worker {
             match self.call(function_id, payload.clone(), 10_000).await {
                 Err(error) if attempt == 5 => {
                     tracing::warn!(%error, "chat write failed");
+                    return Err(error);
+                }
+                // Never will be: it is another agent's.
+                Err(error)
+                    if payload["session_id"]
+                        .as_str()
+                        .is_some_and(|id| self.is_anothers(id)) =>
+                {
                     return Err(error);
                 }
                 Err(_) => sleep_ms(300).await,
@@ -192,8 +231,11 @@ impl Worker {
             if (error.downcast_ref::<CallError>()).is_some_and(|e| e.answered) {
                 due.refused += 1;
             }
-            if due.is_entry() && due.refused >= DUE_TRIES {
-                tracing::warn!(session = %id, entry = due.about(), %error, "a message Claude read is not in the conversation: the Chat never took it");
+            // A report of what Claude has read is let go of too: its chat may run in another
+            // harness by now, which takes none.
+            let given_up = due.is_entry() || due.function == "harness::turn::report";
+            if given_up && due.refused >= DUE_TRIES {
+                tracing::warn!(session = %id, function = %due.function, about = due.about(), %error, "the harness never took it: let go of");
                 s.due.remove(at);
             }
             Some(())
@@ -265,6 +307,14 @@ impl Worker {
         self.write_notice(id, entry_id, message, None).await
     }
 
+    /// The notice that Claude Code compacted the conversation
+    /// ([`compaction_data`]).
+    pub async fn notice_compaction(&self, id: &str, message: &str) {
+        let entry = format!("cc_n_{}_{}", now_ms(), random_hex(3));
+        self.write_notice_data(id, entry, compaction_data(message))
+            .await
+    }
+
     async fn write_notice(
         &self,
         id: &str,
@@ -276,6 +326,10 @@ impl Worker {
         if let Some(question) = question {
             data["question_id"] = json!(question);
         }
+        self.write_notice_data(id, entry_id, data).await
+    }
+
+    async fn write_notice_data(&self, id: &str, entry_id: String, data: Value) {
         let mut payload = json!({
             "session_id": id,
             "entry_id": entry_id,
@@ -326,6 +380,16 @@ pub(crate) fn notice_data(message: &str) -> Value {
     let message =
         crate::cli::labels::sanitize(&crate::cli::accounts::without_sign_in_words(message), true);
     json!({ "reason": "info", "message": message })
+}
+
+/// The `data` of the notice that the conversation was compacted. Its reason is
+/// what other workers go by, as with acp-client's: memory tells the agent the
+/// person's rules again after it.
+pub(crate) fn compaction_data(message: &str) -> Value {
+    let mut data = notice_data(message);
+    data["reason"] = json!("compaction");
+    data["tone"] = json!("info");
+    data
 }
 
 /// Text without terminal colours and styles, and nothing around it.

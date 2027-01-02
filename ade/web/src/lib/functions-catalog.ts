@@ -1,15 +1,5 @@
+import { readListedFunctions } from '@/lib/engine-functions'
 import type { FunctionEntry } from '@/lib/functions'
-import { getIiiClient } from '@/lib/iii-client'
-
-const FUNCTIONS_LIST_RPC = 'engine::functions::list'
-
-let cache: { entries: FunctionEntry[]; fetchedAt: number } | null = null
-
-function getCacheTtlMs(): number {
-  const raw = import.meta.env.VITE_FUNCTIONS_LIST_CACHE_MS
-  const parsed = raw ? Number.parseInt(raw, 10) : 10_000
-  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 10_000
-}
 
 function parseFunctionsCatalogResponse(res: unknown): FunctionEntry[] {
   if (!res || typeof res !== 'object') return []
@@ -23,21 +13,15 @@ function parseFunctionsCatalogResponse(res: unknown): FunctionEntry[] {
     const id = typeof o.function_id === 'string' ? o.function_id : ''
     const description = typeof o.description === 'string' ? o.description : ''
     if (!id) continue
-    out.push({ id, description })
+    const metadata = o.metadata as { title?: unknown } | null | undefined
+    const title =
+      typeof metadata?.title === 'string' ? metadata.title.trim() : ''
+    out.push({ id, description, ...(title ? { title } : {}) })
   }
   return out
 }
 
+/** The functions the engine lists by default (no internal ones). */
 export async function fetchFunctionsCatalog(): Promise<FunctionEntry[]> {
-  const now = Date.now()
-  const ttl = getCacheTtlMs()
-  if (cache && now - cache.fetchedAt < ttl) {
-    return cache.entries
-  }
-
-  const client = await getIiiClient()
-  const res = await client.call<unknown>(FUNCTIONS_LIST_RPC, {})
-  const entries = parseFunctionsCatalogResponse(res)
-  cache = { entries, fetchedAt: now }
-  return entries
+  return parseFunctionsCatalogResponse(await readListedFunctions())
 }

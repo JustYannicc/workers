@@ -20,6 +20,9 @@
   and to this engine; your own `deny` and `ask` rules still win. Needs a harness
   that has them.
 
+- **The notice that Claude Code compacted the conversation says so in a field:**
+  `reason: "compaction"`, as acp-client's does, and `tone: "info"`. Its words are
+  the same. Until now its reason was `info`, as of every notice.
 - **A Claude Code session from a terminal goes on in the Chat.** The new
   `claude-code::harness::adopt` (internal, called by the ADE's import) opens a
   conversation with the session's earlier messages, drawn as the Chat's own, and
@@ -49,6 +52,11 @@
 - **Claude Code sees a photo it can't open.** A HEIC photo, a TIFF or another picture
   that Claude Code doesn't open is saved as the picture the app made of it, when the
   message has one, with that picture's extension.
+- **Claude Code can take over a started chat or release it to another agent.**
+  A new session gets the earlier messages as text with its first ordinary
+  message. A chat handed to Claude Code follows its permission mode at each
+  question. The worker checks which chats it still owns after a reconnect.
+  The worker reports busy while work remains and ends standing rules on release.
 - **A conversation with limits** (chat-harnesses Part 9). Where the harness says
   a conversation asks the person first (`limited`), Claude Code runs in the mode
   `default`, and the gate asks the harness about every `Bash` and `Monitor`
@@ -222,6 +230,12 @@
   Chat says why. A message that Claude Code took while its Enter waited is not said to be
   lost, and a permission's dialog is not closed as the screen of a command. Words in the
   prompt that read like a dialog's ("Do you want …") no longer keep a turn from ending.
+- **Words you left in the prompt are not sent with your next message.** After a
+  dialog, such as a permission's, the worker looked at Claude Code's prompt for a second.
+  On a busy computer it is drawn later: words you had typed there without sending them
+  went off together with the message from the Chat, or the Chat said that words of yours
+  stood there when they were the message before. The worker now waits for the prompt. If
+  it stays away for 15 seconds, the message is not typed and its turn says why.
 - **A Monitor's permission card says what it runs.** It showed only the description
   Claude wrote. A Monitor that runs a command now has the card the same command has in
   `Bash`: the command, its marks and its Always choices. One that opens a WebSocket shows
@@ -234,6 +248,10 @@
   longer read its permission rules, and Claude Code asked the person about every
   call, in every conversation, even with Skip permission prompts on. Such a
   connection now ends after a minute without a byte.
+- **After a restart of the worker, a waiting message runs with questions.** A message
+  that waited for a card kept "Skip permission prompts" from when it was sent, also when
+  the person had turned it off by then. It waits until Claude Code is idle and can
+  restart with questions. The next message has the setting as it is.
 - **The worker raises its own limit of open files** at startup, to 65,536 (10,240 on
   macOS), or to the system's own maximum where that is lower, as the ide worker does.
 - **The first message on a new computer gets its reply.** Where Claude Code was
@@ -243,6 +261,7 @@
   failed. It is now opened with `IS_DEMO=1`, which Claude Code documents as
   skipping those screens. The person still sees them the first time they open it in
   a terminal: nothing is chosen for them.
+- An attached file's text is no longer included in a `!` (shell command) message.
 - **A turn that fails for a reason of the worker's own says so in the Chat.** A
   folder Claude Code does not trust, a session that did not start or that exited:
   the turn stopped with no word in the conversation. The reason is now an error row
@@ -255,6 +274,12 @@
   printed nothing." A very long output is its start and the path of the whole.
   It is not a tool call: the person ran the command, not Claude. A command run in
   the terminal's shell mode is named above its output.
+- **A new folder picked in a chat that has started counts for Claude Code too.** It
+  stayed in the folder of the first message, while the chat showed the new one. Now
+  the next message that finds it idle starts it again there, with everything said
+  before, and asks first whether to trust the folder. Until then the chat says that
+  it still works in the old one.
+  Needs a harness that names the folder (`follow_folder`).
 - **The message after a stopped one is read alone.** Claude Code puts a message
   that was stopped before Claude answered back in its prompt, and a `!` command
   that was not over, still for the shell. The next message was typed behind it:
@@ -275,6 +300,13 @@
 - **A `/command` sent with a file runs.** The list of its files made the message
   one that Claude Code reads as text, so the command did not run. The files are
   now the command's last arguments, as paths (`/review src /tmp/…/a.png`).
+- **A reply that broke off and was asked for again stands in the Chat once.**
+  When the connection to the API breaks in the middle of a reply, Claude Code
+  asks again by itself, keeps the parts that were finished and says the rest
+  again. The Chat kept the unfinished part, too: a beginning twice, once ending
+  in the middle of a sentence. It now goes as soon as the next reply says
+  something. Half a reply after a Stop, a message, or Claude Code's last try
+  stays.
 - **An answer on a card given right after a restart is no longer lost without a
   word.** In the first seconds the card is still open and its hook not back yet:
   the answer waits for it, up to 5 s. When none comes (Claude Code went away with
@@ -482,6 +514,15 @@
   outside a–z (`/1on1`, `/über`) is sent as text in Claude Code 2.1.300, and
   runs in 2.1.348.
 
+- **Claude Code starts in the mode of its chat.** Where a person picked Manual or
+  Auto in the chat, the turn names it (`skip_permissions.mode`), and Claude Code
+  starts with `--permission-mode default` or `auto`; a running one restarts once,
+  at its next idle turn. A stricter `defaultMode` in a settings file stays, and a
+  `--permission-mode` in `harness.claude_args` wins, as do the modes of a
+  sub-agent, of a conversation with limits and of one that was handed over. When
+  the harness can't tell the mode, a Claude Code that has to start asks. Needs a harness that names the
+  mode; with an older one nothing changes.
+
 - **The provider's display name is "Claude Code" again** (was "Claude
   (subscription)"). The model picker names the provider on every model row,
   and "Claude Code" is the name people know the subscription by.
@@ -552,6 +593,13 @@
   async runtime, and saved as `launch.skip_seen`. A restart held while
   Claude Code is busy is said once in the Chat ("Claude Code is still
   working in the background; the new settings apply when it finishes.").
+- **`/clear`, `/reset` and `/new` never reach Claude Code.** It would start a
+  session in its own window that the chat doesn't follow. Alone they are
+  refused, with what to do instead; with words behind them they arrive as the
+  sentence they are.
+- **The chat says when Claude Code has read a message sent while it works.** Claude Code
+  reads it between two steps; until then the message says that it waits to be read. Needs a
+  harness that knows `read` in `harness::turn::report`; an older one leaves it out.
 - **A sub-agent's conversation** (chat-harnesses H32): a turn whose payload
   carries `parent_session_id` (an iii agent's `harness::spawn` with
   `harness: "claude-code"`) marks the conversation delegated, saved in
@@ -572,6 +620,17 @@
   it with its links resolved). The description declares
   `capabilities.delegation: true`: the harness starts a sub-agent only in a
   harness that declares it.
+- **A new Claude Code session hears of the conversation it starts in.** The
+  first message it gets in a chat that has earlier ones comes with them, as the
+  harness renders them (`harness::handoff::render`): after a fresh start, only
+  what still runs. A first message that is a command goes alone, and the next
+  one brings them. When the harness can't render them, the chat says so and the
+  next message tries again. A message that is stopped before an answer, which
+  Claude Code takes out again, leaves them owed.
+- **Claude Code can let go of a conversation**, so that its next turn starts a
+  new session: `claude-code::harness::release`, internal, for the harness. It
+  answers busy while a turn, a sub-agent, a background command, a card or a
+  waiting message still needs the session, and deletes nothing on disk.
 - **Permission cards v2** (permission-requests, chat-harnesses H27–H29): a
   `PermissionRequest` opens a card whose request carries a `permission` object
   (kind, plain line, details, risk marks and level, choices) built from the
@@ -948,6 +1007,13 @@
   card's Stop waits for its dialog drawn whole (a hint or a redraw torn
   halfway may hide it a moment), and says so in a notice the apps show
   when it pressed nothing.
+- **A conversation no longer hangs on a dead connection** after sleep, or a
+  change of Wi-Fi or VPN. The stream proxy kept its connection to the API and
+  sent the next request into it, with no limit, however long it had been idle.
+  It now opens a new one after 30 s without a word from the API, gives a server
+  10 s to be reached, and gives up a connection whose other side is gone within
+  about a minute; Claude Code then asks again. On macOS a request sent right
+  after the change can still wait longer.
 - A card the person answers by message (an app on a harness with no
   `ask::answer`) is answered only when it is the conversation's one open
   card: with several, the message answers none and a notice says to answer
@@ -1119,6 +1185,12 @@
   stopped from the Chat, the worker adds a note for the model (`additionalContext`) that
   the person stopped it, it did not fail and it is not to be started again unless asked,
   and the Chat's line for that turn says the task was stopped from the Chat.
+- **A turn stopped before its message reached Claude says so.** Its end has
+  `undelivered: true`, as a failed one's, so Resume hands the message over again
+  instead of telling Claude Code to go on. That counts for a message Claude Code
+  took out of the conversation again too, as it does when it is stopped before
+  Claude answered. One the harness has no turn for (sent into a turn, or behind a
+  card) is typed again by the worker.
 - **Messages while Claude Code works** (chat-harnesses H24): the harness declares
   `capabilities.steer` and registers `claude-code::harness::steer`. A message the Chat
   sends while a turn runs is typed into the session at once, as Claude Code's terminal
@@ -1256,6 +1328,10 @@
 - The stream proxy still signs a pinned conversation's Messages API
   requests with its account's token, now a safety net for the moments its
   folder does not hold that account.
+- **The harness hears who stopped a turn.** One that nobody stopped in the Chat ends
+  with `stopped_by`: `switch` when "Switch now" stopped it, so the queue goes on, and
+  `person` when somebody pressed Escape in the terminal or Stop on a card, so it is
+  held.
 - The attach command the harness shows (`claude-code::sessions::list`, the
   notice a start writes) names the folder:
   `env CLAUDE_CONFIG_DIR=<dir> claude attach <id>`.

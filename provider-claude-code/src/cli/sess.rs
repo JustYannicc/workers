@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::cli::chat_mode::ChatMode;
 use crate::cli::hooks::futures_lite::BoxFuture;
 use crate::cli::util::{BoundedMap, BoundedSet};
 
@@ -76,6 +77,14 @@ pub struct Launch {
     /// it was told none, or started before this was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine_url: Option<String>,
+    /// It was started as one that goes by the chat's permission mode
+    /// (`handed_over.rs`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follows: bool,
+    /// The mode picked in the chat it was started in (`chat_mode.rs`). None:
+    /// nobody had picked one, or it did not count here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<ChatMode>,
 }
 
 impl Launch {
@@ -110,6 +119,17 @@ pub struct Want {
     /// The turn's `auto_compact` (`window.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_compact: Option<crate::cli::window::AutoCompact>,
+    /// The mode picked in the turn's chat (`chat_mode.rs`).
+    #[serde(default)]
+    pub mode: Option<ChatMode>,
+}
+
+impl Want {
+    /// For a message the worker before this one had not sent. It cannot tell
+    /// whether the person still wants no permission questions, so there are.
+    pub fn after_restart(&mut self) {
+        self.skip_permissions = self.skip_permissions.map(|_| false);
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -126,6 +146,12 @@ pub struct Turn {
     pub idle_since: Option<u64>,
     /// The Chat stopped the turn: nothing more is typed for it.
     pub stopping: bool,
+    /// What it typed was put back in the prompt after a Stop, and is erased:
+    /// nothing more comes of it.
+    pub taken_back: bool,
+    /// "Switch now" stops it, or a switch that waited (`switch.rs`): the messages
+    /// that wait go on after it.
+    pub switched: bool,
     /// The turn types the person's message and has not yet: a failure now
     /// reports it `undelivered`, so the harness's retry hands it over again
     /// (chat-harnesses H23).
@@ -178,6 +204,8 @@ impl Turn {
             started_at: now,
             idle_since: None,
             stopping: false,
+            taken_back: false,
+            switched: false,
             untyped: false,
             held: false,
             want: None,
@@ -405,6 +433,13 @@ pub struct LastEnd {
 pub struct Sess {
     pub session_id: String,
     pub cwd: String,
+    /// Another folder the last turn named for it, where Claude Code goes on
+    /// once it can start there (`goes_to.rs`).
+    pub goes_to: Option<String>,
+    /// The one it is being taken to right now.
+    pub going_to: Option<String>,
+    /// The Chat was told that it goes there later.
+    pub goes_to_told: bool,
     /// The background session's short id (`claude attach <bg>`), once started.
     pub bg: Option<String>,
     /// Claude Code's session UUID (its transcript's name).
@@ -433,6 +468,11 @@ pub struct Sess {
     /// harness hands it over again when its start call timed out after this
     /// worker typed it, and Claude Code then continues instead.
     pub typed_entry: Option<String>,
+    /// What its Claude Code session has to hear of the conversation before it
+    /// (`earlier.rs`).
+    pub earlier: Option<crate::cli::earlier::Owed>,
+    /// It has heard that, and the harness does not know yet.
+    pub heard: bool,
     /// Held while Claude Code starts or restarts for the conversation: one
     /// launch at a time, which owns the background session and its pane.
     pub launching: std::sync::Arc<tokio::sync::Mutex<()>>,
@@ -461,6 +501,8 @@ pub struct Sess {
     pub looks_until: Option<tokio::time::Instant>,
     /// Model messages the stream proxy wrote; the transcript fills in only what it missed.
     pub streamed: BoundedSet<String>,
+    /// Replies that broke off, until Claude Code asked again (`stream.rs`).
+    pub cut: crate::cli::stream::Cut,
     pub chain: Chain,
     /// Question cards waiting for the person, oldest first.
     pub asks: Vec<(String, Pending)>,
@@ -503,8 +545,16 @@ pub struct Sess {
     /// (`delegated.rs`): it never runs with more permission than the
     /// person's own conversations.
     pub delegated: bool,
+    /// Whether it is still this worker's to write into (`whose.rs`).
+    pub whose: crate::cli::whose::Whose,
+    /// When the chat was last handed over to Claude Code (ms), as the harness
+    /// says it: what is here of it from before that is over.
+    pub handed_over_at: Option<i64>,
     /// The harness holds its iii calls to limits (`limited.rs`).
     pub limited: bool,
+    /// It was handed over and asks as the chat's permission mode says
+    /// (`handed_over.rs`).
+    pub follows: Option<crate::cli::handed_over::Follows>,
     /// What was said aloud in it and Claude Code has not read, for the hook of
     /// its next prompt ([`crate::cli::turns::keep_said`]).
     pub said: Option<String>,
@@ -586,6 +636,10 @@ pub struct Sess {
     /// What the Chat typed last, while Claude Code may put it back in its
     /// prompt (`put_back.rs`).
     pub typed: Option<crate::cli::put_back::Typed>,
+    /// A stopped message Claude doesn't have, erased from the prompt, that no
+    /// turn's end names (`put_back.rs`): a retry types it, and the next
+    /// message typed drops it.
+    pub put_aside: Option<String>,
     /// The number Claude Code gave the last long paste from the Chat.
     pub pasted: Option<u32>,
     /// The person's words in the prompt kept a message from being sent, and
@@ -678,6 +732,9 @@ impl Sess {
         Self {
             session_id: session_id.to_string(),
             cwd: cwd.to_string(),
+            goes_to: None,
+            going_to: None,
+            goes_to_told: false,
             bg: None,
             claude_session_id: None,
             offset: 0,
@@ -691,6 +748,8 @@ impl Sess {
             turn: None,
             unsent: None,
             typed_entry: None,
+            earlier: None,
+            heard: false,
             launching: Default::default(),
             retrying: Default::default(),
             steers: Vec::new(),
@@ -702,6 +761,7 @@ impl Sess {
             sends: BoundedMap::new(2_000),
             looks_until: None,
             streamed: BoundedSet::new(500),
+            cut: Default::default(),
             chain: Chain::new(),
             asks: Vec::new(),
             early_answers: Vec::new(),
@@ -722,7 +782,10 @@ impl Sess {
             deleted_children: Vec::new(),
             left: Vec::new(),
             delegated: false,
+            whose: Default::default(),
+            handed_over_at: None,
             limited: false,
+            follows: None,
             instructions: None,
             said: None,
             parent: None,
@@ -778,6 +841,7 @@ impl Sess {
             away: Vec::new(),
             prompt: None,
             typed: None,
+            put_aside: None,
             pasted: None,
             kept: Default::default(),
             stop_owed: None,
@@ -795,6 +859,45 @@ impl Sess {
         self.partial.clear();
         self.tail_bytes = None;
         self.floor = self.last_ts.clone();
+    }
+
+    /// The conversation goes on without its Claude Code session: the next
+    /// turn starts a new one. What is the conversation's own stays: its
+    /// folder and account, how it was launched (a turn that names no option
+    /// keeps it), what the harness still has to take, and the locks and queues
+    /// others may hold. Its sub-agents are over with the session: their
+    /// conversations stay in the Chat, and a restart no longer follows them.
+    pub fn start_over(&mut self) {
+        let mut next = Self::new(&self.session_id, &self.cwd);
+        next.account = self.account.take();
+        next.config_dir = self.config_dir.take();
+        next.launch = self.launch.take();
+        if let Some(launch) = next.launch.as_mut() {
+            launch.forget();
+        }
+        next.in_use = std::mem::take(&mut self.in_use);
+        next.children = std::mem::take(&mut self.children);
+        next.deleted_children = std::mem::take(&mut self.deleted_children);
+        next.left = std::mem::take(&mut self.left);
+        next.delegated = self.delegated;
+        next.limited = self.limited;
+        next.follows = self.follows;
+        next.handed_over_at = self.handed_over_at;
+        next.instructions = self.instructions.take();
+        next.named = std::mem::take(&mut self.named);
+        next.background = std::mem::take(&mut self.background);
+        next.due = std::mem::take(&mut self.due);
+        next.failed_relays = std::mem::take(&mut self.failed_relays);
+        next.launching = self.launching.clone();
+        next.retrying = self.retrying.clone();
+        next.switch = self.switch.clone();
+        next.last_switch = self.last_switch.take();
+        std::mem::swap(&mut next.typing, &mut self.typing);
+        std::mem::swap(&mut next.naming, &mut self.naming);
+        std::mem::swap(&mut next.chain, &mut self.chain);
+        next.last_activity = self.last_activity;
+        next.stopped_ms = self.stopped_ms;
+        *self = next;
     }
 
     /// The name used in logs.
@@ -884,9 +987,18 @@ pub struct SavedSession {
     /// An iii agent's sub-agent (`delegated.rs`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub delegated: bool,
+    /// [`Sess::earlier`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier: Option<crate::cli::earlier::Owed>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub heard: bool,
     /// A conversation with limits (`limited.rs`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub limited: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follows: Option<crate::cli::handed_over::Follows>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handed_over_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -927,6 +1039,9 @@ pub struct SavedSession {
     /// Where a worker before `typed` kept a `!` command.
     #[serde(default, skip_serializing)]
     pub shell: Option<String>,
+    /// [`Sess::put_aside`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub put_aside: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pasted: Option<u32>,
     /// [`Sess::kept`].
@@ -1085,6 +1200,8 @@ mod tests {
             limited: false,
             auto_compact: None,
             engine_url: None,
+            follows: false,
+            mode: None,
         };
         // What sessions.json holds, read by that provider.
         let read_there = |launch: &Launch| -> at_1c3e03b06::Launch {

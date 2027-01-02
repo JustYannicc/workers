@@ -446,6 +446,7 @@ pub enum Popup {
     Rename {
         input: Composer,
         session_id: String,
+        original: String,
     },
 }
 
@@ -2781,9 +2782,18 @@ impl App {
             self.notify("No conversation to rename", Tone::Warn);
             return;
         };
+        self.open_rename_for(session_id);
+    }
+
+    fn open_rename_for(&mut self, session_id: String) {
+        let original = self.session_title(&session_id);
         let mut input = Composer::default();
-        input.set(&self.session_title(&session_id));
-        self.popup = Some(Popup::Rename { input, session_id });
+        input.set(&original);
+        self.popup = Some(Popup::Rename {
+            input,
+            session_id,
+            original,
+        });
     }
 
     pub fn open_traces(&mut self, session: Option<String>) {
@@ -4144,6 +4154,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_hint_names_the_keys_the_card_takes() {
+        let (mut app, _rx) = reopened_empty(Some(true));
+        for focus in [Focus::Composer, Focus::Transcript] {
+            app.focus = focus;
+            app.approvals = vec![approval("s", "c")];
+            assert!(frame(&mut app, 100, 40).contains("2/a allow for this session · 3/n deny"));
+            app.approvals = vec![folder_approval("/srv/data")];
+            assert!(frame(&mut app, 100, 40).contains("1/y allow · 2/n deny"));
+        }
+        press(&mut app, KeyCode::Char('2'));
+        assert_eq!(app.deciding.len(), 1);
+    }
+
+    #[tokio::test]
     async fn a_card_that_changed_is_shown_before_it_can_be_allowed() {
         let (mut app, _rx) = reopened_empty(Some(true));
         app.approvals = vec![approval("s", "c")];
@@ -4637,6 +4661,29 @@ mod tests {
 
     fn notice_text(app: &App) -> Option<&str> {
         app.notice.as_ref().map(|notice| notice.text.as_str())
+    }
+
+    #[tokio::test]
+    async fn accepting_an_unchanged_name_leaves_a_newer_title_alone() {
+        let (mut app, _rx) = reopened_empty(None);
+        let row = SessionMeta {
+            session_id: "s".into(),
+            title: "First".into(),
+            ..SessionMeta::default()
+        };
+        let epoch = app.sessions.epoch();
+        app.sessions.list_reply(vec![row], epoch);
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        app.open_rename();
+        app.sessions.rows_mut()[0].title = "Newer".into();
+        app.on_key(key(KeyCode::Enter));
+        assert_eq!(app.session_title("s"), "Newer");
+        assert!(app.popup.is_none());
+
+        app.open_rename();
+        app.on_key(key(KeyCode::Char('x')));
+        app.on_key(key(KeyCode::Enter));
+        assert_eq!(app.session_title("s"), "Newerx");
     }
 
     #[tokio::test]

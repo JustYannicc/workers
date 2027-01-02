@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::{EmptyInput, FunctionSpec, register_api_fn, spec};
-use crate::api::{Api, Request, segment};
+use crate::api::{Api, Request, segment, this_node};
 
 pub const DNS_GET_ID: &str = "tailscale::dns::config::get";
 pub const DNS_SET_ID: &str = "tailscale::dns::config::set";
@@ -452,7 +452,15 @@ pub fn catalog() -> Vec<FunctionSpec> {
 
 pub fn register(iii: &IIIClient, api: &Arc<Api>) {
     register_api_fn!(iii, api, DNS_GET_ID, DNS_GET_DESC, EmptyInput, dns_get);
-    register_api_fn!(iii, api, DNS_SET_ID, DNS_SET_DESC, DnsSetInput, dns_set);
+    register_api_fn!(
+        iii,
+        api,
+        DNS_SET_ID,
+        DNS_SET_DESC,
+        DnsSetInput,
+        dns_set,
+        needs_human: true
+    );
     register_api_fn!(
         iii,
         api,
@@ -468,7 +476,8 @@ pub fn register(iii: &IIIClient, api: &Arc<Api>) {
         USERS_APPROVE_ID,
         USERS_APPROVE_DESC,
         UserInput,
-        users_approve
+        users_approve,
+        needs_human: true
     );
     register_api_fn!(
         iii,
@@ -476,7 +485,8 @@ pub fn register(iii: &IIIClient, api: &Arc<Api>) {
         USERS_SUSPEND_ID,
         USERS_SUSPEND_DESC,
         UserInput,
-        users_suspend
+        users_suspend,
+        needs_human: true
     );
     register_api_fn!(
         iii,
@@ -484,7 +494,8 @@ pub fn register(iii: &IIIClient, api: &Arc<Api>) {
         USERS_RESTORE_ID,
         USERS_RESTORE_DESC,
         UserInput,
-        users_restore
+        users_restore,
+        needs_human: true
     );
     register_api_fn!(
         iii,
@@ -492,7 +503,8 @@ pub fn register(iii: &IIIClient, api: &Arc<Api>) {
         USERS_DELETE_ID,
         USERS_DELETE_DESC,
         UserInput,
-        users_delete
+        users_delete,
+        needs_human: true
     );
     register_api_fn!(
         iii,
@@ -500,7 +512,8 @@ pub fn register(iii: &IIIClient, api: &Arc<Api>) {
         USERS_ROLE_SET_ID,
         USERS_ROLE_SET_DESC,
         RoleInput,
-        users_role_set
+        users_role_set,
+        needs_human: true
     );
     register_api_fn!(
         iii,
@@ -516,7 +529,8 @@ pub fn register(iii: &IIIClient, api: &Arc<Api>) {
         SETTINGS_SET_ID,
         SETTINGS_SET_DESC,
         SettingsSetInput,
-        settings_set
+        settings_set,
+        needs_human: true
     );
 }
 
@@ -535,6 +549,7 @@ pub async fn dns_get(api: &Api, _: EmptyInput) -> Result<DnsConfig, String> {
 }
 
 pub async fn dns_set(api: &Api, input: DnsSetInput) -> Result<Change<DnsConfig>, String> {
+    this_node::allow_off(api, "MagicDNS", !input.config.magic_dns)?;
     let write = Request::post(
         api.tailnet_path("/dns/configuration"),
         input.config.to_api(),
@@ -590,6 +605,7 @@ pub async fn users_approve(api: &Api, input: UserInput) -> Result<Change<User>, 
 }
 
 pub async fn users_suspend(api: &Api, input: UserInput) -> Result<Change<User>, String> {
+    this_node::allow_user(api, &input.user).await?;
     user_change(api, &input.user, "/suspend", json!({})).await
 }
 
@@ -598,6 +614,7 @@ pub async fn users_restore(api: &Api, input: UserInput) -> Result<Change<User>, 
 }
 
 pub async fn users_delete(api: &Api, input: UserInput) -> Result<UserDeleteOutput, String> {
+    this_node::allow_user(api, &input.user).await?;
     let write = Request::post(user_path(&input.user, "/delete")?, json!({}));
     api.send(write.discard_body()).await?;
     Ok(UserDeleteOutput {
@@ -628,6 +645,8 @@ pub async fn settings_set(
     api: &Api,
     input: SettingsSetInput,
 ) -> Result<Change<TailnetSettings>, String> {
+    let https_off = input.settings.https_enabled == Some(false);
+    this_node::allow_off(api, "HTTPS certificates", https_off)?;
     let body = input.settings.to_api();
     if body.is_empty() {
         return Err("invalid_request: give at least one setting to change".to_string());

@@ -4,6 +4,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@/components/shadcn/tooltip'
+import { MachineTroubleNotice } from '@/components/workspace/MachineTroubleNotice'
 import { seedChatProjectsForTests } from '@/hooks/use-chat-projects'
 import { seedChatSettingsForTests } from '@/hooks/use-chat-settings'
 import { setChatCapabilitiesForTests } from '@/lib/chat-capabilities'
@@ -19,12 +20,18 @@ import { ConsoleSettingsTab } from './ConsoleSettingsTab'
 ).IS_REACT_ACT_ENVIRONMENT = true
 
 // No engine here: every call fails, so the seeded stores stand.
+let sayTrouble: (event: unknown) => void
 vi.mock('@/lib/iii-client', () => ({
   getIiiClient: async () => ({
     call: async () => {
       throw new Error('no engine in tests')
     },
-    on: () => () => {},
+    on: (id: string, handler: (event: unknown) => void) => {
+      if (id.startsWith('iii::console::machine-trouble::')) {
+        sayTrouble = handler
+      }
+      return () => {}
+    },
     observe: () => () => {},
     addConnectionStateListener: () => () => {},
   }),
@@ -42,33 +49,129 @@ beforeEach(() => {
   seedChatSettingsForTests({
     descriptions: { agent_writes: true },
     autocompact: { mode: 'tokens', tokens: 400_000 },
+    repositories: { remove_agent_credits: true, merge_method: null },
   })
   seedChatProjectsForTests([])
   host = document.createElement('div')
   document.body.appendChild(host)
   root = createRoot(host)
+  act(() => renderSettings())
+})
+
+function renderSettings(withHeader = false) {
   const queries = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
-  act(() => {
-    root?.render(
-      <QueryClientProvider client={queries}>
-        <TooltipProvider delay={0}>
-          <ConsoleSettingsTab theme="system" onThemeChange={vi.fn()} />
-        </TooltipProvider>
-      </QueryClientProvider>,
-    )
-  })
-})
+  root?.render(
+    <QueryClientProvider client={queries}>
+      <TooltipProvider delay={0}>
+        {withHeader && <MachineTroubleNotice enabled />}
+        <ConsoleSettingsTab theme="system" onThemeChange={vi.fn()} />
+      </TooltipProvider>
+    </QueryClientProvider>,
+  )
+}
 
 afterEach(() => {
   act(() => root?.unmount())
   host?.remove()
   root = null
+  localStorage.removeItem('iii-console-hidden-machine-troubles')
+  localStorage.removeItem('iii-console-disabled-machine-troubles')
   setChatCapabilitiesForTests(null)
   setHarnessCatalogForTests(null)
   seedChatSettingsForTests(null)
   seedChatProjectsForTests(null)
+})
+
+describe('Settings › Diffs and Repositories', () => {
+  // They load with the page, and the settings search looks for their rows.
+  it('come a moment after the rest, at their place', async () => {
+    const at = (anchor: string) => document.getElementById(anchor)
+    // React draws what came when `act` ends, so each look has one of its own.
+    await vi.waitFor(
+      async () => {
+        await act(async () => {})
+        expect(at(GENERAL_ANCHOR.mergeMethod)).not.toBeNull()
+      },
+      { timeout: 10_000 },
+    )
+    const sections = [...document.querySelectorAll('section')].map(
+      ({ id }) => id,
+    )
+    expect(sections.slice(0, 4)).toEqual([
+      GENERAL_ANCHOR.appearance,
+      GENERAL_ANCHOR.diffs,
+      GENERAL_ANCHOR.repositories,
+      GENERAL_ANCHOR.notifications,
+    ])
+    expect(at(GENERAL_ANCHOR.diffLayout)).not.toBeNull()
+  }, 15_000)
+})
+
+it('restores a hidden warning in the header immediately', async () => {
+  localStorage.setItem(
+    'iii-console-hidden-machine-troubles',
+    JSON.stringify([{ key: 'memory:', since: 1, until: null }]),
+  )
+  await act(async () => renderSettings(true))
+  const toggle = (label: string) =>
+    document.querySelector<HTMLElement>(
+      `[role="switch"][aria-label="${label}"]`,
+    )
+  const memory = toggle('Memory is low')
+  const disk = toggle('A disk is almost full')
+  const cpu = toggle('Machine is overloaded')
+  const warning = () =>
+    document.querySelector('[aria-label="The machine is low on memory"]')
+  expect(memory?.getAttribute('aria-checked')).toBe('true')
+  expect(disk?.getAttribute('aria-checked')).toBe('true')
+  expect(cpu?.getAttribute('aria-checked')).toBe('true')
+  act(() => disk?.click())
+  act(() => memory?.click())
+  act(() =>
+    sayTrouble({
+      troubles: [
+        { kind: 'memory', since: 1 },
+        { kind: 'disk', since: 1, mount: '/' },
+      ],
+    }),
+  )
+  expect(warning()).toBeNull()
+  act(() => memory?.click())
+  expect(warning()).not.toBeNull()
+  expect(disk?.getAttribute('aria-checked')).toBe('false')
+  expect(localStorage.getItem('iii-console-hidden-machine-troubles')).toBe('[]')
+  act(() => memory?.click())
+  expect(warning()).toBeNull()
+})
+
+it('keeps chat saving on and explains when the browser refuses the change', async () => {
+  localStorage.setItem('iii-saved-copy', 'on')
+  const row = document.getElementById(GENERAL_ANCHOR.savedCopy)
+  const toggle = row?.querySelector<HTMLElement>('[role="switch"]')
+  expect(toggle?.getAttribute('aria-checked')).toBe('true')
+  const write = vi
+    .spyOn(Storage.prototype, 'setItem')
+    .mockImplementation(() => {
+      throw new DOMException('Full', 'QuotaExceededError')
+    })
+  try {
+    await act(async () => toggle?.click())
+    expect(localStorage.getItem('iii-saved-copy')).toBe('on')
+    expect(toggle?.getAttribute('aria-checked')).toBe('true')
+    expect(row?.querySelector('[role="alert"]')?.textContent).toContain(
+      'Chat saving is still on.',
+    )
+  } finally {
+    write.mockRestore()
+  }
+  await act(async () => toggle?.click())
+  expect(localStorage.getItem('iii-saved-copy')).toBe('off')
+  expect(toggle?.getAttribute('aria-checked')).toBe('false')
+  expect(row?.querySelector('[role="alert"]')).toBeNull()
+  await act(async () => toggle?.click())
+  localStorage.removeItem('iii-saved-copy')
 })
 
 describe('Settings › Chat on a phone (390 px)', () => {

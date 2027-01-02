@@ -30,10 +30,16 @@ const FORGET_KEY = 'iii-engine-forget'
 export const SHARED_STORAGE_KEYS: ReadonlySet<string> = new Set([
   ...ENGINE_LIST_KEYS,
   'iii-theme',
+  // Who is watching the screen doesn't change with the engine.
+  'iii-broadcast-mode',
+  'iii-broadcast-words',
+  'iii-appearance',
   'iii-send-key',
+  'iii-follow-up',
   'iii-ui-sounds-enabled',
   'iii-completion-bell-enabled',
   'iii-new-chat-mode',
+  'iii-saved-copy',
   'iii-email-prompt',
   'iii-telemetry-post-setup',
   'iii-ade:stale-chunk-reload-at',

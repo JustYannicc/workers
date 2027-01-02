@@ -298,7 +298,7 @@ async fn a_harness_that_stops_holding_them_gets_nothing_more_until_the_person_kn
     end(&stack).await;
     assert_eq!(
         texts(&stack),
-        ["hello", "queued", "[notification] it fired", "go on"]
+        ["hello", "queued", "go on", "[notification] it fired"]
     );
 }
 
@@ -687,11 +687,135 @@ async fn the_message_that_brings_the_first_limits_waits_for_a_turn_that_has_them
     assert_eq!(stack.calls(STEER).len(), 2);
 }
 
+async fn waiting(stack: &Stack) -> Vec<QueuedMessage> {
+    crate::state::list_queued(&stack.deps.iii, "s1", 1000)
+        .await
+        .unwrap()
+}
+
+async fn send_now(
+    stack: &Stack,
+    entry_id: &str,
+) -> Result<crate::functions::send_queued::Sent, HarnessError> {
+    let req = crate::functions::send_queued::SendQueuedRequest {
+        session_id: "s1".into(),
+        entry_id: entry_id.into(),
+    };
+    let sent = crate::functions::send_queued::handle(&stack.deps, req).await;
+    sent.map(|answer| answer.sent)
+}
+
+/// A person's message that waits for the end of the turn.
+async fn for_later(stack: &Stack, text: &str, functions: Value) {
+    let options = json!({ "after_turn": true, "functions": functions });
+    let req = request(
+        json!({ "session_id": "s1", "message": text, "idempotency_key": text,
+        "options": options }),
+    );
+    crate::functions::send::handle_call(&stack.deps, req)
+        .await
+        .unwrap();
+}
+
+// Prevents: "Send now", or a message that passes one that waits, going into a turn that
+// began before the conversation had limits and asks nobody.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_joins_a_turn_that_began_without_the_limits() {
+    const STEER: &str = "acp-fake::harness::steer";
+    let stack = harness(json!({ "limits": true, "steer": true })).await;
+    let stack = stack
+        .with_registry(&["acp-fake::harness::describe", TURN, STEER])
+        .await;
+    say(&stack, "hello", chats()).await;
+    for_later(&stack, "careful", limits()).await;
+
+    say(&stack, "and this", chats()).await;
+    let careful = waiting(&stack).await[0].entry_id.clone();
+    let sent = send_now(&stack, &careful).await.unwrap();
+
+    assert_eq!(sent, crate::functions::send_queued::Sent::Next);
+    assert!(stack.calls(STEER).is_empty());
+    assert_eq!(waiting(&stack).await.len(), 2);
+    end(&stack).await;
+    assert_eq!(last_turn(&stack)["limited"], true);
+}
+
+// Prevents: "Send now" to an agent that nothing holds to the limits any more, and a refused
+// message that is paused or lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn send_now_is_refused_where_nothing_holds_the_agent() {
+    const STEER: &str = "acp-fake::harness::steer";
+    let stack = harness(json!({ "limits": true, "steer": true })).await;
+    say(&stack, "hello", json!({ "functions": limits() })).await;
+    for_later(&stack, "later", chats()["functions"].clone()).await;
+    let before = waiting(&stack).await;
+    let stack = replaced(stack, Some(json!({ "steer": true }))).await;
+
+    let Err(HarnessError::Rejected(wire)) = send_now(&stack, &before[0].entry_id).await else {
+        panic!("it was not refused");
+    };
+
+    let refused: Value = serde_json::from_str(&wire).unwrap();
+    assert_eq!(refused["code"], LIMITS_NOT_HELD);
+    assert!(stack.calls(STEER).is_empty());
+    assert_eq!(waiting(&stack).await, before);
+}
+
 #[test]
 fn no_agent_calls_the_limits_themselves() {
     use crate::functions::observe::agents_never_call;
     use crate::limits::check::{ALWAYS_ID, CHECK_ID, FORGET_ID, GET_ID};
     for function in [CHECK_ID, GET_ID, FORGET_ID, ALWAYS_ID] {
         assert!(agents_never_call(function), "{function}");
+    }
+}
+
+/// Prevents: a rule's turn getting round its questions through a conversation
+/// that another harness runs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_asks_first_starts_none_in_another_harness() {
+    use crate::types::turn::{AtMost, Held};
+    let stack = harness(json!({ "limits": true })).await;
+    let notify = async |at_most: Option<AtMost>| {
+        let message = AgentMessage::user_text("[notification] build: {}");
+        let origin = json!({ "notification": true });
+        let held = Held::To(at_most);
+        crate::functions::send::inject(&stack.deps, "s1", message, Some("e_1"), Some(&origin), held)
+            .await
+    };
+    let refused = notify(Some(AtMost::Ask)).await;
+    let code = refused.err().unwrap().rejected_code();
+    assert_eq!(code.as_deref(), Some("limits_not_held"));
+    assert!(stack.calls(TURN).is_empty());
+    notify(None).await.unwrap();
+    assert_eq!(stack.calls(TURN).len(), 1);
+}
+
+/// The answer of a turn that asked first, in a session this harness runs by
+/// now: it is not delivered, and not tried again either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_marked_answer_does_not_reach_another_harness() {
+    use crate::ask_store::{self, Outcome};
+    use crate::types::turn::AtMost;
+    for (at_most, outcome, turns) in [
+        (Some(AtMost::Ask), Outcome::NotDelivered, 0),
+        (None, Outcome::Answered, 1),
+    ] {
+        let stack = harness(json!({ "limits": true })).await;
+        let mut turn = crate::types::turn::tests::record();
+        turn.session_id = "s1".into();
+        turn.at_most = at_most;
+        let ask = json!({ "questions": [{ "header": "Builds", "question": "How?",
+            "options": [{ "label": "Isolate" }, { "label": "Allow-list" }] }] });
+        let ask = serde_json::from_value(ask).unwrap();
+        ask_store::accept_of(&stack.deps, &mut turn, "q", &ask)
+            .await
+            .unwrap();
+        let answer = json!({ "session_id": "s1", "question_id": "q", "by": { "channel": "chat" },
+            "answers": [{ "header": "Builds", "choice": "Isolate" }] });
+        let answer = serde_json::from_value(answer).unwrap();
+        let closed = ask_store::answer(&stack.deps, answer).await.unwrap();
+        assert_eq!(closed.outcome, Some(outcome));
+        assert_eq!(stack.calls(TURN).len(), turns);
     }
 }

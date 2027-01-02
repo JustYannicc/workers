@@ -19,7 +19,7 @@
     "@types/node": "^25.8.0",
     "babel-preset-solid": "catalog:",
     "esbuild": "catalog:",
-    "typescript": "catalog:",
+    "typescript": "^6.0.3",
     "vitest": "catalog:"
   }
 }

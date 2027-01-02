@@ -286,6 +286,85 @@ async fn boot_with(lane: Lane, chromium_seed: Option<String>) -> Option<Harness>
     })
 }
 
+/// Chrome's default limits how often a page may navigate by itself. Many quick
+/// navigations arrive all the same, the worker's own are not counted, and a
+/// page that goes on without end is held back while its tab answers.
+#[tokio::test]
+async fn quick_navigations_arrive_and_endless_ones_are_held_back() {
+    let Some(h) = boot().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let call = |function_id: &str, payload: serde_json::Value| {
+        let client = &client;
+        let function_id = function_id.to_string();
+        async move {
+            timeout(
+                Duration::from_secs(30),
+                client.call(CallRequest {
+                    function_id,
+                    payload,
+                    action: None,
+                    timeout_ms: Some(25_000),
+                }),
+            )
+            .await
+            .expect("call timed out")
+            .expect("call failed")
+        }
+    };
+    let url = serve_html("<h1>quick</h1>");
+    let started = call("browser::sessions::start", json!({})).await;
+    let session_id = started["session_id"].as_str().expect("session_id");
+    let push = |times: u32| {
+        format!(
+            "for (let i = 1; i <= {times}; i++) history.pushState(0, '', '#' + i); location.hash"
+        )
+    };
+
+    for i in 0..30 {
+        let to = format!("{url}?{i}");
+        call(
+            "browser::navigate",
+            json!({ "session_id": session_id, "url": to }),
+        )
+        .await;
+        let at = call(
+            "browser::evaluate",
+            json!({ "session_id": session_id, "expression": "location.href" }),
+        )
+        .await;
+        assert_eq!(at["value"], to, "{at}");
+    }
+
+    let many = call(
+        "browser::evaluate",
+        json!({ "session_id": session_id, "expression": push(100) }),
+    )
+    .await;
+    assert_eq!(many["value"], "#100", "{many}");
+
+    let endless = call(
+        "browser::evaluate",
+        json!({ "session_id": session_id, "expression": push(5_000) }),
+    )
+    .await;
+    assert_eq!(endless["ok"], true, "{endless}");
+    let reached: u32 = endless["value"]
+        .as_str()
+        .and_then(|hash| hash.strip_prefix('#')?.parse().ok())
+        .unwrap_or_else(|| panic!("no entry reached: {endless}"));
+    assert!(reached < 5_000, "{endless}");
+    let after = call(
+        "browser::evaluate",
+        json!({ "session_id": session_id, "expression": "1 + 2" }),
+    )
+    .await;
+    assert_eq!(after["value"], 3, "{after}");
+}
+
 #[tokio::test]
 async fn session_lifecycle_console_and_snapshot() {
     let Some(h) = boot().await else {
@@ -697,6 +776,173 @@ async fn tabs_incognito_soft_errors_and_clear_browser_data() {
         30_000,
     )
     .await;
+    client.shutdown_async().await;
+}
+
+/// Crash only the renderer of the tab under test, from a second connection
+/// that can still send commands while an evaluation is waiting.
+#[tokio::test]
+async fn page_crash_ends_the_call_and_reopens_the_tab_once_for_a_viewer() {
+    use browser::scrapling::cdp::CdpClient;
+    use serde_json::Value;
+
+    let Some(h) = boot().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    let call = |name: &str, payload: Value| {
+        client.call(CallRequest {
+            function_id: name.to_string(),
+            payload,
+            action: None,
+            timeout_ms: Some(45_000),
+        })
+    };
+    timeout(Duration::from_secs(30), async {
+        while call("browser::sessions::list", json!({})).await.is_err() {
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("browser ready");
+    let url = serve_html("<title>one</title><input>");
+    let private = serve_html("<title>private</title>");
+    let open = async |url: &str, incognito: bool| {
+        let new = json!({ "url": url, "incognito": incognito });
+        call("browser::sessions::start", new).await.unwrap()["session_id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let id = open(&url, false).await;
+    let other = open(&private, true).await;
+    let port = std::fs::read_to_string(h.data_dir.join("data/browser/profile/DevToolsActivePort"))
+        .unwrap();
+    let mut lines = port.lines();
+    let ws = format!(
+        "ws://127.0.0.1:{}{}",
+        lines.next().unwrap(),
+        lines.next().unwrap()
+    );
+    let browser = CdpClient::connect_websocket_url(&ws).await.unwrap();
+    let page = async |url: &str, previous: &str| {
+        timeout(Duration::from_secs(20), async {
+            loop {
+                let targets = browser
+                    .send("Target.getTargets", json!({}))
+                    .unwrap()
+                    .await
+                    .unwrap();
+                let mut pages = targets["targetInfos"].as_array().unwrap().iter();
+                if let Some(target) = pages
+                    .find(|t| t["type"] == "page" && t["url"] == url && t["targetId"] != previous)
+                {
+                    let id = target["targetId"].as_str().unwrap().to_string();
+                    let args = json!({ "targetId": id, "flatten": true });
+                    let attached = browser
+                        .send("Target.attachToTarget", args)
+                        .unwrap()
+                        .await
+                        .unwrap();
+                    return (id, browser.session(attached["sessionId"].as_str().unwrap()));
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("page at its own address")
+    };
+    let until = async |id: &str, active: Option<bool>| {
+        timeout(Duration::from_secs(15), async {
+            loop {
+                let list = call("browser::sessions::list", json!({})).await.unwrap();
+                let mut tabs = list["sessions"].as_array().unwrap().iter();
+                if tabs
+                    .find(|t| t["session_id"] == id)
+                    .map(|t| t["active"].as_bool().unwrap())
+                    == active
+                {
+                    break;
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("tab asleep or gone");
+    };
+
+    let (first, tab) = page(&url, "").await;
+    let evaluate = |expression: &str| {
+        call(
+            "browser::evaluate",
+            json!({
+                "session_id": id, "expression": expression, "timeout_ms": 30_000
+            }),
+        )
+    };
+    let running = evaluate("window.pending = new Promise(() => { window.started = true })");
+    tokio::pin!(running);
+    let started = async {
+        let check = json!({ "expression": "window.started" });
+        loop {
+            let answer = tab
+                .send("Runtime.evaluate", check.clone())
+                .unwrap()
+                .await
+                .unwrap();
+            if answer["result"]["value"] == true {
+                break;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::select! {
+        answer = &mut running => panic!("evaluation ended early: {answer:?}"),
+        ready = timeout(Duration::from_secs(15), started) => ready.expect("evaluation began"),
+    }
+    let _crash = tab.send("Page.crash", json!({})).unwrap();
+    let error = timeout(Duration::from_secs(10), running)
+        .await
+        .expect("evaluation still waiting")
+        .unwrap_err();
+    assert!(error.to_string().contains("page crashed"), "{error}");
+    until(&id, Some(false)).await;
+    let steps = call("browser::steps::read", json!({ "session_id": id }))
+        .await
+        .unwrap();
+    assert_eq!(steps["steps"][0]["ok"], false, "{steps}");
+    let title = evaluate("document.title").await.unwrap();
+    assert_eq!(title["value"], "one", "{title}");
+
+    // Crash every page the viewer gets, including the automatic replacement.
+    let watch = || {
+        call(
+            "browser::screencast::start",
+            json!({ "session_id": id, "viewer_id": "pane" }),
+        )
+    };
+    let (second, tab) = page(&url, &first).await;
+    watch().await.unwrap();
+    let _crash = tab.send("Page.crash", json!({})).unwrap();
+    let (_, replacement) = page(&url, &second).await;
+    watch().await.unwrap();
+    let _crash = replacement.send("Page.crash", json!({})).unwrap();
+    until(&id, Some(false)).await;
+    for _ in 0..3 {
+        let error = watch().await.unwrap_err();
+        assert!(error.to_string().contains("page crashed"), "{error}");
+    }
+    // A console can ask for a still when it cannot get a live picture.
+    let still = json!({ "session_id": id, "by": "person" });
+    let error = call("browser::screenshot", still).await.unwrap_err();
+    assert!(error.to_string().contains("page crashed"), "{error}");
+    until(&id, Some(false)).await;
+    assert_eq!(evaluate("document.title").await.unwrap()["value"], "one");
+
+    let (_, tab) = page(&private, "").await;
+    let _crash = tab.send("Page.crash", json!({})).unwrap();
+    until(&other, None).await;
     client.shutdown_async().await;
 }
 
@@ -1540,6 +1786,179 @@ async fn elements_table_guards_select_and_replace() {
     );
 
     call("browser::sessions::stop", json!({ "session_id": sid })).await;
+    client.shutdown_async().await;
+}
+
+/// Typed text goes to the end of a text editor that has text already, or of the
+/// paragraph the ref names, wherever the caret was. A caret inside stays.
+#[tokio::test]
+async fn typing_into_a_text_editor_adds_to_its_end() {
+    let Some(h) = boot().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    sleep(Duration::from_millis(500)).await;
+    let call = |function_id: &'static str, payload: serde_json::Value| {
+        client.call(CallRequest {
+            function_id: function_id.into(),
+            payload,
+            action: None,
+            timeout_ms: Some(20_000),
+        })
+    };
+    fn find(node: &serde_json::Value, id: &str) -> Option<String> {
+        if node["id"] == id {
+            return node["ref"].as_str().map(str::to_string);
+        }
+        let mut children = node["children"].as_array().into_iter().flatten();
+        children.find_map(|child| find(child, id))
+    }
+
+    const EDITOR: &str = r#"<!doctype html><title>note</title><input id="other">
+        <button id="bold">Bold</button>
+        <div id="note" contenteditable>
+        <figure contenteditable="false"><input id="caption" value="old"></figure>
+        <p>Name <input id="field" value="old"></p>
+        <p id="a">first</p><p id="b">second<br></p></div>
+        <div id="hint" contenteditable onfocus="real.focus()">Write</div>
+        <div id="real" contenteditable></div>
+        <div id="closed" contenteditable onfocus="this.blur()">No</div>
+        <div id="host"></div><script>
+        const shut = host.attachShadow({ mode: 'closed' });
+        shut.innerHTML = '<div id="deep" role="textbox" aria-label="Deep" contenteditable>third</div>';
+        </script>"#;
+    let run = |id: &str, expression: &str| {
+        let pending = call(
+            "browser::evaluate",
+            json!({ "session_id": id, "expression": expression }),
+        );
+        async move {
+            let answer = pending.await.expect("evaluate");
+            assert_eq!(answer["ok"], true, "{answer}");
+            answer
+        }
+    };
+    let url = serve_html(EDITOR);
+    let open = |before: &'static str, target: &'static str| {
+        let (url, run) = (url.clone(), &run);
+        async move {
+            let opened = call("browser::sessions::start", json!({ "url": url }))
+                .await
+                .expect("start");
+            let id = opened["session_id"].as_str().expect("id").to_string();
+            run(&id, &format!("{{ {before} }} 0")).await;
+            let tree = call(
+                "browser::dom::read",
+                json!({ "session_id": id, "depth": 20 }),
+            )
+            .await
+            .expect("read the page");
+            let target = find(&tree["root"], target).expect("the target's ref");
+            (id, target)
+        }
+    };
+    let inside = "note.focus(); getSelection().collapse(a.firstChild, 2)";
+    let cases = [
+        ("the caret is nowhere", "", "note", "first|secondX|old|"),
+        (
+            "the caret is in another field",
+            "other.focus()",
+            "note",
+            "first|secondX|old|",
+        ),
+        (
+            "the caret is in a caption",
+            "caption.focus()",
+            "note",
+            "first|secondX|old|",
+        ),
+        ("a paragraph is named", "", "a", "firstX|second|old|"),
+        (
+            "the caret is in another paragraph",
+            "note.focus(); getSelection().collapse(b.firstChild, 2)",
+            "a",
+            "firstX|second|old|",
+        ),
+        (
+            "the caret is in there",
+            inside,
+            "note",
+            "fiXrst|second|old|",
+        ),
+        (
+            "a button has the focus since",
+            "note.focus(); getSelection().collapse(a.firstChild, 2); bold.focus()",
+            "note",
+            "fiXrst|second|old|",
+        ),
+        ("a field in an editor", inside, "field", "first|second|X|"),
+        ("the focus is handed on", "", "hint", "first|second|old|X"),
+    ];
+    for (what, before, target, expected) in cases {
+        let (id, target) = open(before, target).await;
+        call(
+            "browser::act",
+            json!({ "session_id": id, "action": "type", "ref": target, "text": "X" }),
+        )
+        .await
+        .unwrap_or_else(|e| panic!("{what}: {e}"));
+        let text = run(
+            &id,
+            "[a.textContent, b.textContent, field.value, real.textContent].join('|')",
+        )
+        .await;
+        assert_eq!(text["value"], expected, "{what}: {text}");
+        call("browser::sessions::stop", json!({ "session_id": id }))
+            .await
+            .expect("stop");
+    }
+
+    // Twice each: the second time the focus is there already.
+    let read_deep = "shut.getElementById('deep').textContent";
+    for (what, deep, read, expected) in [
+        ("the focus is handed on", false, "real.textContent", "XX"),
+        ("a closed shadow root", true, read_deep, "thirdXX"),
+    ] {
+        let (id, mut target) = open("other.focus()", "hint").await;
+        if deep {
+            let seen = call("browser::snapshot", json!({ "session_id": id }))
+                .await
+                .expect("snapshot");
+            let tree = seen["tree"].as_str().expect("tree");
+            target = tree
+                .lines()
+                .find(|line| line.contains("\"Deep\""))
+                .and_then(|line| line.split("[ref=").nth(1))
+                .and_then(|rest| rest.split(']').next())
+                .unwrap_or_else(|| panic!("no ref for the editor: {tree}"))
+                .to_string();
+        }
+        for _ in 0..2 {
+            let typed = json!({ "session_id": id, "action": "type", "ref": target, "text": "X" });
+            call("browser::act", typed)
+                .await
+                .unwrap_or_else(|e| panic!("{what}: {e}"));
+        }
+        assert_eq!(run(&id, read).await["value"], expected, "{what}");
+        assert_eq!(run(&id, "other.value").await["value"], "", "{what}");
+        call("browser::sessions::stop", json!({ "session_id": id }))
+            .await
+            .expect("stop");
+    }
+
+    let (id, closed) = open("other.focus()", "closed").await;
+    let refused = call(
+        "browser::act",
+        json!({ "session_id": id, "action": "type", "ref": closed, "text": "X" }),
+    )
+    .await
+    .expect_err("an editor that gives the focus away takes no text");
+    assert!(
+        refused.to_string().contains("does not take the focus"),
+        "{refused}"
+    );
+    assert_eq!(run(&id, "other.value").await["value"], "");
     client.shutdown_async().await;
 }
 
@@ -5165,4 +5584,77 @@ async fn a_tab_whose_recording_broke_makes_room() {
     let error = told.expect_err("it was cut").to_string();
     assert!(error.contains("signal: 9"), "{error}");
     client.shutdown_async().await;
+}
+
+/// The list hides the secrets in two addresses, one that is answered and one that
+/// can't be reached, and leaves a link's signature. Both can be read whole, and
+/// the page's own request goes out unchanged.
+#[tokio::test]
+async fn request_addresses_are_listed_without_secrets_and_can_be_read_whole() {
+    let Some(h) = boot().await else {
+        eprintln!("skipping: `iii` or Chromium not available");
+        return;
+    };
+    let client = register_worker(&h.engine_ws, InitOptions::default());
+    let call = |function_id: &'static str, payload: serde_json::Value| {
+        let client = client.clone();
+        async move {
+            client
+                .call(CallRequest {
+                    function_id: function_id.to_string(),
+                    payload,
+                    action: None,
+                    timeout_ms: Some(30_000),
+                })
+                .await
+                .unwrap_or_else(|e| panic!("{function_id}: {e}"))
+        }
+    };
+    let (site, seen) = serve_bytes(b"ok".to_vec());
+    let page = serve_html("<title>sign-in</title>");
+    let started = call("browser::sessions::start", json!({ "url": page })).await;
+    let id = started["session_id"].as_str().expect("session").to_string();
+    let closed = {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        listener.local_addr().expect("local addr")
+    };
+    let script = format!(
+        "fetch('{site}?password=made-up-1&signature=ab&next=home', {{ mode: 'no-cors' }}).catch(() => 0); \
+         fetch('http://{closed}/ping?access_token=made-up-2&n=1').catch(() => 0); 1"
+    );
+    call(
+        "browser::evaluate",
+        json!({ "session_id": id, "expression": script }),
+    )
+    .await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let addresses = loop {
+        let read = call(
+            "browser::network::read",
+            json!({ "session_id": id, "pattern": "build|ping" }),
+        )
+        .await;
+        let entries = read["entries"].as_array().cloned().unwrap_or_default();
+        if entries.len() >= 2 || std::time::Instant::now() > deadline {
+            break json!(entries).to_string();
+        }
+        sleep(Duration::from_millis(100)).await;
+    };
+    assert!(
+        addresses.contains("build.tar.gz?password=REDACTED&signature=ab&next=home"),
+        "{addresses}"
+    );
+    assert!(
+        addresses.contains("ping?access_token=REDACTED&n=1"),
+        "{addresses}"
+    );
+    assert!(!addresses.contains("made-up"), "{addresses}");
+    let whole = json!({ "session_id": id, "pattern": "build|ping", "whole": true });
+    let whole = call("browser::network::read", whole).await.to_string();
+    assert!(
+        whole.contains("password=made-up-1") && whole.contains("access_token=made-up-2"),
+        "{whole}"
+    );
+    let seen = seen.lock().unwrap().join("\n");
+    assert!(seen.contains("password=made-up-1"), "{seen}");
 }

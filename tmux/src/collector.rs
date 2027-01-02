@@ -63,9 +63,6 @@ struct ProcCache {
     env: Arc<HashMap<u32, IiiEnv>>,
     error: Option<String>,
     scanned_at: Option<Instant>,
-    /// When `table` was last read from the system (a scan that failed
-    /// keeps the one before).
-    table_at: Option<Instant>,
     pane_signature: u64,
 }
 
@@ -187,22 +184,6 @@ impl Collector {
         }
     }
 
-    /// [`Collector::claude_panes_checked`] on processes scanned now too.
-    /// A scan is reused while the panes' programs look the same, for up to
-    /// `ports_interval_ms`: a shell that started another Claude Code since,
-    /// on another account, would still show the one before. For deleting
-    /// an account's folder, which no reused scan may decide.
-    pub async fn claude_panes_rescanned(&self) -> Result<HashMap<String, PaneState>, String> {
-        let asked = Instant::now();
-        self.procs.lock().await.scanned_at = None;
-        let panes = self.claude_panes_checked().await?;
-        let scanned = self.procs.lock().await.table_at;
-        if !scanned.is_some_and(|at| at >= asked) {
-            return Err("the processes could not be scanned".to_string());
-        }
-        Ok(panes)
-    }
-
     pub fn config(&self) -> Arc<WorkerConfig> {
         self.config.load_full()
     }
@@ -233,7 +214,12 @@ impl Collector {
     /// running server's when a collection read it (what the server accepts
     /// decides, e.g. pane options from 3.0), else the client's.
     pub async fn tmux(&self) -> Result<Tmux, String> {
-        let config = self.config();
+        self.tmux_with(&self.config()).await
+    }
+
+    /// The same for who has read the configuration already: read again, it can be
+    /// another one by now.
+    async fn tmux_with(&self, config: &WorkerConfig) -> Result<Tmux, String> {
         let resolved = self.binary.get(&config.tmux_binary).await?;
         let server = self
             .server_version
@@ -242,7 +228,7 @@ impl Collector {
             .clone();
         Ok(Tmux {
             path: resolved.path,
-            socket: Socket::from_config(&config),
+            socket: Socket::from_config(config),
             timeout: Duration::from_millis(config.command_timeout_ms),
             version: server.unwrap_or(resolved.version),
         })
@@ -341,7 +327,6 @@ impl Collector {
             match scanned {
                 Ok((table, listeners, env)) => {
                     cache.table = Arc::new(table);
-                    cache.table_at = Some(Instant::now());
                     match listeners {
                         Ok(listeners) => {
                             cache.listeners = Arc::new(listeners);
@@ -378,7 +363,7 @@ impl Collector {
         };
         let mut raw = RawSnapshot::default();
         let mut listed = true;
-        let tmux = match self.tmux().await {
+        let tmux = match self.tmux_with(&config).await {
             Ok(mut tmux) => {
                 info.available = true;
                 info.path = Some(tmux.path.to_string_lossy().into_owned());
@@ -881,32 +866,66 @@ mod tests {
         collector
     }
 
-    #[tokio::test]
-    async fn a_rescan_sees_what_a_reused_scan_misses() {
-        let config = WorkerConfig {
-            tmux_binary: "tmux-not-here".to_string(),
-            ports_interval_ms: 300_000,
-            ..WorkerConfig::default()
-        };
-        let collector = Collector::new(config.into_shared(), ConsoleClients::default());
-        collector
-            .binary
-            .seed("tmux-not-here", Err("not installed".to_string()));
-        collector.claude_panes_checked().await.unwrap();
-        // Started after that scan, the panes looking the same.
-        let mut child = std::process::Command::new("sleep")
-            .arg("30")
-            .spawn()
-            .unwrap();
-        let pid = child.id();
-        collector.claude_panes_checked().await.unwrap();
-        let reused = collector.proc_table().await.get(pid).is_some();
-        collector.claude_panes_rescanned().await.unwrap();
-        let rescanned = collector.proc_table().await.get(pid).is_some();
-        let _ = child.kill();
-        let _ = child.wait();
-        assert!(!reused, "the scan before is reused");
-        assert!(rescanned, "scanned again");
+    /// A mix of the two would be one more change for whoever observes, and wrong.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_overview_is_of_one_configuration() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dir = std::env::temp_dir().join(format!(
+            "tmux-two-configurations-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let [old, new] = ["3.4", "3.5"].map(|version| {
+            let program = dir.join(version);
+            std::fs::write(&program, format!("#!/bin/sh\necho 'tmux {version}'\n")).unwrap();
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            Arc::new(WorkerConfig {
+                tmux_binary: program.to_string_lossy().into_owned(),
+                ports_interval_ms: 300_000,
+                ..WorkerConfig::default()
+            })
+        });
+        let config = WorkerConfig::clone(&old).into_shared();
+        let collector = Collector::sandboxed(config.clone(), ConsoleClients::default());
+        /// Also when an overview panics: the scope waits for its thread.
+        struct Done<'a>(&'a AtomicBool);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        let done = AtomicBool::new(false);
+        let (mut read, mut mixed) = (0, None);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(Ordering::Relaxed) {
+                    config.store(new.clone());
+                    std::thread::yield_now();
+                    config.store(old.clone());
+                    std::thread::yield_now();
+                }
+            });
+            let _done = Done(&done);
+            tokio::task::block_in_place(|| {
+                tokio::runtime::Handle::current().block_on(async {
+                    for _ in 0..60 {
+                        let tmux = collector.overview().await.sessions.tmux;
+                        if let (Some(path), Some(version)) = (tmux.path, tmux.version) {
+                            read += 1;
+                            if !path.ends_with(&version) {
+                                mixed = Some((path, version));
+                            }
+                        }
+                    }
+                })
+            });
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(read > 0, "no overview found its tmux");
+        assert_eq!(mixed, None);
     }
 
     // Only where an official build exists is the answer known without looking

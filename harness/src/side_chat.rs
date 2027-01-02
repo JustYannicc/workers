@@ -36,7 +36,7 @@ use crate::clients::session::{LoadedEntry, MetaPatch, SessionClient, SessionSumm
 use crate::deps::Deps;
 use crate::error::HarnessError;
 use crate::functions::send::{MessageInput, SendOptions, SendRequest};
-use crate::linked_items::{LINKED_ITEMS_KEY, UNLINKED_KEY};
+use crate::linked_items::Links;
 use crate::types::message::AgentMessage;
 use crate::types::model::ThinkingLevel;
 use crate::types::turn::{
@@ -465,6 +465,7 @@ pub fn seeded_record(parent: &TurnRecord, session_id: &str) -> TurnRecord {
     record.length_cuts = 0;
     record.ask_step = None;
     record.ask_seen_step = None;
+    record.asked_marked = false;
     record.created_at = now;
     record.updated_at = now;
     // A side chat is a root of its own: unmetered unless it says otherwise.
@@ -606,7 +607,7 @@ async fn last_spoken_entry(
     let tail = session
         .call_raw(
             "session::messages-tail",
-            json!({ "session_id": session_id, "limit": 50, "include_custom": false,
+            json!({ "session_id": session_id, "limit": 100, "include_custom": true,
                     "include_image_data": false }),
         )
         .await?;
@@ -616,6 +617,8 @@ async fn last_spoken_entry(
         .into_iter()
         .flatten()
         .rev()
+        // A fresh session: what was said before it is no longer its.
+        .take_while(|item| !crate::fresh::is_line(&item["custom"]["data"]))
         .filter(|item| !crate::clients::session::is_person_only(item))
         .filter(|item| item["entry_id"].as_str() != streaming)
         .find(|item| matches!(item["message"]["role"].as_str(), Some("user" | "assistant")))
@@ -802,7 +805,15 @@ async fn tag(
     patch.unset = SPAWN_LINK_KEYS
         .iter()
         .chain(OWN_NAME_KEYS.iter())
-        .chain([SIDE_CHAT_SUMMARIES, crate::accounts::IN_USE_KEY].iter())
+        .chain(
+            [
+                SIDE_CHAT_SUMMARIES,
+                crate::accounts::IN_USE_KEY,
+                // A session-manager from before the pick copies it.
+                crate::functions::pending_handover::PENDING_KEY,
+            ]
+            .iter(),
+        )
         .map(|key| key.to_string())
         .collect();
     // A kept side chat that is now a conversation still carries its own
@@ -954,6 +965,22 @@ async fn lazy_lock(
         tracing::warn!(session_id, %error, "could not show the side chat's lock");
     }
     Ok(Some(lock))
+}
+
+/// Lock every side chat of `parent` that has none yet, as its first message
+/// would ([`lazy_lock`]), while the conversation still has the turn record that
+/// takes. `false` when one is busy: its own lock is held.
+pub(crate) async fn lock_side_chats(deps: &Deps, parent: &str) -> Result<bool, HarnessError> {
+    let session = deps.session().await;
+    for chat in side_chats_of(&session, parent).await? {
+        let id = chat.session_id.as_str();
+        // Never waited for: the caller holds the conversation's lock.
+        let Some(_guard) = deps.locks.try_guard(id) else {
+            return Ok(false);
+        };
+        lazy_lock(deps, id, parent).await?;
+    }
+    Ok(true)
 }
 
 fn locked(field: &str, sent: Value, lock: Value) -> HarnessError {
@@ -1181,15 +1208,15 @@ pub async fn keep(deps: &Deps, req: SideChatRequest) -> Result<SideChatKeepRespo
     // What is linked was the conversation's all along (its root's, for a
     // sub-agent); the side chat holds only a copy from when it was forked. Held
     // until it has its own: a link or unlink meanwhile would be lost for it.
-    let (_held, links) = match crate::linked_items::hold(deps, &req.session_id).await {
-        Ok((guard, _, links)) => (guard, links),
+    let (_held, links) = match crate::linked_items::hold_whole(deps, &req.session_id).await {
+        Ok((guard, links)) => (guard, links),
         // The chat above is gone, and with it what it was linked to: the
         // old copy must not pass for it. Its own links are held then, which
         // another keep and the first link after it wait for.
         Err(HarnessError::InvalidRequest(why)) => {
             tracing::warn!(session_id = %req.session_id, %why, "a kept side chat has no links to take over");
             let own = crate::linked_items::hold_own(deps, &req.session_id).await;
-            (own, Map::new())
+            (own, Links::default())
         }
         Err(error) => return Err(error),
     };
@@ -1218,14 +1245,7 @@ pub async fn keep(deps: &Deps, req: SideChatRequest) -> Result<SideChatKeepRespo
             None => patch.unset.push(crate::projects::METADATA_KEY.into()),
         }
     }
-    for key in [LINKED_ITEMS_KEY, UNLINKED_KEY] {
-        match links.get(key) {
-            Some(links) => {
-                patch.set.insert(key.into(), links.clone());
-            }
-            None => patch.unset.push(key.into()),
-        }
-    }
+    links.give_to(deps, &req.session_id, &mut patch).await?;
     let meta = session.patch_meta(&req.session_id, &patch).await?;
     delete_lock(deps, &req.session_id).await?;
     Ok(SideChatKeepResponse { meta })

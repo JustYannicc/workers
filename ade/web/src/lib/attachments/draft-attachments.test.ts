@@ -8,12 +8,14 @@ import {
   draftAttachmentsFromMeta,
   draftFromMeta,
   draftWords,
+  hasUnstoredDraftAttachments,
   mergeSyncedAttachments,
   placedChips,
   placesOf,
   reconcileDraftAttachments,
   releaseRemovedDraftAttachments,
   removedStoredAttachmentIds,
+  restoredDraftAttachment,
   withLateFiles,
 } from './draft-attachments'
 
@@ -225,6 +227,17 @@ describe('draftFromMeta', () => {
   })
 })
 
+describe('restoredDraftAttachment', () => {
+  it('forgets the released copy, and only when it can be stored again', () => {
+    const shot = picked('shot', { attachmentId: 'a_shot' })
+    const back = restoredDraftAttachment(shot)
+    expect(back).toEqual(picked('shot', { file: shot.file }))
+    expect(hasUnstoredDraftAttachments([back])).toBe(true)
+    const bare = chip('old', { attachmentId: 'a_old' })
+    expect(restoredDraftAttachment(bare)).toBe(bare)
+  })
+})
+
 describe('removedStoredAttachmentIds / releaseRemovedDraftAttachments', () => {
   const stored = chip('shot', { attachmentId: 'a_shot' })
   const pending = picked('doc')
@@ -269,7 +282,6 @@ describe('removedStoredAttachmentIds / releaseRemovedDraftAttachments', () => {
         remove,
       ),
     ).resolves.toEqual([])
-    await releaseRemovedDraftAttachments('s-1', [stored], [], 'edit', remove)
     await releaseRemovedDraftAttachments(
       's-1',
       [stored],

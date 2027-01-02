@@ -1,12 +1,11 @@
 /**
  * The directory page (page `directory`): everything that shapes what an
  * agent knows and does, in one place — agent profiles, the skills they
- * read, and kits that install both together.
+ * read, kits that install both together, and your own setup.
  *
- * One layout for every section: a library column (section tabs, search,
- * grouped entries) beside the open document. All three sections stay
- * MOUNTED (the inactive ones are hidden) so an unsaved draft survives
- * switching between them.
+ * The editors share a library column (section tabs, search,
+ * grouped entries) beside the open document. They stay mounted so an
+ * unsaved draft survives switching tabs. My setup reads afresh on open.
  */
 
 import {
@@ -22,10 +21,10 @@ import { formatBytes } from '@iii-dev/console-ui/format'
 import { usePaneState } from '@iii-dev/console-ui/hooks'
 import { Library as LibraryIcon } from '@iii-workers/icons'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { kitsApi, useKitsChange } from '../kits/api'
 import { type KitsRoute, KitsView } from '../kits/KitsView'
 import { ago } from '../lib/format'
-import { AgentForm, AgentFormSkeleton, TokenIcon } from './agent-fields'
+import { MineView } from '../mine/MineView'
+import { AgentForm, AgentFormSkeleton } from './agent-fields'
 import { type BrowserAdapter, CollectionBrowser } from './browser'
 import { PAGE_TITLE } from './title'
 
@@ -124,6 +123,7 @@ export function skillGroup(id: string): string {
 
 const skillsAdapter: BrowserAdapter = {
   noun: 'skill',
+  listKey: ['directory::skills::list', { include_description: true }],
   nounPlural: 'Skills',
   crumbRoot: 'skills',
   nameKeys: ['name', 'title'],
@@ -160,7 +160,7 @@ const skillsAdapter: BrowserAdapter = {
     })
     // `raw` is the exact on-disk file; body (frontmatter-stripped) is the
     // fallback against a not-yet-updated worker.
-    return out.raw ?? out.body
+    return { content: out.raw ?? out.body }
   },
   async save(host, id, content) {
     const out = await host.iii.call<{ id: string }>('directory::skills::update', { id, content })
@@ -177,6 +177,7 @@ const skillsAdapter: BrowserAdapter = {
 
 export const agentsAdapter: BrowserAdapter = {
   noun: 'agent',
+  listKey: ['directory::agents::list'],
   nounPlural: 'Agents',
   crumbRoot: 'agents',
   // The id (file stem) and the display name are different things for an
@@ -221,7 +222,7 @@ export const agentsAdapter: BrowserAdapter = {
       key: a.id,
       // The row glyph is the SAME mark the avatar picker and the console's
       // agent picker render — one identity, one pictogram, always in ink.
-      icon: <TokenIcon token={a.icon || 'agent'} />,
+      iconToken: a.icon || 'agent',
       title: a.name,
       description: a.description,
       fine: agentOrigin(a),
@@ -235,12 +236,17 @@ export const agentsAdapter: BrowserAdapter = {
     // inheritance-resolved prompt, never what the editor should save.
     const out = await host.iii.call<{
       system_prompt: string
+      sha256?: string
       raw?: string | null
     }>('directory::agents::get', { id, raw: true })
-    return out.raw ?? out.system_prompt
+    return { content: out.raw ?? out.system_prompt, sha256: out.sha256 }
   },
-  async save(host, id, content) {
-    const out = await host.iii.call<{ id: string }>('directory::agents::update', { id, content })
+  async save(host, id, content, sha256) {
+    const out = await host.iii.call<{ id: string }>('directory::agents::update', {
+      id,
+      content,
+      expected_sha256: sha256,
+    })
     return out.id ?? id
   },
   async create(host, id, content) {
@@ -252,8 +258,8 @@ export const agentsAdapter: BrowserAdapter = {
   },
 }
 
-type Collection = 'skills' | 'agents' | 'kits'
-type FileCollection = Exclude<Collection, 'kits'>
+type FileCollection = 'skills' | 'agents'
+type Collection = FileCollection | 'kits' | 'mine'
 
 interface PendingCollectionAction {
   id: number
@@ -263,11 +269,12 @@ interface PendingCollectionAction {
 }
 
 /** The sections, in tab order: who the agent is, what it knows, and
- * bundles of both. */
+ * bundles of both, then the personal overview. */
 export const COLLECTIONS: { value: Collection; label: string }[] = [
   { value: 'agents', label: 'Agents' },
   { value: 'skills', label: 'Skills' },
   { value: 'kits', label: 'Kits' },
+  { value: 'mine', label: 'My setup' },
 ]
 
 const FILE_COLLECTIONS: FileCollection[] = ['agents', 'skills']
@@ -306,15 +313,22 @@ function SectionTabs({
   focusTick: number
 }) {
   const wrapRef = useRef<HTMLDivElement | null>(null)
+  const focused = useRef(0)
   useEffect(() => {
     const wrap = wrapRef.current
-    if (!focusTick || !wrap || wrap.closest('[hidden]')) return
+    if (!focusTick || focusTick === focused.current || !wrap || wrap.closest('[hidden]')) return
+    focused.current = focusTick
     wrap.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus()
   }, [focusTick])
   return (
     <div ref={wrapRef} className="dir-sections-wrap">
       <ShadcnTabs value={value} onValueChange={(next) => onChange(next as Collection)} className="dir-sections-root">
-        <ShadcnTabsList variant="line" activateOnFocus className="dir-sections" aria-label="Agents, skills and kits">
+        <ShadcnTabsList
+          variant="line"
+          activateOnFocus
+          className="dir-sections"
+          aria-label="Agents, skills, kits and my setup"
+        >
           {COLLECTIONS.map((c) => {
             const count = counts[c.value]
             return (
@@ -337,7 +351,7 @@ function SectionTabs({
   )
 }
 
-/** The `directory` page: section tabs over three always-mounted sections (agents, skills, kits), routed by panel context. */
+/** The directory page, routed by panel context. */
 export function DirectoryPage({
   host,
   panelSide = 'left',
@@ -353,21 +367,10 @@ export function DirectoryPage({
   const [attention, setAttention] = useState(0)
   const [counts, setCounts] = useState<Partial<Record<Collection, number>>>({})
 
-  // The Kits tab follows pending reviews and available updates even while
-  // another section is showing.
-  const refreshAttention = useCallback(() => {
-    kitsApi(host)
-      .list()
-      .then((l) => {
-        setAttention(l.attention)
-        setCounts((c) => ({ ...c, kits: l.kits.length }))
-      })
-      .catch(() => undefined)
-  }, [host])
-  useEffect(refreshAttention, [refreshAttention])
-  useKitsChange(host, 'badge', (change) => {
-    if (change.op !== 'progress') refreshAttention()
-  })
+  const onKits = useCallback((count: number, attention: number) => {
+    setAttention(attention)
+    setCounts((c) => (c.kits === count ? c : { ...c, kits: count }))
+  }, [])
 
   // Panel context can open a palette entry, start a section's creation
   // flow, or open a kit / kit plan. `panelContext.id` is monotonic, so a
@@ -385,6 +388,10 @@ export function DirectoryPage({
     } | null
     const collectionValue = context?.collection
     if (!context || typeof collectionValue !== 'string' || !COLLECTIONS.some((c) => c.value === collectionValue)) {
+      return
+    }
+    if (collectionValue === 'mine') {
+      setCollection('mine')
       return
     }
     if (collectionValue === 'kits') {
@@ -405,7 +412,7 @@ export function DirectoryPage({
     })
   }, [panelContext, setCollection])
 
-  // Kits screens open a profile or skill in its own section.
+  // Kits and My setup open a profile or skill in its own section.
   const openEntry = useCallback(
     (target: FileCollection, key: string) => {
       setCollection(target)
@@ -438,7 +445,7 @@ export function DirectoryPage({
       <PageHeader
         icon={<LibraryIcon />}
         title={PAGE_TITLE}
-        description="Agent profiles, the skills they read, and kits that install both"
+        description="Agent profiles, skills, kits and your setup"
         onClose={onRequestClose}
       />
       {FILE_COLLECTIONS.map((c) => (
@@ -464,9 +471,14 @@ export function DirectoryPage({
           route={kitsRoute}
           onRoute={setKitsRoute}
           onOpenEntry={openEntry}
-          active={collection === 'kits'}
+          onCounts={onKits}
         />
       </div>
+      {collection === 'mine' ? (
+        <div className="dir-shell-body">
+          <MineView host={host} nav={switcher} onOpenEntry={openEntry} />
+        </div>
+      ) : null}
     </PageShell>
   )
 }

@@ -3,8 +3,15 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ConversationLoadNotice } from '@/components/chat/ConversationLoadNotice'
+import { useSavedEnd } from '@/components/chat/SavedChat'
 import { getIiiClient, type IIIConnectionState } from '@/lib/iii-client'
+import * as current from '@/lib/saved-copy/current'
+import { memoryIndexedDb } from '@/lib/saved-copy/memory-idb'
+import { openSavedCopy } from '@/lib/saved-copy/store'
+import { iiiMentionRuntime, setMentionRuntime } from '@/lib/mentions/runtime'
+import { requestMentionView } from '@/lib/mentions/views'
 import {
+  fetchTranscriptRange,
   fetchTranscriptTail,
   getSession,
   listSessions,
@@ -14,8 +21,13 @@ import {
   type SessionTranscriptHandlers,
   subscribeSessionTranscript,
 } from '@/lib/sessions/events'
-import type { MessageAddedEvent, SessionMeta } from '@/lib/sessions/types'
+import type {
+  MessageAddedEvent,
+  SessionMeta,
+  TranscriptItem,
+} from '@/lib/sessions/types'
 import { type ConversationsApi, useConversations } from './use-conversations'
+import { useSavedChatList } from './use-saved-chat-list'
 
 vi.mock('@/lib/iii-client', () => ({ getIiiClient: vi.fn() }))
 vi.mock('@/lib/sessions/api', async (original) => ({
@@ -24,6 +36,7 @@ vi.mock('@/lib/sessions/api', async (original) => ({
   loadMoreSessions: vi.fn(),
   getSession: vi.fn(),
   fetchTranscriptTail: vi.fn(),
+  fetchTranscriptRange: vi.fn(),
 }))
 vi.mock('@/lib/sessions/events', () => ({
   subscribeSessionDirectory: () => () => {},
@@ -108,6 +121,60 @@ describe('conversation loading feedback', () => {
     expect(host.textContent).toBe('')
   })
 
+  it.each(['forbidden', 'timeout'])(
+    'hides saved text when the list omits a chat and its lookup fails with %s',
+    async (error) => {
+      const id = meta.session_id
+      const copy = openSavedCopy('garden', memoryIndexedDb().factory)
+      await copy.writeList([meta], Date.now())
+      await copy.writeChat(id, [{ text: 'saved words' }], Date.now())
+      vi.spyOn(current, 'watchSavedCopy').mockImplementation(() => {})
+      vi.spyOn(current, 'savedCopyToShow').mockResolvedValue(copy)
+      vi.spyOn(current, 'savedCopyMatchesEngine').mockResolvedValue(true)
+      const list = deferred<SessionMeta[]>()
+      vi.mocked(listSessions).mockReturnValueOnce(list.promise)
+      vi.mocked(getSession).mockRejectedValue(new Error(error))
+      function Pane() {
+        api = useConversations(undefined, false, true)
+        const state = useSavedChatList({
+          enabled: true,
+          connectionState: api.connectionState,
+          loading: api.conversationsLoading,
+          failed: Boolean(api.conversationsError),
+          conversations: api.conversations,
+          directory: api.directory,
+        })
+        const end = useSavedEnd(state.canShow(id) ? state.copy : null, id)
+        return end?.value[0]?.text ?? null
+      }
+      await act(async () => root.render(<Pane />))
+      expect(host.textContent).toBe('saved words')
+      await act(async () => {
+        api.watchConversation(id)
+      })
+      expect(api.conversationLoadErrors[id]).toBeDefined()
+      await act(async () => list.resolve([]))
+      expect(host.textContent).toBe('')
+      expect(api.missingConversationIds.has(id)).toBe(false)
+    },
+  )
+
+  it('separates a complete directory answer from rows still awaiting revalidation', async () => {
+    const gone = Array.from({ length: 51 }, (_, n) => ({
+      ...meta,
+      session_id: `gone-${n}`,
+    }))
+    vi.mocked(listSessions).mockResolvedValueOnce([...gone, meta])
+    vi.mocked(getSession).mockResolvedValue(null)
+    await mount()
+    await act(async () => connectionChanged('reconnecting'))
+    await act(async () => connectionChanged('connected'))
+    const held = api.conversations.find((chat) => chat.id.startsWith('gone-'))
+    expect(held).toBeDefined()
+    expect(api.directory(held?.id ?? '')).toBeUndefined()
+    expect(api.directory(meta.session_id)).toBe('listed')
+  })
+
   it('adds a page of older chats after the listed ones, read once for every list on screen', async () => {
     vi.mocked(loadMoreSessions).mockResolvedValue([
       { ...meta, session_id: 'older-chat', updated_at: 1 },
@@ -120,10 +187,28 @@ describe('conversation loading feedback', () => {
       ])
     })
     expect(loadMoreSessions).toHaveBeenCalledTimes(1)
+    expect(api.directory('saved-chat')).toBe('listed')
+    expect(api.directory('older-chat')).toBe('listed')
     expect(api.conversations.filter((c) => !c.draft).map((c) => c.id)).toEqual([
       'saved-chat',
       'older-chat',
     ])
+  })
+
+  it('shows a late page’s chats, but keeps them out of the next connection’s directory', async () => {
+    const page = deferred<SessionMeta[]>()
+    vi.mocked(loadMoreSessions).mockReturnValueOnce(page.promise)
+    await mount()
+    const loading = api.loadMoreConversations()
+    await act(async () => connectionChanged('reconnecting'))
+    await act(async () => connectionChanged('connected'))
+    await act(async () => {
+      page.resolve([{ ...meta, session_id: 'stale' }])
+      await loading
+    })
+    expect(api.directory('stale')).toBeUndefined()
+    // Its place in the list is used up, so nothing else would bring them.
+    expect(api.conversations.some((chat) => chat.id === 'stale')).toBe(true)
   })
 
   it('does not bring back a chat found missing while its page was read', async () => {
@@ -151,6 +236,7 @@ describe('conversation loading feedback', () => {
       await loading
     })
     expect(api.conversations.some((c) => c.id === 'older-chat')).toBe(false)
+    expect(api.directory('older-chat')).toBe('missing')
   })
 
   it('distinguishes a pending read from a successfully empty directory', async () => {
@@ -469,5 +555,194 @@ describe('transcript subscription recovery', () => {
         expect.objectContaining({ content: 'Current callback' }),
       ]),
     )
+  })
+})
+
+describe('a row that is opened while its group is being read', () => {
+  const result = (extra: Partial<TranscriptItem>): TranscriptItem => ({
+    entry_id: 'e2',
+    revision: 0,
+    message: {
+      role: 'function_result',
+      function_call_id: 'fc_1',
+      function_id: 'coder::read-file',
+      content: [],
+      details: null,
+      is_error: false,
+      timestamp: 3,
+    },
+    ...extra,
+  })
+  const inBrief = result({
+    elided: true,
+    brief: { bytes: 9_000, content: [], details: null },
+  })
+  const whole = result({})
+
+  it.each([
+    ['first', 0, 1],
+    ['last', 1, 0],
+  ])('gets its own whole result, also when that comes %s', async (_, a, b) => {
+    vi.mocked(fetchTranscriptTail).mockResolvedValue({
+      items: [result({ elided: true })],
+      hasMore: false,
+    })
+    const reads = [deferred<TranscriptItem[]>(), deferred<TranscriptItem[]>()]
+    vi.mocked(fetchTranscriptRange)
+      .mockReturnValueOnce(reads[1].promise)
+      .mockReturnValueOnce(reads[0].promise)
+    await mount()
+    await act(async () => {
+      api.watchConversation(meta.session_id)
+    })
+    const row = () =>
+      api.conversations.find((c) => c.id === meta.session_id)?.messages[0]
+    expect(row()).toMatchObject({ unloaded: true })
+
+    const group = api.loadActivityEntries(meta.session_id, ['e2'], {
+      closed: true,
+    })
+    const opened = api.loadActivityEntries(meta.session_id, ['e2'])
+    // The group opened again waits for what is on its way.
+    void api.loadActivityEntries(meta.session_id, ['e2'], { closed: true })
+    expect(
+      vi.mocked(fetchTranscriptRange).mock.calls.map(([, , opts]) => opts),
+    ).toEqual([
+      { briefResults: expect.arrayContaining(['coder::read-file']) },
+      { briefResults: [] },
+    ])
+    const answers = [[whole], [inBrief]]
+    for (const n of [a, b]) {
+      await act(async () => reads[n].resolve(answers[n]))
+    }
+    expect(await Promise.all([group, opened])).toEqual([true, true])
+    expect(row()).toMatchObject({
+      unloaded: false,
+      output: { content: [], details: null },
+    })
+    expect(row()).not.toHaveProperty('brief.bytes')
+  })
+
+  it('reads it once more when it changed on the way', async () => {
+    vi.mocked(fetchTranscriptTail).mockResolvedValue({
+      items: [result({ elided: true })],
+      hasMore: false,
+    })
+    const first = deferred<TranscriptItem[]>()
+    const changed = result({ revision: 1 })
+    vi.mocked(fetchTranscriptRange)
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce([changed])
+    let live!: SessionTranscriptHandlers
+    vi.mocked(subscribeSessionTranscript).mockImplementation((_, __, on) => {
+      live = on
+      return () => {}
+    })
+    await mount()
+    await act(async () => {
+      api.watchConversation(meta.session_id)
+    })
+    const opened = api.loadActivityEntries(meta.session_id, ['e2'])
+    await act(async () => {
+      if (!changed.message) throw new Error('no message')
+      live.onMessageUpdated({
+        session_id: meta.session_id,
+        entry_id: 'e2',
+        message: changed.message,
+        revision: 1,
+        timestamp: 4,
+      })
+    })
+    await act(async () => first.resolve([whole]))
+    expect(await opened).toBe(true)
+    expect(fetchTranscriptRange).toHaveBeenCalledTimes(2)
+    expect(
+      api.conversations.find((c) => c.id === meta.session_id)?.messages[0],
+    ).toMatchObject({ unloaded: false, resultRevision: 1 })
+  })
+})
+
+describe('after a break in the connection', () => {
+  const agent = (
+    session_id: string,
+    status: SessionMeta['status'],
+  ): SessionMeta => ({
+    ...meta,
+    session_id,
+    status,
+    metadata: { parent_session_id: 'saved-chat' },
+  })
+
+  it('knows the sub-agents that started or ended meanwhile', async () => {
+    const before = [meta, agent('ends', 'working'), agent('goes', 'working')]
+    const after = [meta, agent('ends', 'done'), agent('starts', 'working')]
+    const answer = (listed: SessionMeta[]) => {
+      vi.mocked(listSessions).mockResolvedValue(listed)
+      vi.mocked(getSession).mockImplementation(
+        async (id) => listed.find((m) => m.session_id === id) ?? null,
+      )
+    }
+    const agents = () =>
+      api.conversations
+        .filter((c) => c.parentId === 'saved-chat')
+        .map((c) => `${c.id} ${c.status}`)
+        .sort()
+    answer(before)
+    await mount()
+    expect(agents()).toEqual(['ends working', 'goes working'])
+
+    await act(async () => connectionChanged('reconnecting'))
+    answer(after)
+    await act(async () => connectionChanged('connected'))
+    await vi.waitFor(() =>
+      expect(agents()).toEqual(['ends done', 'starts working']),
+    )
+  })
+
+  describe('the names of chats', () => {
+    const get = vi.fn(async () => ({ id: 's_9', label: 'A name' }))
+    /** How often the name was read, one reader more included. */
+    const reads = async () => {
+      await requestMentionView('session', 's_9')
+      return get.mock.calls.length
+    }
+
+    beforeEach(async () => {
+      setMentionRuntime({
+        listProviders: async () => [
+          {
+            v: 1,
+            name: 'session',
+            label: 'Sessions',
+            search: 'session::mention::search',
+            getFunctionId: 'session::mention::get',
+          },
+        ],
+        search: async () => [],
+        get,
+      })
+      await requestMentionView('session', 's_9')
+      await mount()
+    })
+    afterEach(() => setMentionRuntime(iiiMentionRuntime))
+
+    it('are read again, and not on the first connection', async () => {
+      expect(await reads()).toBe(1)
+      await act(async () => connectionChanged('reconnecting'))
+      await act(async () => connectionChanged('connected'))
+      expect(await reads()).toBe(2)
+      // Once per break.
+      await act(async () => api.retryConversations())
+      expect(await reads()).toBe(2)
+    })
+
+    it('wait until the chats can be read, also by a retry', async () => {
+      vi.mocked(listSessions).mockRejectedValueOnce(new Error('no answer'))
+      await act(async () => connectionChanged('reconnecting'))
+      await act(async () => connectionChanged('connected'))
+      expect(await reads()).toBe(1)
+      await act(async () => api.retryConversations())
+      expect(await reads()).toBe(2)
+    })
   })
 })

@@ -9,6 +9,7 @@ use tokio_tungstenite::tungstenite::Message as Frame;
 
 use crate::ask_store::{self, AskState, Entry};
 use crate::functions::send;
+use crate::linked_items::LINKED_ITEMS_KEY;
 use crate::types::turn::{CallCheckpoint, CallState, ParentLink, SkillContext};
 
 pub(crate) const MAIN: &str = "s_main";
@@ -16,6 +17,8 @@ const TIMEOUT: u64 = 2_000;
 
 /// A call of it restarts the engine.
 pub(crate) const RESTARTS: &str = "test::restarts";
+/// A call of it sends the answer that [`Data::holds_scrub`] kept.
+pub(crate) const LETS_GO: &str = "test::lets-go";
 
 #[derive(Default)]
 pub(crate) struct Data {
@@ -57,6 +60,8 @@ pub(crate) struct Data {
     /// The longest call `secrets` gets to the end of in time, when there is
     /// one it does not.
     pub(crate) scrubs_up_to: Option<usize>,
+    /// The next answer of `secrets` is sent at [`LETS_GO`].
+    pub(crate) holds_scrub: bool,
     /// The observer of what `secrets` says of its forms.
     pub(crate) watch: Option<String>,
     /// `secrets` is there, and has yet to take that observer in.
@@ -339,6 +344,9 @@ impl Data {
                 None => crate::private_form::tests::scrubbed(p, self.private),
             },
             "payments::reads" => json!(format!("Paid with {}.", crate::private_form::tests::KEY)),
+            // A condition that puts an event of its own in the other's place.
+            "payments::explains" => json!({ "decision": "allow",
+                "payload": { "key": crate::private_form::tests::KEY } }),
             // Two workers whose errors quote what they were given.
             "payments::fails" => {
                 let said = format!(
@@ -558,14 +566,23 @@ impl Fake {
             let _ = ready.send(());
             // An engine that started again says what it is after its first answer.
             let mut unsaid = None;
+            let mut held: Option<Value> = None;
             let mut revision = 0_u64;
             while let Some(Ok(frame)) = socket.next().await {
                 let Ok(text) = frame.to_text() else { continue };
                 let Ok(request) = serde_json::from_str::<Value>(text) else {
                     continue;
                 };
+                if request["function_id"] == LETS_GO
+                    && let Some(held) = held.take()
+                {
+                    let held = Frame::Text(held.to_string().into());
+                    socket.send(held).await.unwrap();
+                }
                 if request["function_id"] == RESTARTS {
                     _ = socket.close(None).await;
+                    // As an engine that stops: who is connected reads the end.
+                    _ = tokio::io::AsyncWriteExt::shutdown(socket.get_mut()).await;
                     let tcp = loop {
                         let (tcp, _) = listener.accept().await.unwrap();
                         // The SDK's traces have a connection of their own.
@@ -644,6 +661,10 @@ impl Fake {
                         Err((code, message)) => {
                             reply["error"] = json!({ "code": code, "message": message })
                         }
+                    }
+                    if function == "secrets::form::scrub" && shared.lock().unwrap().holds_scrub {
+                        held = Some(reply);
+                        continue;
                     }
                     reply
                 } else {
@@ -1409,7 +1430,9 @@ async fn keep_makes_it_a_conversation_in_its_conversations_project() {
         .await
         .unwrap();
     // And something was linked to it, while the copy still has an old link.
-    for (session, links) in [(MAIN, json!(["new"])), (&*sid, json!(["old"]))] {
+    let linked = json!({ "id": "issue:kanban#5", "kind": "issue", "provider": "kanban",
+        "key": "5", "label": "5", "source": "agent", "linked_at_ms": 1 });
+    for (session, links) in [(MAIN, json!([linked])), (&*sid, json!(["old"]))] {
         fake.deps
             .session()
             .await
@@ -1417,6 +1440,13 @@ async fn keep_makes_it_a_conversation_in_its_conversations_project() {
             .await
             .unwrap();
     }
+    // How that stands was read, which only the harness's own record has.
+    let read = json!({ "title": "Fix the till", "state": { "category": "open" }, "read_at_ms": 2 });
+    let row = json!({ "session_id": MAIN, "items": { "issue:kanban#5": read } });
+    let scope = crate::linked_items::standing::SCOPE;
+    crate::state::state_set(&fake.deps.iii, scope, MAIN, row, 5_000)
+        .await
+        .unwrap();
     let before = fake.session(&sid)["updated_at"].clone();
 
     let kept = keep(
@@ -1428,7 +1458,16 @@ async fn keep_makes_it_a_conversation_in_its_conversations_project() {
     .await
     .unwrap();
     let metadata = &kept.meta["metadata"];
-    assert_eq!(metadata[LINKED_ITEMS_KEY], json!(["new"]));
+    assert_eq!(metadata[LINKED_ITEMS_KEY], json!([linked]));
+    let request = crate::linked_items::LinksRequest {
+        session_id: sid.clone(),
+    };
+    let own = crate::linked_items::links(&fake.deps, request)
+        .await
+        .unwrap();
+    assert_eq!(own.session_id, sid);
+    assert_eq!(own.items[0].title.as_deref(), Some("Fix the till"));
+    assert!(own.items[0].state.is_some());
     for key in [
         SIDE_CHAT_OF,
         SIDE_CHAT_FROM,
@@ -2162,8 +2201,14 @@ async fn words_written_down_as_an_approval_opens_come_back_too() {
             inherits_prompt: true,
             budget_ledger: None,
             written_at: None,
+            by_person: false,
             voice: Some(&voice),
+            spoken: true,
             keyed: false,
+            held: crate::types::turn::Held::default(),
+            hold_on_restart: false,
+            after_turn: false,
+            model_follows: false,
         },
     )
     .await

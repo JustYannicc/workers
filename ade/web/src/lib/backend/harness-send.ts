@@ -57,12 +57,24 @@ export interface HarnessSendOptions {
   thinking_level?: HarnessThinkingLevel
   /** Provider-native options, namespaced by provider id. */
   provider_options?: Record<string, unknown>
+  model_options?: Array<{ id: string; value: string | boolean }>
   /** The harness picks the model's lowest effort; exclusive with the two above. */
   reasoning?: 'lowest'
   output?: HarnessOutputContract
   functions?: HarnessFunctionPolicy
   /** Omitted/empty means all model-invocable skills; otherwise exact IDs. */
   skills?: string[]
+  /** The person's IANA time zone; an older harness ignores it. */
+  time_zone?: string
+  /** Still queued when the harness starts again, the message is held (`held`)
+   * instead of sent. Older harnesses ignore it. */
+  hold_on_restart?: boolean
+  /** While a turn runs, wait for its end instead of joining it. Older harnesses
+   * ignore it. */
+  after_turn?: boolean
+  /** Model, effort and speed are the conversation's: while the message waits,
+   * `harness::repick_queued` changes them. Older harnesses ignore it. */
+  model_follows?: boolean
   /** Tracing passthrough (session_id / message_id propagate as baggage). */
   metadata?: Record<string, unknown>
 }
@@ -205,6 +217,32 @@ export interface HarnessQueuedMessage {
    *  as one); `notification` an observer or system notice; `invoked-agent` a
    *  sub-agent's opening task. Absent on rows parked by an older harness. */
   channel?: HarnessDeliveryChannel
+  /** Held since a restart or a Stop: goes on with `harness::resume_queued` or the
+   *  person's next message. Absent from older harnesses. */
+  held?: boolean
+  /** Why. What waits for a `limit` is not released by the person's next message. */
+  held_for?: 'restart' | 'stop' | 'limit' | 'unconfirmed' | 'edit'
+  /** Its send asked to be held: a Stop leaves it in the queue. */
+  hold_on_restart?: boolean
+  /** It waits for the end of the turn, and gets one of its own. */
+  after_turn?: boolean
+  /** Its model and effort are the conversation's (`options.model_follows`). */
+  model_follows?: boolean
+  /** What its own turn runs on, in iii's loop. */
+  picks?: {
+    model: string
+    provider?: string
+    thinking_level?: string
+    provider_options?: Record<string, unknown>
+  }
+  /** The same in another harness. */
+  turn_opts?: { model?: string; provider?: string; thinking_level?: string }
+  /** It is a command, or starts a fresh session: nothing joins a turn past it. */
+  alone?: { compact?: boolean }
+  /** Set on words said aloud. */
+  voice?: unknown
+  /** What queued it (`parseMessageSender`); absent when nothing is known. */
+  sender?: unknown
   queued_at: number
 }
 
@@ -238,6 +276,8 @@ export interface HarnessStatusReport {
   armed_wakes?: HarnessActiveObserver[]
   /** Messages queued while a step streams, in arrival order. */
   queued?: HarnessQueuedMessage[]
+  /** Messages sent into a running turn of another harness, oldest first. */
+  steered?: { entry_id: string; state: string }[]
   result?: unknown
   result_error?: string | null
   /**
@@ -349,16 +389,40 @@ export async function stopTurn(
   return Boolean(res?.stopping)
 }
 
+/** The session waits to be notified: its completed turn is not the end. */
+export const isObserving = (status: HarnessStatusReport): boolean =>
+  status.observing ?? status.expects_wake ?? false
+
+const waiting = new Map<string, ReadonlySet<string>>()
+/** Which reading `waiting` is from, by session: answers can overtake. */
+const readings = new Map<string, number>()
+let readingCount = 0
+
+/** The messages that waited in the session when it was last asked. */
+export const lastQueued = (sessionId: string): ReadonlySet<string> =>
+  waiting.get(sessionId) ?? new Set()
+
 /**
  * Call `harness::status`: a point-in-time read of the session's turn
  * record. Returns `null` when no turn has ever run for the session.
  */
-export function getTurnStatus(
+export async function getTurnStatus(
   client: Pick<IiiClient, 'call'>,
   sessionId: string,
+  options?: { timeoutMs: number },
 ): Promise<HarnessStatusReport | null> {
-  return client.call<HarnessStatusReport | null>('harness::status', {
-    session_id: sessionId,
-    verbose: true,
-  })
+  readingCount += 1
+  const reading = readingCount
+  const status = await client.call<HarnessStatusReport | null>(
+    'harness::status',
+    { session_id: sessionId, verbose: true },
+    ...(options ? [options] : []),
+  )
+  if ((readings.get(sessionId) ?? 0) > reading) return status
+  readings.set(sessionId, reading)
+  const queued = status?.queued ?? []
+  if (queued.length > 0)
+    waiting.set(sessionId, new Set(queued.map(({ entry_id: id }) => id)))
+  else waiting.delete(sessionId)
+  return status
 }

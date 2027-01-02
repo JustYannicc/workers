@@ -1,7 +1,8 @@
 //! `session::delete-attachment` — remove one stored attachment that no
 //! transcript entry references (typically a chip removed from the composer
 //! before sending). Event-silent; also drops the attachment from the parked
-//! draft.
+//! draft, unless it is told to leave one that is in there. For an
+//! agent a file parked in the draft isn't there.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -13,11 +14,17 @@ use crate::error::SessionError;
 pub struct DeleteAttachmentRequest {
     pub session_id: String,
     pub attachment_id: String,
+    /// Delete nothing while the draft names the attachment. Without it the
+    /// attachment goes out of the draft, too. For a client that saved the
+    /// draft without it: somebody else may have put it back since.
+    #[serde(default)]
+    pub unless_in_draft: bool,
 }
 
 #[derive(Debug, Clone, Serialize, JsonSchema)]
 pub struct DeleteAttachmentResponse {
-    /// `false` when the attachment was already absent (a silent no-op).
+    /// `false` when the attachment was already absent (a silent no-op), or
+    /// when `unless_in_draft` kept it.
     pub deleted: bool,
 }
 
@@ -25,5 +32,11 @@ pub async fn handle(
     deps: &Deps,
     req: DeleteAttachmentRequest,
 ) -> Result<DeleteAttachmentResponse, SessionError> {
+    if deps
+        .withholds(&req.attachment_id, Some(&req.session_id))
+        .await?
+    {
+        return Ok(DeleteAttachmentResponse { deleted: false });
+    }
     deps.service.delete_attachment(req).await
 }

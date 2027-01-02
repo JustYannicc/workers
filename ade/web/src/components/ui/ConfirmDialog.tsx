@@ -17,9 +17,14 @@ export interface ConfirmDialogProps {
   title: string
   /** One or two plain sentences: what happens, and whether it can be undone. */
   description?: React.ReactNode
+  /** Choices that change what a yes does, under the description. */
+  choices?: React.ReactNode
   confirmLabel?: string
   cancelLabel?: string
-  /** `danger` paints the confirm control in `destructive` for destructive actions. */
+  /**
+   * `danger` paints the confirm control in `destructive` for destructive
+   * actions, and writes the question on it for whoever acts for a person.
+   */
   tone?: 'default' | 'danger'
   /**
    * The confirmed action. A promise keeps the dialog open while it runs
@@ -44,17 +49,28 @@ export interface ConfirmDialogProps {
   returnFocus?: 'always' | 'cancel'
 }
 
+const AGENT_CONFIRM = 'data-agent-confirm'
+
+/** What the confirm control does, in the words the dialog shows. */
+function sentence(title: string, description: HTMLElement | null): string {
+  // `innerText` keeps two paragraphs apart; jsdom has none.
+  const shown = description?.innerText ?? description?.textContent ?? ''
+  return `${title} ${shown}`.replace(/\s+/g, ' ').trim()
+}
+
 /**
  * The console's one confirmation, in place of `window.confirm`: the shadcn
- * dialog as an alert dialog, with a title, a short description, and the
- * actions on their own band. Nothing else goes in it. Cancel owns initial
- * focus; Escape, the close control, Cancel and a click outside all cancel.
+ * dialog as an alert dialog, with a title, a short description, at most a
+ * choice, and the actions on their own band. Nothing else goes in it. Cancel
+ * owns initial focus; Escape, the close control, Cancel and a click outside
+ * all cancel.
  */
 export function ConfirmDialog({
   open,
   onOpenChange,
   title,
   description,
+  choices,
   confirmLabel = 'Continue',
   cancelLabel = 'Cancel',
   tone = 'default',
@@ -65,6 +81,7 @@ export function ConfirmDialog({
   returnFocus = 'always',
 }: ConfirmDialogProps) {
   const cancelRef = React.useRef<HTMLButtonElement>(null)
+  const descriptionRef = React.useRef<HTMLParagraphElement>(null)
   const confirmedRef = React.useRef(false)
   const [busy, setBusy] = React.useState(false)
   const [ownError, setError] = React.useState<string | null>(null)
@@ -114,6 +131,7 @@ export function ConfirmDialog({
       }}
     >
       <DialogContent
+        data-iii-must-show="approval"
         role="alertdialog"
         aria-busy={busy || undefined}
         className="flex max-h-[85dvh] w-[calc(100%-24px)] max-w-[440px] flex-col gap-0 overflow-hidden p-0 font-inter sm:max-w-[440px]"
@@ -129,14 +147,22 @@ export function ConfirmDialog({
           tabIndex={0}
           className="min-h-0 overflow-y-auto overscroll-contain px-6 pt-6 pb-5 focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset focus-visible:outline-none"
         >
-          <DialogTitle className="break-words pr-8 text-base leading-6 font-semibold">
+          <DialogTitle
+            data-iii-must-show="approval"
+            className="break-words pr-8 text-base leading-6 font-semibold"
+          >
             {title}
           </DialogTitle>
           {description ? (
-            <DialogDescription className="mt-1.5 break-words text-sm leading-[22px]">
+            <DialogDescription
+              ref={descriptionRef}
+              data-iii-must-show="approval"
+              className="mt-1.5 break-words text-sm leading-[22px]"
+            >
               {description}
             </DialogDescription>
           ) : null}
+          {choices}
         </section>
         {/* Why the action failed stays in sight, above the actions, however
  far the text above is scrolled; on a very short screen it shrinks
@@ -144,6 +170,7 @@ export function ConfirmDialog({
         {error ? (
           <p
             role="alert"
+            data-iii-must-show="approval"
             // biome-ignore lint/a11y/noNoninteractiveTabindex: the error scrolls when long and must be reachable by keyboard
             tabIndex={0}
             className="max-h-[30dvh] min-h-0 overflow-y-auto px-6 pb-5 text-sm leading-[22px] break-words text-destructive focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset focus-visible:outline-none"
@@ -155,6 +182,7 @@ export function ConfirmDialog({
         <DialogFooter className="m-0 shrink-0 px-6 py-4">
           <Button
             ref={cancelRef}
+            data-iii-must-show="approval"
             size="lg"
             type="button"
             variant="secondary"
@@ -164,11 +192,26 @@ export function ConfirmDialog({
             {error ? 'Close' : cancelLabel}
           </Button>
           <Button
+            data-iii-must-show="approval"
             type="button"
             size="lg"
             variant={tone === 'danger' ? 'destructive' : 'default'}
+            // Read off the dialog once it is drawn: a description can be any
+            // element. Runs again on every render, so it follows a choice.
+            ref={(control) => {
+              if (tone !== 'danger') control?.removeAttribute(AGENT_CONFIRM)
+              else
+                control?.setAttribute(
+                  AGENT_CONFIRM,
+                  sentence(title, descriptionRef.current),
+                )
+            }}
             disabled={busy}
-            onClick={confirm}
+            onClick={(event) => {
+              // The second half of a double click meant what was here before.
+              if (tone === 'danger' && event.detail > 1) return
+              confirm()
+            }}
           >
             {busy && busyLabel
               ? busyLabel
@@ -199,6 +242,9 @@ export function useConfirm(): {
   dialog: React.ReactNode
 } {
   const [options, setOptions] = React.useState<ConfirmOptions | null>(null)
+  // Each question is a dialog of its own: one asked while the last still
+  // closes must not take over its focused confirm control.
+  const [question, setQuestion] = React.useState(0)
   const resolveRef = React.useRef<((confirmed: boolean) => void) | null>(null)
   const resolve = (confirmed: boolean) => {
     resolveRef.current?.(confirmed)
@@ -210,26 +256,31 @@ export function useConfirm(): {
         resolveRef.current?.(false)
         resolveRef.current = resolvePromise
         setOptions(next)
+        setQuestion((n) => n + 1)
       }),
     [],
   )
   React.useEffect(() => () => resolveRef.current?.(false), [])
   // ConfirmDialog closes (onOpenChange) before it reports the outcome, so
   // only onConfirm/onCancel settle the promise.
+  // The key counts among this one's dialogs, not among its neighbours.
   const dialog = (
-    <ConfirmDialog
-      open={options !== null}
-      onOpenChange={(open) => {
-        if (!open) setOptions(null)
-      }}
-      title={options?.title ?? ''}
-      description={options?.description}
-      confirmLabel={options?.confirmLabel}
-      cancelLabel={options?.cancelLabel}
-      tone={options?.tone}
-      onConfirm={() => resolve(true)}
-      onCancel={() => resolve(false)}
-    />
+    <>
+      <ConfirmDialog
+        key={question}
+        open={options !== null}
+        onOpenChange={(open) => {
+          if (!open) setOptions(null)
+        }}
+        title={options?.title ?? ''}
+        description={options?.description}
+        confirmLabel={options?.confirmLabel}
+        cancelLabel={options?.cancelLabel}
+        tone={options?.tone}
+        onConfirm={() => resolve(true)}
+        onCancel={() => resolve(false)}
+      />
+    </>
   )
   return { confirm, dialog }
 }

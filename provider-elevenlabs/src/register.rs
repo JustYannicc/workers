@@ -42,6 +42,8 @@ pub fn declaration() -> ProviderDeclaration {
         context_overflow_hint: None,
         credential_optional: None,
         locality: None,
+        supports_tool_choice: None,
+        runs_own_tools: Some(false),
         // A static slice so a fresh install has speech models to pick before
         // the first refresh; refresh_models replaces it with the live list.
         models: Some(static_models()),
@@ -239,6 +241,8 @@ pub async fn register_provider(iii: IIIClient) -> Result<(), Error> {
     // The observer outlives router restarts: it waits `pending` while
     // llm-router is down, and every router start's ready event reaches it.
     observe_router_ready(&iii, surface::ON_ROUTER_READY_ID);
+
+    tokio::spawn(crate::configuration::register(iii.clone()));
 
     // Boot declare, off the boot path (a missing router must not block boot).
     tokio::spawn(declare_and_refresh(iii, http));
