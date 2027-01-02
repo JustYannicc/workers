@@ -44,10 +44,10 @@ case "$*" in
     [ -s "$here/event" ] || exit 0
     cat "$here/event"
     exec sleep 60 ;;
-  "shell for p in /proc/"*)
+  "shell command -v pgrep "*)
     # Run the cleanup against files in the fixture. No process gets a signal.
     line=$(printf '%s' "$2" | sed "s#/proc/#$here/processes/#g; s#rm -f /data/local/tmp#rm -f $here#g; s#kill -TERM#echo >> $here/ended#g")
-    sh -c "$line" ;;
+    sh -c "pgrep() { ls '$here/processes' 2>/dev/null; }; $line" ;;
   "shell -T")
     while IFS= read -r line; do
       printf '%s\n' "$line" >> "$here/typed"

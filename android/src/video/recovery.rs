@@ -36,14 +36,16 @@ pub(super) async fn clear(path: &Path, adb: &Adb, port: u16) -> Result<(), Strin
     if start.mark() != mark {
         return Err(FAILED.into());
     }
-    // The class, the recorded start and the jar must all be ours.
+    // The class, the recorded start and the jar must all be ours. `pgrep` only
+    // names who to look at: going through every process takes seconds there.
     let file = start.file();
     let line = format!(
-        "for p in /proc/[0-9]*; do \
+        "command -v pgrep >/dev/null || exit 1; \
+         for n in $(pgrep -f com.genymobile.scrcpy.Server); do p=/proc/$n; \
          tr '\\000' '\\n' < \"$p/cmdline\" 2>/dev/null | grep -Fxq 'com.genymobile.scrcpy.Server' || continue; \
          tr '\\000' '\\n' < \"$p/cmdline\" 2>/dev/null | grep -Fxq '{mark}' || continue; \
          tr '\\000' '\\n' < \"$p/environ\" 2>/dev/null | grep -Fxq 'CLASSPATH={file}' || continue; \
-         kill -TERM \"${{p##*/}}\" 2>/dev/null || exit 1; done; rm -f {file}"
+         kill -TERM \"$n\" 2>/dev/null || exit 1; done; rm -f {file}"
     );
     timeout(
         Duration::from_secs(3),
