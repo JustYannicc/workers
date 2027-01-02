@@ -797,7 +797,7 @@ export function PreviewPane({
       className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-card ring-1 ring-card-edge"
     >
       {conversation ? (
-        <header className="shrink-0 border-b border-border px-4 pt-3.5 pb-3">
+        <header className="shrink-0 border-b border-row-line px-4 pt-3.5 pb-3">
           <div className="flex items-start gap-2">
             {onBack ? (
               <Tooltip>
@@ -1856,7 +1856,7 @@ export function ImportConversationsDialog({
           ) : null}
         </div>
 
-        <div className="@container flex min-h-0 flex-1 flex-col border-t border-border px-5 pt-3">
+        <div className="@container flex min-h-0 flex-1 flex-col border-t border-row-line px-5 pt-3">
           {error ? (
             <DiscoveryFailed
               error={error}
@@ -2061,7 +2061,7 @@ export function ImportConversationsDialog({
                   ))}
                 </section>
                 {discovery ? (
-                  <p className="flex h-8 shrink-0 items-center gap-1.5 border-t border-border px-3 font-inter text-xs text-ink-faint">
+                  <p className="flex h-8 shrink-0 items-center gap-1.5 border-t border-row-line px-3 font-inter text-xs text-ink-faint">
                     <Tooltip>
                       <TooltipTrigger
                         render={
@@ -2094,7 +2094,7 @@ export function ImportConversationsDialog({
                 ) : listedAgent &&
                   sessions?.status === 'ok' &&
                   sessions.truncated ? (
-                  <p className="flex h-8 shrink-0 items-center gap-1.5 border-t border-border px-3 font-inter text-xs text-ink-faint">
+                  <p className="flex h-8 shrink-0 items-center gap-1.5 border-t border-row-line px-3 font-inter text-xs text-ink-faint">
                     <Info className="size-4 shrink-0" aria-hidden />
                     {`${listedAgent.name} has more sessions than this list shows. Type a folder to narrow it.`}
                   </p>
@@ -2191,7 +2191,7 @@ export function ImportConversationsDialog({
           )}
         </div>
 
-        <div className="shrink-0 border-t border-border px-5 py-3.5">
+        <div className="shrink-0 border-t border-row-line px-5 py-3.5">
           <ImportFooter
             phase={phase}
             selectedCount={selectedIds.length}

@@ -633,7 +633,7 @@ export function AddProviderPanel({
           providerList
         )}
       </div>
-      <p className="shrink-0 border-t border-edge px-4 py-3 font-inter text-body text-pretty text-ink-faint">
+      <p className="shrink-0 border-t border-row-line px-4 py-3 font-inter text-body text-pretty text-ink-faint">
         Adds the provider as a worker in your project. Set its credentials once
         it&apos;s added.
       </p>

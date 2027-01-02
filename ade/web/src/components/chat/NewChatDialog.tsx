@@ -213,7 +213,7 @@ export function NewChatDialog({
         {/* Where: the project the chat works in, as a dropdown chip in the
  corner. The caret and the tooltip say it can be changed; the
  path lives in the tooltip so the chip stays one word wide. */}
-        <div className="flex h-12 items-center gap-2 border-b border-border pr-12 pl-2">
+        <div className="flex h-12 items-center gap-2 border-b border-row-line pr-12 pl-2">
           <DirectoryPicker
             value={workingDir}
             onChange={(dir) => {

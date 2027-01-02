@@ -508,7 +508,7 @@ export function AutocompactDialog({
               ) : models.rows.length === 0 ? (
                 <p className="text-xs text-ink-faint">{MODELS_EMPTY}</p>
               ) : (
-                <ul className="flex flex-col divide-y divide-border rounded-lg border border-border">
+                <ul className="flex flex-col divide-y divide-row-line rounded-lg border border-card-frame">
                   {models.rows.map((m) => (
                     <li
                       key={`${m.provider}:${m.model}`}
@@ -633,14 +633,14 @@ export function AutocompactDialog({
                 ) : null}
               </div>
               {overrides.rows.length === 0 ? null : narrow ? (
-                <ul className="flex flex-col gap-2">
+                <ul className="flex flex-col gap-group-sm">
                   {overrides.rows.map((row) => (
                     <li key={row.key}>
                       <Pressable
                         data-autocompact-override={row.key}
                         disabled={!rowOpens(row)}
                         onClick={() => openRow(row)}
-                        className="flex w-full flex-col gap-1 rounded-md border border-border px-3 py-2.5 text-left text-xs text-ink-faint enabled:hover:bg-surface-hover disabled:opacity-100"
+                        className="flex w-full flex-col gap-1 rounded-md border border-card-frame px-3 py-2.5 text-left text-xs text-ink-faint enabled:hover:bg-surface-hover disabled:opacity-100"
                       >
                         <span className="flex items-center gap-2 text-sm font-medium text-ink">
                           {row.project ? (

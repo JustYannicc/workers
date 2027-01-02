@@ -136,7 +136,7 @@ export function HarnessPicker({
                 ? 'min-h-11 gap-3 px-3 py-2'
                 : 'min-h-9 gap-2.5 px-2.5 py-1.5',
               active
-                ? 'bg-surface-selected hover:bg-surface-active'
+                ? 'bg-selected hover:bg-selected-hover selected-row-text'
                 : 'hover:bg-surface-hover disabled:hover:bg-transparent',
               entry.state === 'soon'
                 ? 'opacity-60 disabled:opacity-60'
@@ -156,7 +156,7 @@ export function HarnessPicker({
             <span className="flex min-w-0 flex-1 flex-col">
               <span
                 className={cn(
-                  'truncate text-ink',
+                  'truncate ink-row-ink weight-row',
                   sheet ? 'text-base' : 'text-sm leading-5',
                 )}
               >
@@ -174,7 +174,10 @@ export function HarnessPicker({
               </span>
             ) : null}
             {active ? (
-              <Check aria-hidden className="size-4 shrink-0 text-ink" />
+              <Check
+                aria-hidden
+                className="size-4 shrink-0 text-ink selected-tick"
+              />
             ) : null}
           </Pressable>
         )
@@ -208,7 +211,7 @@ export function HarnessPicker({
               {list}
               {/* The way to Settings stays under the list, like the folder
  sheet's Add folder. */}
-              <div className="mt-1 shrink-0 border-t border-border pt-1">
+              <div className="mt-1 shrink-0 border-t border-row-line pt-1">
                 <Pressable
                   onClick={manageHarnesses}
                   className="flex min-h-11 w-full items-center gap-3 rounded-md px-3 py-2 text-left text-base font-medium text-ink hover:bg-surface-hover"

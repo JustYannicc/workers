@@ -201,7 +201,7 @@ export function ProviderSettingsForm({
           </h3>
         </div>
 
-        <div className="divide-y divide-edge overflow-hidden rounded-xl bg-surface ring-1 ring-inset ring-edge">
+        <div className="divide-y divide-row-line overflow-hidden rounded-xl bg-surface ring-1 ring-inset ring-card-frame">
           {properties.api_url ? (
             <Field
               id={apiUrlId}

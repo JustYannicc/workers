@@ -109,8 +109,8 @@ export function ProjectAutocompactSection({
                   className={cn(
                     'inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium tabular-nums pointer-coarse:h-11',
                     selected
-                      ? 'bg-surface-selected text-ink ring-1 ring-ink-faint/40'
-                      : 'text-ink-faint ring-1 ring-border hover:bg-surface-hover hover:text-ink',
+                      ? 'bg-selected ink-selected-foreground weight-selected-medium ring-1 ring-ink-faint/40'
+                      : 'ink-row-ink-faint ring-1 ring-border hover:bg-surface-hover hover:text-ink',
                   )}
                 >
                   {formatTokens(preset)}

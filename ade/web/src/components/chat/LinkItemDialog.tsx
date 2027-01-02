@@ -69,7 +69,7 @@ function Preview({
   const pr = answer?.url === url ? answer.pr : null
   const state = pr && prState(pr)
   return (
-    <div className="flex min-w-0 items-center gap-2.5 rounded-lg border border-border px-3 py-2">
+    <div className="flex min-w-0 items-center gap-2.5 rounded-lg border border-card-frame px-3 py-2">
       <GitPullRequest aria-hidden className="size-4 shrink-0 text-ink-faint" />
       <div className="min-w-0 flex-1">
         {pr ? <p className="truncate text-sm">{pr.title}</p> : null}

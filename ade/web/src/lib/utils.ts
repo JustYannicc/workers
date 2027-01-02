@@ -31,11 +31,22 @@ const merge = createCn({
     },
     classGroups: {
       'font-size': [{ text: ['meta', 'body'] }],
-      'font-weight': ['weight-row', 'weight-nav-title'],
+      gap: ['gap-group-sm', 'gap-group-md'],
+      'font-weight': [
+        'weight-row',
+        'weight-row-medium',
+        'weight-selected',
+        'weight-selected-medium',
+        'weight-nav-title',
+      ],
       'text-color': [
         {
-          'ink-row': ['', 'ink', 'muted-foreground'],
-          'ink-selected': ['foreground', 'sidebar-accent-foreground'],
+          'ink-row': ['', 'ink', 'ink-faint', 'muted-foreground'],
+          'ink-selected': [
+            'foreground',
+            'muted-foreground',
+            'sidebar-accent-foreground',
+          ],
         },
       ],
     },

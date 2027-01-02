@@ -145,7 +145,7 @@ function NoProjectRow({
     <div
       className={cn(
         'flex min-w-0 items-center gap-1 rounded-md pr-1 hover:bg-surface-hover',
-        selected && 'bg-surface-selected hover:bg-surface-active',
+        selected && 'bg-selected hover:bg-selected-hover selected-row-text',
       )}
     >
       <Pressable
@@ -155,14 +155,17 @@ function NoProjectRow({
         className="flex min-h-11 min-w-0 flex-1 items-center gap-3 rounded-md px-3 py-2 text-left md:min-h-8 md:gap-2 md:px-2 md:py-1"
       >
         <FolderX aria-hidden className="size-4 shrink-0 text-ink-faint" />
-        <span className="min-w-0 truncate font-inter text-base font-medium text-ink md:text-sm">
+        <span className="min-w-0 truncate font-inter text-base weight-row-medium ink-row-ink md:text-sm">
           {NO_PROJECT_LABEL}
         </span>
       </Pressable>
       {/* The check's column is kept on every row, so the actions line up. */}
       <span className="flex size-8 shrink-0 items-center justify-center md:size-7">
         {selected ? (
-          <Check className="size-4 shrink-0 text-ink" aria-hidden />
+          <Check
+            className="size-4 shrink-0 text-ink selected-tick"
+            aria-hidden
+          />
         ) : null}
       </span>
     </div>
@@ -265,7 +268,7 @@ function ProjectRow({
     <div
       className={cn(
         'group flex min-w-0 items-center gap-1 rounded-md pr-1 hover:bg-surface-hover',
-        selected && 'bg-surface-selected hover:bg-surface-active',
+        selected && 'bg-selected hover:bg-selected-hover selected-row-text',
       )}
     >
       <Pressable
@@ -277,7 +280,7 @@ function ProjectRow({
       >
         <FolderGlyph />
         <span className="flex min-w-0 flex-1 items-baseline gap-2 font-inter text-base md:text-sm">
-          <span className="min-w-0 truncate font-medium text-ink">
+          <span className="min-w-0 truncate weight-row-medium ink-row-ink">
             {project.name}
           </span>
           {hint ? (
@@ -329,7 +332,10 @@ function ProjectRow({
       {/* The check's column is kept on every row, so the actions line up. */}
       <span className="flex size-8 shrink-0 items-center justify-center md:size-7">
         {selected ? (
-          <Check className="size-4 shrink-0 text-ink" aria-hidden />
+          <Check
+            className="size-4 shrink-0 text-ink selected-tick"
+            aria-hidden
+          />
         ) : null}
       </span>
     </div>
@@ -716,7 +722,7 @@ export function DirectoryPicker({
               className={cn(
                 'min-h-12 flex-1 rounded-sm px-3 py-2 md:min-h-7 md:py-1',
                 view !== 'worktrees'
-                  ? 'bg-panel-raised text-ink ring-1 ring-edge'
+                  ? 'bg-panel-raised ink-selected-foreground weight-selected ring-1 ring-selected-edge'
                   : 'text-ink-faint hover:bg-surface-active hover:text-ink',
               )}
             >
@@ -729,7 +735,7 @@ export function DirectoryPicker({
               className={cn(
                 'min-h-12 flex-1 rounded-sm px-3 py-2 md:min-h-7 md:py-1',
                 view === 'worktrees'
-                  ? 'bg-panel-raised text-ink ring-1 ring-edge'
+                  ? 'bg-panel-raised ink-selected-foreground weight-selected ring-1 ring-selected-edge'
                   : 'text-ink-faint hover:bg-surface-active hover:text-ink',
               )}
             >
@@ -981,7 +987,7 @@ export function DirectoryPicker({
         )}
         {/* Add folder stays under the list, never scrolling away with it. */}
         {view === 'projects' && (
-          <div className="mx-4 mt-1 shrink-0 border-t border-border pt-1 md:mx-0">
+          <div className="mx-4 mt-1 shrink-0 border-t border-row-line pt-1 md:mx-0">
             <Pressable
               onClick={addProject}
               className="flex min-h-11 w-full items-center gap-3 rounded-md px-3 py-2 text-left font-inter text-base font-medium text-ink hover:bg-surface-hover md:min-h-8 md:gap-2 md:px-2 md:py-1 md:text-sm"

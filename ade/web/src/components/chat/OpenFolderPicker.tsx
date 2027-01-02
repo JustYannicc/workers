@@ -733,7 +733,7 @@ export function OpenFolderPicker({
           id="add-project-list"
           role="listbox"
           aria-label="Folders"
-          className="mx-3 mb-3 min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-lg border border-border p-1"
+          className="mx-3 mb-3 min-h-0 flex-1 overflow-y-auto overscroll-contain rounded-lg border border-card-frame p-1"
         >
           {newFolder !== null && dir ? (
             <form
@@ -844,7 +844,7 @@ export function OpenFolderPicker({
         </div>
 
         {/* The decision: exactly which folder, then Cancel / Add. */}
-        <div className="flex shrink-0 items-center gap-3 border-t border-border bg-muted/40 px-5 py-3">
+        <div className="flex shrink-0 items-center gap-3 border-t border-row-line bg-muted/40 px-5 py-3">
           <span className="flex min-w-0 flex-1 items-center gap-2 text-sm text-muted-foreground">
             {target ? (
               <>

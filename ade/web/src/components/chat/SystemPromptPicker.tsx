@@ -115,7 +115,7 @@ export function SystemPromptPickerPanel({
     <div className="min-h-0 flex-1 overflow-y-auto px-3 pb-1">
       <fieldset
         disabled={disabled}
-        className="divide-y divide-edge overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-edge"
+        className="divide-y divide-row-line overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-card-frame"
       >
         <legend className="sr-only">System prompt</legend>
         {options.map((option) => {
@@ -124,8 +124,9 @@ export function SystemPromptPickerPanel({
             <label
               key={option.value}
               className={cn(
-                'flex min-h-14 w-full min-w-0 cursor-pointer items-center gap-3 px-3 py-2 text-left font-inter text-base text-ink hover:bg-surface-hover has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-inset has-[:focus-visible]:ring-ring/50',
-                selected && 'bg-surface-selected hover:bg-surface-active',
+                'flex min-h-14 w-full min-w-0 cursor-pointer items-center gap-3 px-3 py-2 text-left font-inter text-base ink-row-ink hover:bg-surface-hover has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-inset has-[:focus-visible]:ring-ring/50',
+                selected &&
+                  'bg-selected hover:bg-selected-hover selected-row-text',
                 disabled && 'pointer-events-none opacity-40',
               )}
             >
@@ -139,7 +140,9 @@ export function SystemPromptPickerPanel({
                 className="sr-only"
               />
               <span className="flex min-w-0 flex-1 flex-col">
-                <span className="truncate font-medium">{option.label}</span>
+                <span className="truncate weight-row-medium">
+                  {option.label}
+                </span>
                 {option.description ? (
                   <span className="truncate text-sm leading-relaxed text-ink-faint">
                     {option.description}
@@ -147,7 +150,10 @@ export function SystemPromptPickerPanel({
                 ) : null}
               </span>
               {selected ? (
-                <Check className="size-5 shrink-0 text-ink" aria-hidden />
+                <Check
+                  className="size-5 shrink-0 text-ink selected-tick"
+                  aria-hidden
+                />
               ) : null}
             </label>
           )

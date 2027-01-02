@@ -574,7 +574,7 @@ function SelectSheetPanel<T extends string>({
           <fieldset
             disabled={disabled}
             {...part('sheet.list')}
-            className="divide-y divide-row-line overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-edge"
+            className="divide-y divide-row-line overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-card-frame"
           >
             <legend className="sr-only">{label}</legend>
             {optionRow(emptyOption)}
@@ -590,7 +590,7 @@ function SelectSheetPanel<T extends string>({
             </legend>
             <div
               {...part('sheet.list')}
-              className="divide-y divide-row-line overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-edge"
+              className="divide-y divide-row-line overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-card-frame"
             >
               {group.options.map((option) => optionRow(option))}
             </div>
@@ -604,7 +604,7 @@ function SelectSheetPanel<T extends string>({
     <fieldset
       disabled={disabled}
       {...part('sheet.list')}
-      className="divide-y divide-row-line overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-edge"
+      className="divide-y divide-row-line overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-card-frame"
     >
       <legend className="sr-only">{label}</legend>
       {allowEmpty ? optionRow(emptyOption) : null}

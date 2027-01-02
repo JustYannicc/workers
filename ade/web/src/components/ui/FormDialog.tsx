@@ -84,7 +84,10 @@ export function PanelDialogHeader({
 }: ComponentProps<typeof DialogHeader>) {
   return (
     <DialogHeader
-      className={cn('gap-3 border-b border-border px-5 py-4 pr-14', className)}
+      className={cn(
+        'gap-3 border-b border-row-line px-5 py-4 pr-14',
+        className,
+      )}
       {...props}
     />
   )

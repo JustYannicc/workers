@@ -561,13 +561,13 @@ export function AgentProfilePicker({
         )}
       >
         {agentProfile && !selected ? (
-          <div className="flex items-center gap-3 rounded-lg border border-border bg-surface-hover px-2.5 py-2.5">
+          <div className="flex items-center gap-3 rounded-lg border border-selected-edge bg-surface-hover px-2.5 py-2.5">
             <AgentProfileIcon id={agentProfile.id} icon={agentProfile.icon} />
-            <span className="min-w-0 flex-1 truncate text-body leading-5 font-medium text-ink">
+            <span className="min-w-0 flex-1 truncate text-body leading-5 weight-selected-medium ink-selected-foreground">
               {agentProfile.name}
             </span>
             <span className="flex h-5 shrink-0 items-center">
-              <Check aria-hidden className="size-4 text-ink" />
+              <Check aria-hidden className="size-4 text-ink selected-tick" />
             </span>
           </div>
         ) : null}
@@ -611,7 +611,7 @@ export function AgentProfilePicker({
                       'flex w-full items-center gap-3 rounded-lg border px-2.5 py-2.5 text-left transition-colors duration-100 disabled:cursor-default disabled:opacity-100',
                       update && (active ? 'pr-12' : 'pr-10'),
                       active
-                        ? 'border-border bg-surface-selected hover:bg-surface-active'
+                        ? 'border-selected-edge bg-selected hover:bg-selected-hover selected-row-text'
                         : 'border-transparent hover:bg-surface-hover disabled:hover:bg-transparent',
                     )}
                     onClick={() => {
@@ -628,7 +628,7 @@ export function AgentProfilePicker({
                     <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                       <span
                         className={cn(
-                          'truncate font-medium text-ink',
+                          'truncate weight-row-medium ink-row-ink',
                           nameText(sheet),
                         )}
                       >
@@ -664,7 +664,7 @@ export function AgentProfilePicker({
                       <Check
                         aria-hidden
                         className={cn(
-                          'size-4 text-ink transition-opacity duration-100',
+                          'size-4 text-ink selected-tick transition-opacity duration-100',
                           active ? 'opacity-100' : 'opacity-0',
                         )}
                       />
@@ -725,7 +725,7 @@ export function AgentProfilePicker({
       <div
         className={cn(
           'flex shrink-0 items-center justify-between gap-2 border-t px-2 py-2',
-          sheet ? 'border-border px-3 pt-2 pb-0' : 'border-popover-edge',
+          sheet ? 'border-row-line px-3 pt-2 pb-0' : 'border-popover-edge',
         )}
       >
         <Button

@@ -266,14 +266,14 @@ function ProjectsTab({
         <p className="text-xs text-ink-faint">{PROJECTS_HINT}</p>
       </div>
       {narrow ? (
-        <ul className="flex flex-col gap-2">
+        <ul className="flex flex-col gap-group-sm">
           {rows.map((row) => (
             <li key={row.key}>
               <Pressable
                 data-project-account-row={row.key}
                 disabled={!row.project}
                 onClick={() => row.project && onOpenProject(row.project)}
-                className="flex w-full flex-col gap-1 rounded-md border border-border px-3 py-2.5 text-left text-xs text-ink-faint enabled:hover:bg-surface-hover disabled:opacity-100"
+                className="flex w-full flex-col gap-1 rounded-md border border-card-frame px-3 py-2.5 text-left text-xs text-ink-faint enabled:hover:bg-surface-hover disabled:opacity-100"
               >
                 <span className="flex items-center gap-2 text-sm font-medium text-ink">
                   {row.project ? (

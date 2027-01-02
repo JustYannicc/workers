@@ -145,7 +145,7 @@ export function SheetMenuGroup({ children, className }: SheetMenuGroupProps) {
     <div
       {...part('sheet.list')}
       className={cn(
-        'divide-y divide-row-line overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-edge',
+        'divide-y divide-row-line overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-card-frame',
         className,
       )}
     >
@@ -230,7 +230,7 @@ export function SheetOptionList<Value extends string>({
     <div
       {...part('sheet.list')}
       className={cn(
-        'divide-y divide-row-line overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-edge',
+        'divide-y divide-row-line overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-card-frame',
         className,
       )}
     >

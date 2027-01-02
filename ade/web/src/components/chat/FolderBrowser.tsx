@@ -434,7 +434,7 @@ export function FolderBrowser({
         ref={bodyRef}
         className={cn(
           'flex min-h-0 min-w-0 flex-1',
-          wide && 'border-t border-border',
+          wide && 'border-t border-row-line',
         )}
       >
         {trail.slice(0, -1).map((dir, index) => {
@@ -442,7 +442,7 @@ export function FolderBrowser({
           return (
             <div
               key={dir}
-              className="w-56 shrink-0 space-y-px overflow-y-auto overscroll-contain border-r border-border p-1.5"
+              className="w-56 shrink-0 space-y-px overflow-y-auto overscroll-contain border-r border-row-line p-1.5"
             >
               {(listings[dir]?.dirs ?? []).map((e) => (
                 <Pressable
@@ -457,8 +457,8 @@ export function FolderBrowser({
                   className={cn(
                     rowClass,
                     e.path === open
-                      ? 'bg-surface-selected text-foreground hover:bg-surface-active'
-                      : 'text-muted-foreground hover:bg-surface-hover hover:text-foreground',
+                      ? 'bg-selected ink-selected-foreground weight-selected hover:bg-selected-hover'
+                      : 'ink-row-muted-foreground hover:bg-surface-hover hover:text-foreground',
                   )}
                 >
                   <FolderGlyph />
@@ -574,7 +574,7 @@ export function FolderBrowser({
  right. The same bar the shadcn dialog footer draws. */}
       <div
         className={cn(
-          'flex shrink-0 items-center gap-3 border-t border-border bg-muted/50',
+          'flex shrink-0 items-center gap-3 border-t border-row-line bg-muted/50',
           wide
             ? 'px-4 py-3'
             : 'px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]',

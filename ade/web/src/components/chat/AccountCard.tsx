@@ -149,7 +149,7 @@ export function AccountSplitSection({ split }: { split: AccountSplit | null }) {
   return (
     <div
       data-account-split=""
-      className="flex flex-col gap-1.5 border-t border-border pt-2.5"
+      className="flex flex-col gap-1.5 border-t border-row-line pt-2.5"
     >
       {view.items.length > 0 ? (
         <>

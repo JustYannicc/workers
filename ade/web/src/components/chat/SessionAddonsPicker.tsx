@@ -55,7 +55,7 @@ export function SessionAddonsPickerPanel({
     <div className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto px-3 pb-1">
       <fieldset
         disabled={disabled}
-        className="w-full min-w-0 max-w-full divide-y divide-edge overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-edge"
+        className="w-full min-w-0 max-w-full divide-y divide-row-line overflow-hidden rounded-lg bg-surface ring-1 ring-inset ring-card-frame"
       >
         <legend className="sr-only">Session skills</legend>
         <Pressable
@@ -63,14 +63,17 @@ export function SessionAddonsPickerPanel({
           disabled={disabled}
           onClick={onClear}
           className={cn(
-            'flex min-h-14 w-full min-w-0 items-center gap-3 px-3 py-2 text-left font-inter text-base text-ink hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40',
+            'flex min-h-14 w-full min-w-0 items-center gap-3 px-3 py-2 text-left font-inter text-base ink-row-ink hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40',
             selected.size === 0 &&
-              'bg-surface-selected hover:bg-surface-active',
+              'bg-selected hover:bg-selected-hover selected-row-text',
           )}
         >
-          <span className="min-w-0 flex-1 font-medium">All skills</span>
+          <span className="min-w-0 flex-1 weight-row-medium">All skills</span>
           {selected.size === 0 ? (
-            <Check className="size-5 shrink-0 text-ink" aria-hidden />
+            <Check
+              className="size-5 shrink-0 text-ink selected-tick"
+              aria-hidden
+            />
           ) : null}
         </Pressable>
 
@@ -92,12 +95,15 @@ export function SessionAddonsPickerPanel({
                 disabled={disabled}
                 onClick={() => onToggle(entry.name)}
                 className={cn(
-                  'flex min-h-14 w-full min-w-0 items-center gap-3 px-3 py-2 text-left font-inter text-base text-ink hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40',
-                  checked && 'bg-surface-selected hover:bg-surface-active',
+                  'flex min-h-14 w-full min-w-0 items-center gap-3 px-3 py-2 text-left font-inter text-base ink-row-ink hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-40',
+                  checked &&
+                    'bg-selected hover:bg-selected-hover selected-row-text',
                 )}
               >
                 <span className="flex min-w-0 flex-1 flex-col overflow-hidden">
-                  <span className="truncate font-medium">{entry.name}</span>
+                  <span className="truncate weight-row-medium">
+                    {entry.name}
+                  </span>
                   {entry.description ? (
                     <span className="truncate text-sm leading-relaxed text-ink-faint">
                       {entry.description}
@@ -105,7 +111,10 @@ export function SessionAddonsPickerPanel({
                   ) : null}
                 </span>
                 {checked ? (
-                  <Check className="size-5 shrink-0 text-ink" aria-hidden />
+                  <Check
+                    className="size-5 shrink-0 text-ink selected-tick"
+                    aria-hidden
+                  />
                 ) : null}
               </Pressable>
             )
