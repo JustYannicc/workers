@@ -7,7 +7,7 @@ use identity_oidc::functions::{Ctx, SIGN_IN_ID, TOKEN_ID, VERIFY_ID, register};
 async fn every_public_function_has_a_title() {
     let functions = iii_function_titles::registered(async |iii| {
         let ctx = Ctx::new(Err("no settings".into()), "ties.json".into()).unwrap();
-        register(&iii, &Arc::new(ctx));
+        register(&iii, &Arc::new(ctx), &Default::default());
     })
     .await;
     for id in [VERIFY_ID, TOKEN_ID, SIGN_IN_ID] {
