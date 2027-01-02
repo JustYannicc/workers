@@ -1,7 +1,7 @@
-import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
+import * as Primitive from '@ui-sdk/react/dialog'
 import { ImageOff, Maximize, X, ZoomIn, ZoomOut } from '@iii-workers/icons'
 import * as React from 'react'
-import { PortalScope } from '@/lib/ui-scope'
+import { ModalChildren, PopupPortal } from '@/lib/popup'
 import { cn } from '@/lib/utils'
 import { IconButton } from './IconButton'
 import {
@@ -103,43 +103,26 @@ export function ImageViewer({
   unavailableReason,
   actions,
 }: ImageViewerProps) {
-  const openerRef = React.useRef<HTMLElement | null>(null)
-  const popupRef = React.useRef<HTMLDivElement>(null)
-  React.useLayoutEffect(() => {
-    if (open) {
-      const active = document.activeElement
-      openerRef.current = active instanceof HTMLElement ? active : null
-    }
-  }, [open])
   return (
-    <DialogPrimitive.Root
+    <Primitive.Dialog
       open={open}
       onOpenChange={(next) => onOpenChange(next)}
     >
-      <DialogPrimitive.Portal>
-        <PortalScope>
-          <DialogPrimitive.Backdrop className="iii-ui-motion-overlay fixed inset-0 z-50 bg-scrim-strong" />
-          <DialogPrimitive.Popup
-            ref={popupRef}
+      <PopupPortal>
+          <Primitive.DialogBackdrop className="iii-ui-motion-overlay fixed inset-0 z-50 bg-scrim-strong" />
+          <Primitive.DialogContent
             className="iii-ui-motion-panel fixed inset-0 z-50 flex flex-col font-sans text-ink focus-visible:outline-none"
             // The stage, not the first button, takes focus as the viewer opens;
             // the control that opened it gets focus back when it closes.
-            initialFocus={() =>
-              popupRef.current?.querySelector<HTMLElement>(
-                '[data-image-viewer-root]',
-              ) ?? null
-            }
-            finalFocus={() => {
-              const opener = openerRef.current
-              return opener?.isConnected ? opener : null
-            }}
+            initialFocus="[data-image-viewer-root]"
           >
-            <DialogPrimitive.Title className="sr-only">
+            <ModalChildren>
+            <Primitive.DialogTitle className="sr-only">
               {title ? `Image viewer: ${title}` : 'Image viewer'}
-            </DialogPrimitive.Title>
-            <DialogPrimitive.Description className="sr-only">
+            </Primitive.DialogTitle>
+            <Primitive.DialogDescription className="sr-only">
               {alt}
-            </DialogPrimitive.Description>
+            </Primitive.DialogDescription>
             <Stage
               src={src ?? null}
               alt={alt}
@@ -149,10 +132,10 @@ export function ImageViewer({
               actions={actions}
               onClose={() => onOpenChange(false)}
             />
-          </DialogPrimitive.Popup>
-        </PortalScope>
-      </DialogPrimitive.Portal>
-    </DialogPrimitive.Root>
+            </ModalChildren>
+          </Primitive.DialogContent>
+        </PopupPortal>
+    </Primitive.Dialog>
   )
 }
 

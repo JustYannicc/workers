@@ -428,3 +428,13 @@ test.describe('phone sheet', () => {
     await expect(trigger).toBeFocused()
   })
 })
+
+test('the image viewer focuses its stage even for an unavailable picture', async ({ page }) => {
+  await open(page, 'picture')
+  await press(page, 'Tab', 'Enter')
+  const viewer = page.getByRole('dialog', { name: 'Image viewer: Garden' })
+  await expect(viewer.locator('[data-image-viewer-root]')).toBeFocused()
+  await press(page, 'Escape')
+  await expect(viewer).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Show picture' })).toBeFocused()
+})

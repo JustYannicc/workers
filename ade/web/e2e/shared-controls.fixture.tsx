@@ -30,6 +30,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '../src/components/ui/DropdownMenu'
+import { ImageViewer } from '../src/components/ui/ImageViewer'
 import { SegmentedControl } from '../src/components/ui/ModeToggle'
 import { SearchField } from '../src/components/ui/SearchField'
 import { Select } from '../src/components/ui/Select'
@@ -98,6 +99,16 @@ function Rename() {
   )
 }
 
+function Picture() {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <Button onClick={() => setOpen(true)}>Show picture</Button>
+      <ImageViewer open={open} onOpenChange={setOpen} alt="Photo" title="Garden" src={null} />
+    </>
+  )
+}
+
 function View() {
   const [view, setView] = useState('list')
   return (
@@ -135,6 +146,7 @@ const CONTROLS: Record<string, ReactNode> = {
       </DropdownMenuContent>
     </DropdownMenu>
   ),
+  picture: <Picture />,
   phoneSheet: (
     <BottomSheet>
       <BottomSheetTrigger>Show settings</BottomSheetTrigger>
