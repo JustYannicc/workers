@@ -44,6 +44,7 @@ import {
 } from '@/lib/pinned-models'
 import { accountOf, ProviderAccountsProvider } from '@/lib/provider-accounts'
 import { connectionKindOf } from '@/lib/provider-connection'
+import { revealListItem } from '@/lib/list-scroll'
 import { saveLastModel, saveLastThinkingLevel } from '@/lib/storage'
 import { playUiSound } from '@/lib/ui-sounds'
 import { cn } from '@/lib/utils'
@@ -1126,7 +1127,7 @@ export function ModelPickerPanel({
     if (!activeId) return
     listRef.current
       ?.querySelector(`[data-model-option="${CSS.escape(activeId)}"]`)
-      ?.scrollIntoView({ block: 'nearest' })
+      ?.scrollIntoView(revealListItem)
   }, [activeId])
 
   const onFilterKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
