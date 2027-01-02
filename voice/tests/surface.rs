@@ -178,7 +178,7 @@ fn a_clean_up_answers_what_the_end_of_a_dictation_does() {
     );
     assert_eq!(answers["required"], serde_json::json!(["text"]));
     let stop = schema(&of("voice::dictation::stop").response_schema);
-    assert_eq!(stop["properties"]["dictionary_changed"]["type"], "boolean");
+    assert!(stop["properties"]["dictionary_change"].is_object());
     for field in fields {
         let kind = |schema: &serde_json::Value| {
             let field = &schema["properties"][&field];

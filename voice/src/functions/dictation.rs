@@ -192,9 +192,10 @@ pub struct StopResponse {
     /// for this session's second passes. Absent when none answered with text.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub final_models: Vec<String>,
-    /// The dictionary changed at least one word before clean-up.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub dictionary_changed: bool,
+    /// The dictionary changed at least one word before clean-up: `active` by entries
+    /// with that status alone, `unmarked` by one without a status as well.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dictionary_change: Option<crate::dictionary::Change>,
     /// The recognizer's text, with the dictionary's replacements, before the
     /// clean-up pass; absent when the pass did not run or changed nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -225,7 +226,7 @@ pub async fn stop(state: &AppState, req: StopRequest) -> Result<StopResponse, St
     let reason = if req.discard { "discarded" } else { "stopped" };
     let Written {
         transcript,
-        dictionary_changed,
+        dictionary_change,
         final_models,
         error,
         problem,
@@ -253,7 +254,7 @@ pub async fn stop(state: &AppState, req: StopRequest) -> Result<StopResponse, St
         segments: transcript.segments,
         duration_secs: transcript.duration_secs,
         final_models,
-        dictionary_changed,
+        dictionary_change,
         raw_text: cleaned.raw_text,
         cleanup_model: cleaned.cleanup_model,
         cleanup_error: cleaned.cleanup_error,

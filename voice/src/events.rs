@@ -95,9 +95,9 @@ pub struct TranscriptEvent {
     /// it has seen.
     pub seq: u64,
     pub kind: TranscriptKind,
-    /// Whether the dictionary changed any words of this dictation so far.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub dictionary_changed: bool,
+    /// The dictionary changed words of this dictation so far, and by whose entries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dictionary_change: Option<crate::dictionary::Change>,
     pub text: String,
     /// Index of the segment this event belongs to.
     pub segment: u32,
@@ -460,7 +460,7 @@ mod tests {
             session_id: "d_1".into(),
             seq: 3,
             kind: TranscriptKind::Final,
-            dictionary_changed: false,
+            dictionary_change: None,
             text: "hello".into(),
             segment: 0,
             timestamp_ms: 7,
@@ -469,7 +469,7 @@ mod tests {
             began: Some(Instant::now()),
         };
         let value = serde_json::to_value(&event).unwrap();
-        assert!(value.get("dictionary_changed").is_none());
+        assert!(value.get("dictionary_change").is_none());
         let back: TranscriptEvent = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(serde_json::to_value(&back).unwrap(), value);
     }

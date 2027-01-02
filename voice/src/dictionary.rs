@@ -13,12 +13,14 @@
 //! Matching follows one rule wherever the list is applied: case-insensitive,
 //! whole words, the longest match first. Only active entries apply.
 
+use std::cell::Cell;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde::Deserialize;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 mod matching;
@@ -132,6 +134,19 @@ impl Entry {
     }
 }
 
+/// Whose entries changed the words of a dictation. In this order, so that the
+/// greater of two stands for both.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Change {
+    /// Only entries whose status says `active`.
+    Active,
+    /// One without a status as well: it applies, but nobody said so by name.
+    Unmarked,
+}
+
 /// The active entries of one fetched list.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Dictionary {
@@ -220,9 +235,19 @@ impl Dictionary {
 
     /// Fix what a recogniser misheard: every `replaces` form becomes its
     /// word. Applies to every active entry, whatever its language.
-    pub fn replace(&self, text: &str) -> String {
-        self.replacements
-            .replace(text, |id| self.entries[id].word.trim())
+    pub fn replace(&self, text: &str) -> (String, Option<Change>) {
+        let change = Cell::new(None);
+        let replaced = self.replacements.replace(text, |id| {
+            let entry = &self.entries[id];
+            let by = match entry.status {
+                Some(_) => Change::Active,
+                None => Change::Unmarked,
+            };
+            change.set(change.get().max(Some(by)));
+            entry.word.trim()
+        });
+        let change = change.get().filter(|_| replaced != text);
+        (replaced, change)
     }
 
     /// Respell words for a voice: every word with a `say.respell` becomes
@@ -364,7 +389,7 @@ mod tests {
         entries.push(json!({"word":"outside","replaces":"test"}));
         let d = Dictionary::from_reply(&Value::Array(entries)).unwrap();
         assert_eq!(d.entries.len(), MAX_ENTRIES);
-        assert_eq!(d.replace("test"), "test");
+        assert_eq!(d.replace("test").0, "test");
         let d = Dictionary::new(vec![
             Entry {
                 word: "first".into(),
@@ -384,8 +409,33 @@ mod tests {
     #[test]
     fn only_active_entries_are_kept() {
         let d = dict();
-        assert_eq!(d.replace("a draught beer"), "a draught beer");
+        assert_eq!(d.replace("a draught beer").0, "a draught beer");
         assert!(!d.hints(None).unwrap().contains("draft"));
+    }
+
+    #[test]
+    fn a_change_says_whether_every_entry_was_active_by_name() {
+        let entry = |word: &str, form: &str, status: Option<&str>| Entry {
+            word: word.into(),
+            replaces: vec![form.into()],
+            status: status.map(Into::into),
+            ..Entry::default()
+        };
+        let d = Dictionary::new(vec![
+            entry("Mira", "mirror", Some("Active")),
+            entry("Otto", "auto", None),
+            entry("Lena", "lane a", Some("pending")),
+        ]);
+        for (said, written, change) in [
+            ("ask mirror", "ask Mira", Some(Change::Active)),
+            ("ask auto", "ask Otto", Some(Change::Unmarked)),
+            ("auto and mirror", "Otto and Mira", Some(Change::Unmarked)),
+            ("mirror and auto", "Mira and Otto", Some(Change::Unmarked)),
+            ("ask lane a", "ask lane a", None),
+            ("ask Mira", "ask Mira", None),
+        ] {
+            assert_eq!(d.replace(said), (written.into(), change), "{said}");
+        }
     }
 
     #[test]
@@ -408,15 +458,15 @@ mod tests {
             },
         ]);
         assert_eq!(
-            d.replace("Triple I runs in New Yolk."),
+            d.replace("Triple I runs in New Yolk.").0,
             "iii runs in New York."
         );
-        assert_eq!(d.replace("triple checks"), "iii checks");
-        assert_eq!(d.replace("tripled"), "tripled");
-        assert_eq!(d.replace("new yolks"), "new yolks");
-        assert_eq!(d.replace("triple,triple"), "iii,iii");
-        assert_eq!(d.replace("(new\nyolk)"), "(New York)");
-        assert_eq!(d.replace("ÄRGA!"), "Ärger!");
+        assert_eq!(d.replace("triple checks").0, "iii checks");
+        assert_eq!(d.replace("tripled").0, "tripled");
+        assert_eq!(d.replace("new yolks").0, "new yolks");
+        assert_eq!(d.replace("triple,triple").0, "iii,iii");
+        assert_eq!(d.replace("(new\nyolk)").0, "(New York)");
+        assert_eq!(d.replace("ÄRGA!").0, "Ärger!");
     }
 
     #[test]
@@ -426,7 +476,7 @@ mod tests {
             {"word":"ΚΌΣΜΟΣ", "say":{"respell":"kosmos"}}
         ]))
         .unwrap();
-        assert_eq!(d.replace("ΚΌΣΜΟΣ κόσμος κόσμοσ"), "world world world");
+        assert_eq!(d.replace("ΚΌΣΜΟΣ κόσμος κόσμοσ").0, "world world world");
         assert_eq!(d.pronounce("κόσμος ΚΌΣΜΟΣ", None), "kosmos kosmos");
         assert_eq!(substitute("SS ẞ", &[("ß", "x")]), "SS x");
     }
@@ -439,9 +489,9 @@ mod tests {
         ]))
         .unwrap();
         let intact = "बस्ती नमस्ते cafe\u{301} m²";
-        assert_eq!(d.replace(intact), intact);
+        assert_eq!(d.replace(intact).0, intact);
         assert_eq!(d.pronounce(intact, None), intact);
-        assert_eq!(d.replace("बस, ते (cafe)"), "X, X (X)");
+        assert_eq!(d.replace("बस, ते (cafe)").0, "X, X (X)");
         assert_eq!(d.pronounce("cafe!", None), "coffee!");
     }
 
@@ -453,7 +503,7 @@ mod tests {
             languages: vec!["de".into()],
             ..Entry::default()
         }]);
-        assert_eq!(d.replace("grits he mitenand"), "Grüezi mitenand");
+        assert_eq!(d.replace("grits he mitenand").0, "Grüezi mitenand");
     }
 
     #[test]

@@ -15,7 +15,7 @@
 //! saw. A session that goes quiet for `session_idle_secs` is closed by the
 //! sweep with reason `idle`.
 
-use crate::dictionary::Dictionary;
+use crate::dictionary::{Change, Dictionary};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -505,7 +505,7 @@ impl TakenBack {
 pub struct Session {
     pub id: String,
     dictionary: Option<Arc<DictionaryConfig>>,
-    dictionary_changed: bool,
+    dictionary_change: Option<Change>,
     pub output_function_id: Output,
     /// The live model and, after `+`, the second-pass model asked for.
     pub model: String,
@@ -584,7 +584,7 @@ impl Session {
         TranscriptEvent {
             session_id: self.id.clone(),
             seq: self.next_seq(),
-            dictionary_changed: self.dictionary_changed,
+            dictionary_change: self.dictionary_change,
             kind,
             text,
             segment: self.stream.segment(),
@@ -809,8 +809,8 @@ impl Session {
                 }
                 Pass::Absent => {}
             }
-            let text = dictionary.replace(&self.segments[index].text);
-            self.dictionary_changed |= text != self.segments[index].text;
+            let (text, change) = dictionary.replace(&self.segments[index].text);
+            self.dictionary_change = self.dictionary_change.max(change);
             self.segments[index].text.clone_from(&text);
             let segment = self.segments[index].segment;
             let kind = match lost {
@@ -853,7 +853,7 @@ const NO_QUICK_TAP_SECS: f32 = 3.0;
 /// What a dictation came to.
 pub struct Written {
     pub transcript: Transcript,
-    pub dictionary_changed: bool,
+    pub dictionary_change: Option<Change>,
     /// Models the router reported for the second passes that wrote text.
     pub final_models: Vec<String>,
     /// Why part of the speech has no text.
@@ -1078,7 +1078,7 @@ impl Sessions {
         let session = Session {
             id,
             dictionary: cfg.dictionary.clone(),
-            dictionary_changed: false,
+            dictionary_change: None,
             output_function_id,
             model,
             final_models: Vec::new(),
@@ -1228,7 +1228,7 @@ impl Sessions {
             handle.lock().await.taken_back.say();
         }
         let transcript = self.close(&handle, discard, reason).await;
-        let (final_models, failure, stood_in, language, leave, heard, dictionary_changed) = {
+        let (final_models, failure, stood_in, language, leave, heard, dictionary_change) = {
             let session = handle.lock().await;
             (
                 session.final_models.clone(),
@@ -1240,7 +1240,7 @@ impl Sessions {
                     by_a_step: session.by_a_step.iter().cloned().collect(),
                 },
                 !session.segments.is_empty() || session.duration_secs() >= NO_QUICK_TAP_SECS,
-                session.dictionary_changed,
+                session.dictionary_change,
             )
         };
         let no_words = heard && transcript.text.is_empty();
@@ -1268,7 +1268,7 @@ impl Sessions {
         };
         Ok(Written {
             transcript,
-            dictionary_changed,
+            dictionary_change,
             final_models,
             error,
             problem,
@@ -1295,7 +1295,7 @@ impl Sessions {
             session.segments.clear();
             session.partial.clear();
             session.final_models.clear();
-            session.dictionary_changed = false;
+            session.dictionary_change = None;
         } else {
             let mut passes: Vec<tokio::task::JoinHandle<()>> = session.passes.drain(..).collect();
             // Whisper and the services invent words over plain noise.
@@ -1800,10 +1800,10 @@ pub(crate) mod tests {
         let Written {
             transcript,
             error,
-            dictionary_changed,
+            dictionary_change,
             ..
         } = sessions.stop(&id, false, "stopped").await.unwrap();
-        assert!(!dictionary_changed);
+        assert_eq!(dictionary_change, None);
         assert_eq!(transcript.text, "Bom dia. Bom dia.");
         assert_eq!(error, None);
         let first = &transcript.segments[0];
@@ -2043,8 +2043,11 @@ pub(crate) mod tests {
         let event = heard.try_recv().unwrap();
         assert_eq!(event.kind, TranscriptKind::Final);
         assert_eq!(event.text, "iii");
-        assert!(event.dictionary_changed);
-        assert!(handle.lock().await.dictionary_changed);
+        assert_eq!(event.dictionary_change, Some(Change::Unmarked));
+        assert_eq!(
+            handle.lock().await.dictionary_change,
+            Some(Change::Unmarked)
+        );
     }
 
     /// A final is written long after its words: a tap may come in between.

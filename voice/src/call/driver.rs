@@ -1524,7 +1524,7 @@ mod tests {
             self.tells(TranscriptEvent {
                 session_id: "d_1".into(),
                 seq: 1,
-                dictionary_changed: false,
+                dictionary_change: None,
                 kind,
                 text: text.into(),
                 segment: 0,
@@ -2298,7 +2298,7 @@ mod tests {
             session_id: "d_1".into(),
             seq: 1,
             kind: TranscriptKind::Partial,
-            dictionary_changed: false,
+            dictionary_change: None,
             text: String::new(),
             segment: 0,
             timestamp_ms: 0,
