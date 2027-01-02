@@ -22,11 +22,11 @@
 
 [data-iii-ui="sandbox-code-runner"] .cr-page-sidebar {
   background: var(--color-sidebar);
-  border-right: 1px solid var(--color-edge);
+  border-right: 1px solid var(--color-row-line, var(--color-edge));
 }
 [data-iii-ui="sandbox-code-runner"] .cr-page-body.right .cr-page-sidebar {
   border-right: 0;
-  border-left: 1px solid var(--color-edge);
+  border-left: 1px solid var(--color-row-line, var(--color-edge));
 }
 
 [data-iii-ui="sandbox-code-runner"] .cr-page-rail {
@@ -59,7 +59,7 @@
   padding: 7px 14px;
   border: 0;
   background: transparent;
-  color: var(--color-ink);
+  color: var(--row-ink, var(--color-ink));
   font-family: var(--font-mono);
   font-size: 12px;
   text-align: left;
@@ -69,7 +69,9 @@
   background: var(--color-surface-hover);
 }
 [data-iii-ui="sandbox-code-runner"] .cr-page-fleet-row.selected {
-  background: var(--color-surface-selected);
+  background: var(--color-selected, var(--color-surface-selected));
+  color: var(--selected-ink, var(--color-ink));
+  font-weight: var(--selected-weight, inherit);
 }
 [data-iii-ui="sandbox-code-runner"] .cr-page-fleet-row:focus-visible {
   outline: 1px solid var(--color-rule-focus);
@@ -236,7 +238,7 @@
 [data-iii-ui="sandbox-code-runner"] .cr-page-tabs-list {
   flex-shrink: 0;
   background: var(--color-panel-raised);
-  border-bottom: 1px solid var(--color-edge);
+  border-bottom: 1px solid var(--color-row-line, var(--color-edge));
   padding: 0 12px;
 }
 
@@ -540,7 +542,7 @@
 
 /* stdout/stderr stacked (TerminalStream), inside the record card */
 [data-iii-ui="sandbox-code-runner"] .cr-page-stream {
-  border-top: 1px solid var(--color-edge);
+  border-top: 1px solid var(--color-row-line, var(--color-edge));
   padding: 6px 12px 10px;
 }
 [data-iii-ui="sandbox-code-runner"] .cr-page-no-output {
@@ -565,7 +567,7 @@
   gap: 8px;
   padding: 10px 12px;
   background: var(--color-panel-raised);
-  border-bottom: 1px solid var(--color-edge);
+  border-bottom: 1px solid var(--color-row-line, var(--color-edge));
   flex-wrap: wrap;
 }
 [data-iii-ui="sandbox-code-runner"] .cr-page-files-toolbar > :first-child {
@@ -583,7 +585,7 @@
   width: 240px;
   flex-shrink: 0;
   overflow: auto;
-  border-right: 1px solid var(--color-edge);
+  border-right: 1px solid var(--color-row-line, var(--color-edge));
   padding: 8px 0;
   font-family: var(--font-mono);
   font-size: 12px;
@@ -599,7 +601,7 @@
   padding-right: 8px;
   border: 0;
   background: transparent;
-  color: var(--color-ink);
+  color: var(--row-ink, var(--color-ink));
   font: inherit;
   text-align: left;
   cursor: pointer;
@@ -608,7 +610,9 @@
   background: var(--color-surface-hover);
 }
 [data-iii-ui="sandbox-code-runner"] .cr-page-tree-row.selected {
-  background: var(--color-surface-selected);
+  background: var(--color-selected, var(--color-surface-selected));
+  color: var(--selected-ink, var(--color-ink));
+  font-weight: var(--selected-weight, inherit);
 }
 [data-iii-ui="sandbox-code-runner"] .cr-page-tree-name {
   overflow: hidden;
@@ -646,7 +650,7 @@
 }
 
 [data-iii-ui="sandbox-code-runner"] .cr-page-grep-results {
-  border-bottom: 1px solid var(--color-edge);
+  border-bottom: 1px solid var(--color-row-line, var(--color-edge));
   padding-bottom: 8px;
 }
 [data-iii-ui="sandbox-code-runner"] .cr-page-grep-head {
@@ -720,7 +724,7 @@
   gap: 8px;
   padding: 8px 14px;
   background: var(--color-panel-raised);
-  border-bottom: 1px solid var(--color-edge);
+  border-bottom: 1px solid var(--color-row-line, var(--color-edge));
 }
 [data-iii-ui="sandbox-code-runner"] .cr-page-filepane-path {
   font-family: var(--font-mono);
@@ -968,7 +972,7 @@
     width: auto !important;
     max-height: 240px;
     border-right: 0;
-    border-bottom: 1px solid var(--color-edge);
+    border-bottom: 1px solid var(--color-row-line, var(--color-edge));
   }
   [data-iii-ui="sandbox-code-runner"] .cr-page-body.right .cr-page-sidebar {
     border-left: 0;
@@ -980,7 +984,7 @@
     width: auto;
     max-height: 200px;
     border-right: 0;
-    border-bottom: 1px solid var(--color-edge);
+    border-bottom: 1px solid var(--color-row-line, var(--color-edge));
   }
   [data-iii-ui="sandbox-code-runner"] .cr-page-identity {
     grid-template-columns: 1fr;

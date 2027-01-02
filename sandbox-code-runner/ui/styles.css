@@ -7,7 +7,7 @@
 
 /* --- card frame -------------------------------------------------------- */
 [data-iii-ui="sandbox-code-runner"] .cr-ui-msg {
-  border-top: 1px solid var(--color-edge);
+  border-top: 1px solid var(--color-row-line, var(--color-edge));
   background: var(--color-bg);
   font-family: var(--font-sans);
   color: var(--color-ink);
@@ -57,13 +57,13 @@
 
 /* --- terminal streams (stdout / stderr) -------------------------------- */
 [data-iii-ui="sandbox-code-runner"] .cr-ui-stream {
-  border-top: 1px solid var(--color-edge);
+  border-top: 1px solid var(--color-row-line, var(--color-edge));
   padding: 6px 12px 8px;
 }
 
 /* --- exit status -------------------------------------------------------- */
 [data-iii-ui="sandbox-code-runner"] .cr-ui-exit {
-  border-top: 1px solid var(--color-edge);
+  border-top: 1px solid var(--color-row-line, var(--color-edge));
   display: flex;
   align-items: center;
   gap: 8px;
@@ -98,7 +98,7 @@
 
 /* --- renderer body slots ----------------------------------------------- */
 [data-iii-ui="sandbox-code-runner"] .cr-ui-section {
-  border-top: 1px solid var(--color-edge);
+  border-top: 1px solid var(--color-row-line, var(--color-edge));
   padding: 8px 12px;
 }
 [data-iii-ui="sandbox-code-runner"] .cr-ui-section > .iii-ui-eyebrow {
@@ -204,7 +204,7 @@
 }
 [data-iii-ui="sandbox-code-runner"] .cr-lsrt-row {
   padding: 6px 12px;
-  border-top: 1px solid var(--color-edge);
+  border-top: 1px solid var(--color-row-line, var(--color-edge));
 }
 [data-iii-ui="sandbox-code-runner"] .cr-lsrt-row:first-child {
   border-top: 0;

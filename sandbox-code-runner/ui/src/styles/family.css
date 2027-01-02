@@ -4,7 +4,7 @@
 
 /* --- card frame -------------------------------------------------------- */
 [data-iii-ui="sandbox-code-runner"] .cr-fam-card {
-  border-top: 1px solid var(--color-edge);
+  border-top: 1px solid var(--color-row-line, var(--color-edge));
   background: var(--color-panel);
   font-family: var(--font-sans);
   color: var(--color-ink);
@@ -15,7 +15,7 @@
 /* --- terminal header (TerminalCommandLine) ------------------------------ */
 [data-iii-ui="sandbox-code-runner"] .cr-fam-term-head {
   background: var(--color-panel-raised);
-  border-bottom: 1px solid var(--color-edge);
+  border-bottom: 1px solid var(--color-row-line, var(--color-edge));
   padding: 8px 12px;
   flex-wrap: wrap;
   row-gap: 6px;
@@ -30,7 +30,7 @@
 /* --- chip rows ---------------------------------------------------------- */
 [data-iii-ui="sandbox-code-runner"] .cr-fam-chips-row {
   background: var(--color-panel-raised);
-  border-bottom: 1px solid var(--color-edge);
+  border-bottom: 1px solid var(--color-row-line, var(--color-edge));
   padding: 8px 12px;
   display: flex;
   flex-wrap: wrap;
@@ -126,13 +126,13 @@
 
 /* --- run source pane ---------------------------------------------------- */
 [data-iii-ui="sandbox-code-runner"] .cr-fam-src {
-  border-bottom: 1px solid var(--color-edge);
+  border-bottom: 1px solid var(--color-row-line, var(--color-edge));
 }
 [data-iii-ui="sandbox-code-runner"] .cr-fam-src-toggle {
   width: 100%;
   background: var(--color-panel-raised);
   border: none;
-  border-bottom: 1px solid var(--color-edge);
+  border-bottom: 1px solid var(--color-row-line, var(--color-edge));
   padding: 5px 12px;
   display: flex;
   align-items: center;
@@ -165,7 +165,7 @@
 /* --- footer ------------------------------------------------------------- */
 [data-iii-ui="sandbox-code-runner"] .cr-fam-foot {
   background: var(--color-panel-raised);
-  border-top: 1px solid var(--color-edge);
+  border-top: 1px solid var(--color-row-line, var(--color-edge));
   padding: 6px 12px;
   display: flex;
   flex-wrap: wrap;
@@ -276,7 +276,7 @@
   line-height: 1.55;
 }
 [data-iii-ui="sandbox-code-runner"] .cr-fam-grep-item {
-  border-bottom: 1px solid var(--color-edge);
+  border-bottom: 1px solid var(--color-row-line, var(--color-edge));
   padding: 6px 12px;
 }
 [data-iii-ui="sandbox-code-runner"] .cr-fam-grep-item:last-child {
