@@ -83,6 +83,17 @@ export async function checkHardware(page, registered, call, refused) {
   await dropped
   await closed()
   assert.equal(uploads.length, 2)
+  // Switched off while it is being sent: the request itself ends.
+  await page.check('#microphone')
+  await registered([...inventory, ...microphones])
+  const slow = new URL('/slow?signature=example', page.url()).href
+  const sending = new Promise(resolve => page.route(slow, resolve))
+  const ended = page.waitForEvent('requestfailed', request => request.url() === slow)
+  const halfway = assert.rejects(call('microphone::record', { ...request, upload: { ...upload, url: slow } }))
+  await sending
+  await page.uncheck('#microphone')
+  await Promise.all([ended, halfway])
+  await closed()
   await registered(inventory)
   assert.deepEqual((await part('microphone')).functions, [])
 

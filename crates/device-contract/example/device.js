@@ -180,8 +180,7 @@ function connect(address) {
         iii.registerFunction(id, async request => {
           signal.throwIfAborted()
           const answer = await handler(request, signal)
-          // Switching off ends a recording and returns the shorter receipt.
-          if (id !== 'microphone::record') signal.throwIfAborted()
+          signal.throwIfAborted()
           if (id === 'microphone::record') recordUse('Recording sent')
           if (id === 'sensor::read') recordUse('Battery read')
           if (id === 'hardware::list') recordUse('Hardware listed')

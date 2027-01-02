@@ -130,7 +130,7 @@ export async function record({ microphone, duration_ms, upload }, signal) {
     const target = allowed(url.href, 'UPLOAD_NOT_ALLOWED')
     // A lost answer may still mean the bytes reached storage.
     localStorage.setItem('iii:last-recording', String(Date.now()))
-    const response = await fetch(target, { ...transfer, method: 'PUT', headers, body }).catch(() => null)
+    const response = await fetch(target, { ...transfer, method: 'PUT', headers, body, signal }).catch(() => null)
     if (!response?.ok) throw new Error('NOT_AVAILABLE: Check the upload in storage.')
     return { ...details, mime: 'audio/wav', size_bytes: body.byteLength, sha256 }
   })
