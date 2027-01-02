@@ -39,7 +39,7 @@ export function ThreadHoverCardTrigger({
       disabled={disabled}
       onOpenChange={(open, details) => {
         // Focus and hover come up from the row's own controls too.
-        if (open && fromControl(details.event.target)) details.cancel()
+        if (open && fromControl(details.event?.target ?? null)) details.cancel()
       }}
     >
       <TooltipTrigger

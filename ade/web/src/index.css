@@ -20,6 +20,12 @@
    node_modules, so name its sources. */
 @source "../../../packages/traces-ui/src";
 
+/* Closed tooltips and keepMounted panels retain their layout classes. */
+[data-slot][hidden=""],
+[data-slot][hidden="true"] {
+  display: none;
+}
+
 /* Both the shadcn `.dark` class and the console's `data-theme` attribute
    select the dark theme, so a stock shadcn `dark:` utility and the
    console's theme switch agree. */

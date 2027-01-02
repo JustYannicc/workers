@@ -457,3 +457,17 @@ test('a popover inside a dialog accepts input and closes first', async ({ page }
   await press(page, 'Escape')
   await expect(page.getByRole('button', { name: 'Configure' })).toBeFocused()
 })
+
+test('a tooltip stays in its dialog and leaves focus on the trigger', async ({ page }) => {
+  await open(page, 'tip')
+  await press(page, 'Tab', 'Enter')
+  const dialog = page.getByRole('dialog', { name: 'Inspector' })
+  const button = dialog.getByRole('button', { name: 'Details' })
+  await expect(button).toBeFocused()
+  await button.hover()
+  await expect(dialog.getByRole('tooltip')).toHaveText('More information')
+  await expect(button).toBeFocused()
+  await press(page, 'Escape')
+  await expect(dialog.getByRole('tooltip')).toHaveCount(0)
+  await expect(dialog).toBeVisible()
+})

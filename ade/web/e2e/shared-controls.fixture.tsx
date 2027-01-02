@@ -7,7 +7,7 @@ import {
 } from '../src/components/shadcn/popover'
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogTitle, AlertDialogTrigger } from '../src/components/shadcn/alert-dialog'
 import { Sheet, SheetTrigger, SheetContent, SheetTitle } from '../src/components/shadcn/sheet'
-import { TooltipProvider } from '../src/components/shadcn/tooltip'
+import { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider } from '../src/components/shadcn/tooltip'
 import { BottomSheet, BottomSheetTrigger, BottomSheetContent } from '../src/components/ui/BottomSheet'
 import { Button } from '../src/components/ui/Button'
 import { Checkbox } from '../src/components/ui/Checkbox'
@@ -145,6 +145,18 @@ const CONTROLS: Record<string, ReactNode> = {
         <DropdownMenuItem onSelect={say('delete')}>Delete</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+  ),
+  tip: (
+    <Dialog>
+      <DialogTrigger>Inspect</DialogTrigger>
+      <DialogContent>
+        <DialogTitle>Inspector</DialogTitle>
+        <Tooltip>
+          <TooltipTrigger delay={0} render={<Button />}>Details</TooltipTrigger>
+          <TooltipContent>More information</TooltipContent>
+        </Tooltip>
+      </DialogContent>
+    </Dialog>
   ),
   picture: <Picture />,
   phoneSheet: (
