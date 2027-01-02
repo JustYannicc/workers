@@ -592,7 +592,7 @@
 [data-iii-ui="eval"] .eval-ui-val-block-scenario {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: max(4px, var(--spacing-group-gap, 0px));
 }
 
 [data-iii-ui="eval"] .eval-ui-val-scenario-title {
@@ -605,7 +605,7 @@
   flex-direction: column;
   gap: 6px;
   padding: 10px 0;
-  border-top: 1px solid var(--color-rule);
+  border-top: 1px solid var(--color-row-line, var(--color-rule));
   font-size: 12.5px;
 }
 
