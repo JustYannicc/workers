@@ -20,7 +20,7 @@ export function useExtensionScope(): string | undefined {
   return useContext(ExtensionScopeContext)
 }
 
-const InPopup = createContext(false)
+export const InPopup = createContext(false)
 
 /** Whether this is drawn inside a dialog, popover or sheet of ours. */
 export const useInPopup = () => useContext(InPopup)
@@ -63,4 +63,10 @@ export function popupContainer(scope: string | undefined) {
     containers.set(scope, container)
   }
   return container
+}
+
+/** Keep nested controls inside the popup that owns keyboard focus. */
+export function usePopupContainer() {
+  const scope = useExtensionScope()
+  return useInPopup() ? undefined : popupContainer(scope)
 }

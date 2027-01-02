@@ -1,6 +1,7 @@
 import { CheckIcon, ChevronRightIcon } from '@iii-workers/icons'
 import * as MenuPrimitive from '@ui-sdk/react/menu'
 import * as React from 'react'
+import { keepFocus } from '@/lib/popup-focus'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { popupContainer, useExtensionScope, useInPopup } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
@@ -24,42 +25,11 @@ type StringClass<Props> = Omit<Props, 'className'> & { className?: string }
 /** Whether choosing the row closes the menu. */
 type CloseOnClick = { closeOnClick?: boolean }
 
-type Close = Parameters<NonNullable<MenuPrimitive.MenuProps['onOpenChange']>>[1]
-
 /** Where the focus goes back to; the trigger and the content fill it in. */
 const FocusBack = React.createContext<{
   trigger: HTMLElement | null
   finalFocus: FinalFocus | undefined
 }>({ trigger: null, finalFocus: undefined })
-
-/**
- * An open menu takes the press beside it, so the button or field under that
- * press never gets the focus. UI SDK leaves the focus to it all the same, and
- * then nothing has it.
- */
-function keepFocus(
-  { trigger, finalFocus }: React.ContextType<typeof FocusBack>,
-  { event, reason }: Close,
-) {
-  if (reason !== 'outside-press' || finalFocus === false) return
-  const look = () =>
-    setTimeout(() => {
-      const active = document.activeElement
-      const lost =
-        !active ||
-        active === document.body ||
-        active.closest('[data-slot="menu-content"][data-closed]')
-      if (!lost) return
-      const given =
-        typeof finalFocus === 'object' && 'current' in finalFocus
-          ? finalFocus.current
-          : null
-      ;(given ?? trigger)?.focus({ preventScroll: true })
-    })
-  // The browser moves the focus between the press and its end.
-  if (event?.type !== 'pointerdown') look()
-  else window.addEventListener('pointerup', look, { once: true, capture: true })
-}
 
 function DropdownMenu({ onOpenChange, ...props }: MenuPrimitive.MenuProps) {
   const [back] = React.useState<React.ContextType<typeof FocusBack>>(() => ({

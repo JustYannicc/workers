@@ -174,6 +174,20 @@ const CONTROLS: Record<string, ReactNode> = {
       </AlertDialogContent>
     </AlertDialog>
   ),
+  popoverInDialog: (
+    <Dialog>
+      <DialogTrigger>Configure</DialogTrigger>
+      <DialogContent>
+        <DialogTitle>Options</DialogTitle>
+        <Popover>
+          <PopoverTrigger>Filter</PopoverTrigger>
+          <PopoverContent aria-label="Filter options">
+            <input aria-label="Filter text" />
+          </PopoverContent>
+        </Popover>
+      </DialogContent>
+    </Dialog>
+  ),
   nestedDialogs: (
     <Dialog>
       <DialogTrigger>Open editor</DialogTrigger>
