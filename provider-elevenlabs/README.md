@@ -147,7 +147,8 @@ the live list.
   charges 20% more for a recording with them. `transcribe` sends the first 100 of
   at most 50 characters and 5 words, `transcribe_live` the first 50 of at most
   20 characters; one that does not fit is left out, and the recording is written
-  without it.
+  without it. `transcribe` leaves out all terms for `scribe_v1` and
+  `scribe_v1_experimental`.
 - `language` on transcribe is an ISO 639-1 or 639-3 hint; on speak it is
   only sent to models that accept one. A tag with a region is taken too, and
   goes out without it (`pt-BR` as `pt`), as ElevenLabs refuses the region.

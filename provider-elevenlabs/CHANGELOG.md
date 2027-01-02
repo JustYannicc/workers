@@ -6,7 +6,7 @@
 
 - **Words to listen for.** `transcribe` and `transcribe_live` take `terms` and
   send them as Scribe's `keyterms`. ElevenLabs charges 20% more for a recording
-  with them.
+  with them. `transcribe` omits terms for `scribe_v1` and `scribe_v1_experimental`.
 - **A country to read with.** `voice_settings.accent` (`pt-BR`) tells v3, v4 and
   v4 Turbo before the text, unless the voice is itself from there.
   `provider::elevenlabs::accents` lists the countries and says which models are
