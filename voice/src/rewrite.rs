@@ -422,7 +422,13 @@ pub fn compared_words(text: &str) -> Vec<String> {
 /// like them. Nobody chose them for this dictation, as its `hints` are, so one
 /// that is only added, or stands for another word, was made up by the model.
 pub fn put_right(raw: &str, cleaned: &str, names: &[String]) -> Vec<String> {
+    if names.is_empty() {
+        return Vec::new();
+    }
     let (said, kept) = (words(raw), words(cleaned));
+    if said.len() < FEW_WORDS || said.len().max(kept.len()) > MOST_WORDS {
+        return Vec::new();
+    }
     let (there, was_said) = in_order(&said, &kept);
     // The words that are in both, as the places of each in the two.
     let places = |both: &[bool]| (0..both.len()).filter(|at| both[*at]).collect::<Vec<_>>();
@@ -432,21 +438,41 @@ pub fn put_right(raw: &str, cleaned: &str, names: &[String]) -> Vec<String> {
         let before = same.iter().rev().find(|(_, at)| *at < from);
         let after = same.iter().find(|(_, at)| *at >= to);
         let first = before.map_or(0, |(at, _)| at + 1);
-        said[first..after.map_or(said.len(), |(at, _)| *at)].concat()
+        first..after.map_or(said.len(), |(at, _)| *at)
     };
+    let mut used = vec![false; said.len()];
     let stands = |name: &&String| {
         let name = words(name);
+        if name.is_empty() {
+            return false;
+        }
         let sound = name.concat();
-        let new: Vec<usize> = (0..(kept.len() + 1).saturating_sub(name.len().max(1)))
-            .filter(|at| kept[*at..].starts_with(&name))
-            .filter(|at| !was_said[*at..at + name.len()].iter().all(|said| *said))
-            .collect();
-        !new.is_empty()
-            && new.iter().all(|at| {
-                let heard = instead_of(*at, at + name.len());
-                // "Web" is only a part of "Acme Web".
-                2 * heard.chars().count() >= sound.chars().count() && alike(&heard, &sound)
-            })
+        let mut spans = Vec::new();
+        let mut end = 0;
+        for (at, window) in kept.windows(name.len()).enumerate() {
+            if window != name.as_slice() || !was_said[at..at + name.len()].contains(&false) {
+                continue;
+            }
+            let span = instead_of(at, at + name.len());
+            if span.start < end || used[span.clone()].contains(&true) {
+                return false;
+            }
+            let heard = said[span.clone()].concat();
+            // "Web" is only a part of "Acme Web".
+            if 2 * heard.chars().count() < sound.chars().count() || !alike(&heard, &sound) {
+                return false;
+            }
+            end = span.end;
+            spans.push(span);
+        }
+        // A hint allows every occurrence, so claim the spans only if all fit.
+        if spans.is_empty() {
+            return false;
+        }
+        for span in spans {
+            used[span].fill(true);
+        }
+        true
     };
     names.iter().filter(stands).cloned().collect()
 }
@@ -454,6 +480,15 @@ pub fn put_right(raw: &str, cleaned: &str, names: &[String]) -> Vec<String> {
 /// `cleaned` when every difference from `raw` has a reason. `hints` may stand
 /// for words that were misheard.
 pub fn accept(raw: &str, cleaned: &str, hints: &[String]) -> Option<String> {
+    accept_with_names(raw, cleaned, hints, &[])
+}
+
+pub(crate) fn accept_with_names(
+    raw: &str,
+    cleaned: &str,
+    hints: &[String],
+    candidates: &[String],
+) -> Option<String> {
     let cleaned = cleaned.trim();
     if cleaned.is_empty() {
         return None;
@@ -462,11 +497,18 @@ pub fn accept(raw: &str, cleaned: &str, hints: &[String]) -> Option<String> {
     let said = compared_words(raw);
     let (text, markers) = without_markers(cleaned);
     let kept = compared_words(&text);
-    if ratio > MAX_LENGTH_RATIO
-        || said.len() < FEW_WORDS
-        || said.len().max(kept.len()) > MOST_WORDS
-        || !share_is_enough(&said, &kept, hints)
+    if ratio > MAX_LENGTH_RATIO || said.len() < FEW_WORDS || said.len().max(kept.len()) > MOST_WORDS
     {
+        return None;
+    }
+    let mut allowed = put_right(raw, cleaned, candidates);
+    let hints = if allowed.is_empty() {
+        hints
+    } else {
+        allowed.extend_from_slice(hints);
+        &allowed
+    };
+    if !share_is_enough(&said, &kept, hints) {
         return None;
     }
     let (there, was_said) = in_order(&said, &kept);
@@ -1491,12 +1533,42 @@ mod tests {
     }
 
     #[test]
+    fn name_matching_skips_empty_lists_and_out_of_bounds_texts() {
+        let names = ["Tadpole".to_string()];
+        let raw = "please look at tad po le before noon";
+        let cleaned = "Please look at Tadpole before noon.";
+        assert!(put_right(raw, cleaned, &[]).is_empty());
+        assert!(put_right("tad po le", "Tadpole", &names).is_empty());
+        let long = "word ".repeat(MOST_WORDS);
+        assert!(put_right(&format!("{long}{raw}"), cleaned, &names).is_empty());
+        assert!(put_right(raw, &format!("{long}{cleaned}"), &names).is_empty());
+        // The comparison expands each percent sign to a word.
+        let signs = "5% ".repeat(MOST_WORDS / 2);
+        assert!(accept_with_names(&format!("{signs}{raw}"), cleaned, &[], &names).is_none());
+    }
+
+    #[test]
+    fn each_name_needs_its_own_spoken_words() {
+        let names = ["Tadpole".to_string()];
+        let raw = "please look at tad po le before noon";
+        let single = "Please look at Tadpole before noon.";
+        let twice = "Please look at Tadpole and Tadpole before noon.";
+        assert_eq!(put_right(raw, single, &names), names);
+        assert!(accept_with_names(raw, single, &[], &names).is_some());
+        assert!(put_right(raw, twice, &names).is_empty());
+        assert!(accept_with_names(raw, twice, &[], &names).is_none());
+        let both = "please look at tad pole and tad pole before noon";
+        assert_eq!(put_right(both, twice, &names), names);
+        let similar = ["Tadpole".to_string(), "Tadpol".into()];
+        let two_names = "Please look at Tadpole and Tadpol before noon.";
+        assert_eq!(put_right(raw, two_names, &similar), ["Tadpole"]);
+    }
+
+    #[test]
     fn a_name_may_stand_for_what_was_misheard_and_is_never_added() {
         let names = ["Ship It".to_string(), "Tadpole".into(), "Acme Web".into()];
-        let after = |raw: &str, cleaned: &str| {
-            let allowed = put_right(raw, cleaned, &names);
-            accept(raw, cleaned, &allowed).is_some()
-        };
+        let after =
+            |raw: &str, cleaned: &str| accept_with_names(raw, cleaned, &[], &names).is_some();
         let raw = "please look at the build of that pole before noon";
         assert!(after(
             raw,

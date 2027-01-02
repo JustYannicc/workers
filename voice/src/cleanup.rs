@@ -30,7 +30,7 @@ use crate::agreed::Agreed;
 use crate::choices::{bare, owner_of};
 use crate::config::WorkerConfig;
 use crate::problem::{Problem, Service};
-use crate::rewrite::{MOST_WORDS, accept, compared_words, put_right};
+use crate::rewrite::{MOST_WORDS, accept_with_names, compared_words};
 use crate::router::{self, RouterProvider};
 use crate::steps::Steps;
 
@@ -571,8 +571,7 @@ pub async fn polish_with(
     };
     let answered = answer(iii, &asked, question, remaining).await;
     let (text, model) = answered.map_err(|none| none.why)?;
-    let allowed = [hints, &put_right(raw, &text, names)].concat();
-    let text = accept(raw, &text, &allowed).ok_or_else(|| {
+    let text = accept_with_names(raw, &text, hints, names).ok_or_else(|| {
         "the model's reply does not look like a clean-up of the transcript".to_string()
     })?;
     Ok(Polished { text, model })
@@ -934,7 +933,7 @@ mod tests {
         assert!(too_long(&signs).is_some());
         let fits = "5% ".repeat(MOST_WORDS / 2);
         assert_eq!(too_long(&fits), None);
-        assert!(accept(&fits, &fits, &[]).is_some());
+        assert!(crate::rewrite::accept(&fits, &fits, &[]).is_some());
     }
 
     #[test]
