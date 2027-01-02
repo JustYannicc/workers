@@ -290,9 +290,9 @@ mod tests {
         };
         assert!(selected.current(&first, make).is_empty());
         tokio::task::yield_now().await;
-        assert_eq!(selected.current(&first, make).replace("test"), "words");
+        assert_eq!(selected.current(&first, make).replace("test").0, "words");
         assert_eq!(
-            selected.current(&enabled("next"), make).replace("test"),
+            selected.current(&enabled("next"), make).replace("test").0,
             "test"
         );
         assert!(selected.current(&off, |_| panic!("disabled")).is_empty());
