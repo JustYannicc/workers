@@ -39,7 +39,7 @@ export interface CollapsibleCardProps
 }
 
 /**
- * A card that discloses: the shadcn (Base UI) collapsible in the card
+ * A card that discloses: the shadcn collapsible in the card
  * recipe, with the first API's controlled / uncontrolled state. Content
  * stays mounted while collapsed, so worker UI state survives.
  */
