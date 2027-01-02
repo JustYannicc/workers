@@ -78,6 +78,7 @@ fn app_server(version: &str) -> Value {
         ),
         ("thread/start", opened.clone()),
         ("thread/resume", opened),
+        ("thread/goal/get", json!({"goal": null})),
         ("turn/start", json!({"turn": {"id": "t"}})),
     ];
     let answers = answers.map(|(method, result)| (method.to_string(), json!({ "result": result })));

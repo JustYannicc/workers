@@ -55,10 +55,50 @@ async fn set(
         params["objective"] = json!(text);
     }
     let answer = peer.request("thread/goal/set", params, SHORT).await?;
-    Ok(answer["goal"].clone())
+    let goal = &answer["goal"];
+    if !goal["status"].is_string() || (!active && goal["status"] == "active") {
+        return Err(PeerError::Unreadable {
+            method: "thread/goal/set".into(),
+        });
+    }
+    Ok(goal.clone())
 }
 
 impl Bridge {
+    /// Codex can start the next turn even before its resume answer is read.
+    /// Stop anything already queued, and keep stopping late starts.
+    pub(super) async fn recover_goal(&mut self) -> Result<(), PeerError> {
+        let chat = self.chat.as_mut().expect("just opened");
+        let id = json!({"threadId":chat.thread});
+        let result = match self.peer.request("thread/goal/get", id, SHORT).await {
+            Err(error) if unsupported(&error) => return Ok(()),
+            answer => answer?,
+        };
+        if result["goal"]["status"] == "active" {
+            chat.stopped = true;
+            set(&self.peer, &chat.thread, false, None).await?;
+            self.notice("Goal paused when the chat reopened. Use `/goal resume` to continue.")
+                .await;
+            self.catch_up().await;
+        }
+        Ok(())
+    }
+
+    /// An interrupt alone leaves the goal active on the next message.
+    pub(super) async fn stop_goal(&mut self, why: &str) {
+        let chat = self.chat.as_mut().expect("a goal has a chat");
+        chat.goal = false;
+        chat.stopped = true;
+        let message = match set(&self.peer, &chat.thread, false, None).await {
+            Ok(_) => why.to_string(),
+            Err(error) => {
+                self.closing = true;
+                format!("Codex couldn't pause the goal. Closing the connection. {error}")
+            }
+        };
+        self.line(message, false).await;
+    }
+
     pub(super) async fn goal(&mut self, params: &Value, action: Goal) -> Result<Value, Refusal> {
         let result = self.control(params, action).await;
         self.says = match result {
@@ -66,7 +106,12 @@ impl Bridge {
             Err(error) if unsupported(&error) => {
                 Some("This Codex doesn't support /goal. Update Codex to use it.".into())
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => {
+                if !matches!(error, PeerError::Refused { .. }) {
+                    self.closing = true;
+                }
+                return Err(error.into());
+            }
         };
         Ok(json!({}))
     }

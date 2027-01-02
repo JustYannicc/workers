@@ -139,3 +139,117 @@ async fn pause_and_clear_let_the_running_turn_finish() {
         assert!(answer.contains("last") && answer.contains(why), "{answer}");
     }
 }
+
+impl Lab {
+    fn stop_goal(&self) {
+        self.rpc
+            .notify("session/cancel", json!({"sessionId": THREAD}))
+            .unwrap();
+    }
+
+    async fn pause_goal(&mut self) {
+        let pause = [("thread/goal/set", goal("paused"))];
+        let told = Lab::answers(&mut self.codex, &pause).await;
+        assert_eq!(told[0]["status"], "paused");
+    }
+}
+
+#[tokio::test]
+async fn stop_pauses_before_interrupting_and_only_resume_starts_the_goal_again() {
+    let (mut lab, _) = Lab::open().await;
+    lab.activate("/goal count").await;
+    lab.codex_starts("a").await;
+    lab.stop_goal();
+    lab.pause_goal().await;
+    let stop = [
+        ("turn/interrupt", json!({})),
+        ("thread/backgroundTerminals/clean", json!({})),
+    ];
+    let told = Lab::answers(&mut lab.codex, &stop).await;
+    assert_eq!(told[0]["turnId"], "a");
+    let end = json!({"turn":{"id":"a", "status":"interrupted"}});
+    lab.tell("turn/completed", THREAD, end).await;
+    let (seen, idle) = lab.until_idle().await;
+    assert!(said(&seen).contains("/goal resume"));
+    assert_eq!(idle["stopReason"], "cancelled");
+    lab.prompt("hello", &[("turn/start", json!({"turn":{"id":"b"}}))])
+        .await
+        .0
+        .unwrap();
+    lab.codex_ends("b").await;
+    lab.until_idle().await;
+    lab.activate("/goal resume").await;
+}
+
+#[tokio::test]
+async fn a_goal_that_failed_is_paused_and_keeps_the_turn_error() {
+    for before in [true, false] {
+        let (mut lab, _) = Lab::open().await;
+        lab.activate("/goal count").await;
+        let why = json!({"message":"Try later.","codexErrorInfo":"usageLimitExceeded"});
+        if before {
+            lab.tell(
+                "error",
+                THREAD,
+                json!({"turnId":"a","willRetry":false,"error":why}),
+            )
+            .await;
+        } else {
+            lab.codex_starts("a").await;
+            let turn = json!({"id":"a","status":"failed","error":why});
+            lab.tell("turn/completed", THREAD, json!({"turn":turn}))
+                .await;
+        }
+        lab.pause_goal().await;
+        let (seen, idle) = lab.until_idle().await;
+        assert!(said(&seen).contains("limit"));
+        assert_eq!(idle["error"]["code"], LIMIT);
+    }
+}
+
+#[tokio::test]
+async fn reopening_an_active_goal_pauses_it_and_stops_a_turn_that_already_began() {
+    let (mut lab, _) = Lab::open().await;
+    let resume = json!({"sessionId": THREAD, "cwd": "/work/project"});
+    let mut script = around(Value::Null);
+    script.push(("thread/resume", opened()));
+    let codex = &mut lab.codex;
+    let (opened, ()) = tokio::join!(lab.rpc.request("session/resume", resume), async {
+        Lab::answers(codex, &script).await;
+        let started =
+            json!({"method":"turn/started","params":{"threadId":THREAD,"turn":{"id":"a"}}});
+        Lab::answer_after(
+            codex,
+            &[started],
+            "thread/goal/get",
+            json!({"result": goal("active")}),
+        )
+        .await;
+        let told = Lab::answers(
+            codex,
+            &[
+                ("thread/goal/set", goal("paused")),
+                ("turn/interrupt", json!({})),
+                ("thread/backgroundTerminals/clean", json!({})),
+            ],
+        )
+        .await;
+        assert_eq!(told[0]["status"], "paused");
+        assert_eq!(told[1]["turnId"], "a");
+    });
+    opened.unwrap();
+    let mut seen = Vec::new();
+    loop {
+        let next = lab.next().await;
+        let listed = matches!(&next, Inbound::Notification { params, .. } if params["update"]["sessionUpdate"] == "available_commands_update");
+        seen.push(next);
+        if listed {
+            break;
+        }
+    }
+    assert!(updates(&seen).iter().any(|u| {
+        u["title"]
+            .as_str()
+            .is_some_and(|t| t.contains("/goal resume"))
+    }));
+}

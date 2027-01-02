@@ -183,10 +183,11 @@ async fn run(peer: Peer, events: UnboundedReceiver<Event>, agent: DuplexStream, 
         joined: None,
         unread: HashMap::new(),
         login: None,
+        closing: false,
     };
     let mut tick = interval(STILL_ASLEEP);
     tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    loop {
+    while !bridge.closing {
         tokio::select! {
             line = next_line(&mut bridge.kept, &mut bridge.lines) => match line {
                 Some(line) => bridge.heard(&line).await,
@@ -250,6 +251,8 @@ struct Bridge {
     /// A sign-in that waits for the person: Codex's id of it, and that of the
     /// worker's request.
     login: Option<(Value, Value)>,
+    /// A goal may still be active. Never reuse this process.
+    closing: bool,
 }
 
 struct Waits {
@@ -732,7 +735,12 @@ impl Bridge {
             }
             refusal
         })?;
-        self.opened(params, &opened)
+        let session = self.opened(params, &opened)?;
+        if let Err(error) = self.recover_goal().await {
+            self.closing = true;
+            return Err(error.into());
+        }
+        Ok(session)
     }
 
     fn opened(&mut self, params: &Value, opened: &Value) -> Result<Value, Refusal> {
@@ -1018,6 +1026,13 @@ impl Bridge {
             return;
         };
         chat.stopped = true;
+        let goal = chat.goal;
+        if goal {
+            self.stop_goal("Goal paused. Use `/goal resume` to continue.")
+                .await;
+        }
+        let chat = self.chat.as_ref().expect("the open chat");
+        let between = goal && chat.turn.is_none();
         // The chat's first, so that it starts no other meanwhile.
         let turn = chat
             .turn
@@ -1026,6 +1041,12 @@ impl Bridge {
         let own = (chat.thread.clone(), turn.cloned());
         for (thread, turn) in std::iter::once(own).chain(chat.children.threads()) {
             halt(&self.peer, &thread, turn.as_deref()).await;
+        }
+        if between {
+            self.updates(vec![
+                json!({"sessionUpdate":"state_update","state":"idle","stopReason":"cancelled"}),
+            ])
+            .await;
         }
     }
 
@@ -1143,7 +1164,10 @@ impl Bridge {
         chat.leaked = None;
         let turn = &params["turnId"];
         let is_over = params["willRetry"] != true && chat.begun.is_none();
-        if is_over && chat.turn.is_some() && chat.turn.as_deref() == turn.as_str() {
+        if is_over && chat.goal && chat.turn.is_none() {
+            chat.turn = turn.as_str().map(str::to_string);
+        }
+        if is_over && (chat.turn.is_some() || chat.goal) && chat.turn.as_deref() == turn.as_str() {
             let error = &params["error"];
             self.ended(&json!({"id": turn, "status": "failed", "error": error}))
                 .await;
@@ -1188,6 +1212,16 @@ impl Bridge {
             self.updates(updates).await;
             self.running().await;
             return;
+        }
+        if goal {
+            let why = match () {
+                _ if turn["status"] == "interrupted" => "Goal paused after an interruption.",
+                _ if turn["error"]["codexErrorInfo"] == "usageLimitExceeded" => {
+                    "Goal paused at the account's usage limit."
+                }
+                _ => "Goal paused after an error.",
+            };
+            self.stop_goal(why).await;
         }
         let mut state = end_of(&turn);
         state["sessionUpdate"] = json!("state_update");
@@ -1724,6 +1758,7 @@ mod tests {
             thread["approvalPolicy"] = json!("on-request");
             thread["approvalsReviewer"] = json!("auto_review");
             script.push(("thread/resume", thread));
+            script.push(("thread/goal/get", json!({"goal": null})));
             let resume = json!({"sessionId": THREAD, "cwd": folder(path)});
             lab.ask("session/resume", resume, &script).await.0.unwrap();
             let begun = json!({"turn": {"id": "a", "status": "inProgress"}});
@@ -2608,9 +2643,10 @@ mod tests {
         script.push(("thread/resume", refuse("thread is archived")));
         script.push(("thread/unarchive", json!({})));
         script.push(("thread/resume", opened()));
+        script.push(("thread/goal/get", json!({"goal": null})));
         let (session, told) = lab.ask("session/resume", resume.clone(), &script).await;
         assert_eq!(session.unwrap()["sessionId"], THREAD);
-        let told = told.last().unwrap();
+        let told = &told[told.len() - 2];
         assert_eq!(told["threadId"], THREAD);
         assert_eq!(told["sandbox"], "read-only");
         assert_eq!(told["config"].as_object().unwrap().len(), 5);
@@ -2635,6 +2671,7 @@ mod tests {
         script.push(("thread/resume", archived));
         script.push(("thread/unarchive", json!({})));
         script.push(("thread/resume", opened()));
+        script.push(("thread/goal/get", json!({"goal": null})));
         let resume = json!({"sessionId": THREAD, "cwd": "/work/project"});
         let (session, told) = lab.ask("session/resume", resume, &script).await;
         session.unwrap();
@@ -2853,6 +2890,7 @@ mod tests {
                 let mut script = around(Value::Null);
                 script.push(("skills/list", list(true)));
                 script.push(("thread/resume", opened()));
+                script.push(("thread/goal/get", json!({"goal": null})));
                 let resume = json!({"sessionId": THREAD, "cwd": "/work/project"});
                 lab.ask("session/resume", resume, &script).await.0.unwrap();
             }
@@ -2926,6 +2964,7 @@ mod tests {
                 let resume = json!({"sessionId": THREAD, "cwd": "/work/project"});
                 let mut script = around(Value::Null);
                 script.push(("thread/resume", opened()));
+                script.push(("thread/goal/get", json!({"goal": null})));
                 lab.ask("session/resume", resume, &script).await.0.unwrap();
                 let mut usage = turn(part).into_iter();
                 let usage = usage.find(|line| line["method"] == "thread/tokenUsage/updated");
