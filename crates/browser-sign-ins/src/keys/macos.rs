@@ -38,17 +38,25 @@ fn at_a_desktop() -> bool {
 }
 
 /// Asks in a window, each time: no option, variable or setting leaves it out.
-/// Return means Stop, and so does no answer.
 pub(super) fn confirm_copy(browser: &str, address: &Address) -> Result<bool, NotAsked> {
     if !at_a_desktop() {
         return Err(NotAsked::NoDesktop);
     }
-    let title = CFString::new(&format!("Copy sign-ins from {browser}?"));
-    let message = CFString::new(&format!(
-        "copy-sign-ins will send your sign-ins for the sites you picked to {}.\n\n\
-         If you ever chose Always Allow, stop and take it back in Keychain Access first.",
-        address.as_str()
-    ));
+    ask(
+        &format!("Copy sign-ins from {browser}?"),
+        &format!(
+            "copy-sign-ins will send your sign-ins for the sites you picked to {}.\n\n\
+             If you ever chose Always Allow, stop and take it back in Keychain Access first.",
+            address.as_str()
+        ),
+        ANSWER_WITHIN_SECONDS,
+    )
+}
+
+/// Whether the person pressed Copy Once. Return means Stop, no other key does
+/// anything, and a window nobody answers closes as a no.
+fn ask(title: &str, message: &str, within_seconds: f64) -> Result<bool, NotAsked> {
+    let (title, message) = (CFString::new(title), CFString::new(message));
     let stop = CFString::new("Stop");
     let once = CFString::new("Copy Once");
     let mut response = kCFUserNotificationCancelResponse;
@@ -56,7 +64,7 @@ pub(super) fn confirm_copy(browser: &str, address: &Address) -> Result<bool, Not
     // The optional URLs and third button can be null.
     let status = unsafe {
         CFUserNotificationDisplayAlert(
-            ANSWER_WITHIN_SECONDS,
+            within_seconds,
             kCFUserNotificationCautionAlertLevel,
             ptr::null(),
             ptr::null(),
@@ -94,5 +102,55 @@ pub(super) fn passphrase(service: &str, account: &str) -> Result<Secret, KeyErro
             error.into_bytes().zeroize();
             Err(KeyError::Unavailable)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+    use std::thread::{sleep, spawn};
+    use std::time::Duration;
+
+    use super::*;
+
+    /// Needs a desktop, and the right to press keys there.
+    #[test]
+    #[ignore = "shows windows and presses keys in them"]
+    fn no_key_copies() {
+        assert!(at_a_desktop());
+        let keys = [
+            ("Return", "key code 36"),
+            ("Enter", "key code 76"),
+            ("Escape", "key code 53"),
+            ("Space", "key code 49"),
+            ("Tab and Space", "key code 48\ndelay 0.3\nkey code 49"),
+            (
+                "Command and full stop",
+                "keystroke \".\" using command down",
+            ),
+            ("C", "keystroke \"c\""),
+        ];
+        for (name, press) in keys {
+            let pressed = spawn(move || {
+                sleep(Duration::from_secs(3));
+                let script = format!("tell application \"System Events\"\n{press}\nend tell");
+                Command::new("osascript").args(["-e", &script]).status()
+            });
+            let answer = ask("Is this a test?", "It closes by itself.", 8.0);
+            assert!(
+                pressed.join().unwrap().unwrap().success(),
+                "{name} not sent"
+            );
+            assert_eq!(answer, Ok(false), "{name}");
+        }
+    }
+
+    #[test]
+    #[ignore = "shows a window"]
+    fn a_window_nobody_answers_is_a_no() {
+        assert_eq!(
+            ask("Is this a test?", "It closes by itself.", 2.0),
+            Ok(false)
+        );
     }
 }
