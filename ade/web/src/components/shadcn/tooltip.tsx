@@ -13,6 +13,7 @@
  */
 
 import { Tooltip as TooltipPrimitive } from '@base-ui/react/tooltip'
+import { useModalHost } from '@/lib/popup'
 import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 
@@ -51,7 +52,7 @@ function TooltipContent({
     'align' | 'alignOffset' | 'side' | 'sideOffset'
   >) {
   return (
-    <TooltipPrimitive.Portal>
+    <TooltipPrimitive.Portal container={useModalHost()}>
       <PortalScope>
         <TooltipPrimitive.Positioner
           align={align}

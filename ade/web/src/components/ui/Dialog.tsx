@@ -1,7 +1,7 @@
 /**
  * The console's first dialog API (Radix-shaped: `asChild` on the trigger
  * and close, a bare `DialogContent`), kept as a thin layer over the shadcn
- * (Base UI) dialog so worker UIs that import `Dialog` from
+ * dialog so worker UIs that import `Dialog` from
  * `@iii-dev/console-ui` get the same sheet, overlay, motion and close
  * affordance as the console. New console code reaches for
  * `components/shadcn/dialog` directly.
@@ -33,36 +33,14 @@ export interface DialogProps
   onOpenChange?: (open: boolean) => void
 }
 
-/**
- * The root. An Escape that a field inside already claimed (`SearchField`
- * clears its query on Escape and default-prevents the keydown) keeps the
- * dialog open, as it did under the first API; every other close reaches
- * `onOpenChange(false)`.
- */
+/** UI SDK skips Escape when a field inside already handled it. */
 export function Dialog({ onOpenChange, ...props }: DialogProps) {
-  return (
-    <BaseDialog
-      {...props}
-      onOpenChange={(open, details) => {
-        const event = details.event
-        if (
-          !open &&
-          event instanceof KeyboardEvent &&
-          event.key === 'Escape' &&
-          event.defaultPrevented
-        ) {
-          details.cancel()
-          return
-        }
-        onOpenChange?.(open)
-      }}
-    />
-  )
+  return <BaseDialog {...props} onOpenChange={(open) => onOpenChange?.(open)} />
 }
 
 export interface DialogTriggerProps
   extends ComponentProps<typeof BaseDialogTrigger> {
-  /** Radix: the single child element is the trigger (Base UI `render`). */
+  /** Radix: the single child element is the trigger (UI SDK `render`). */
   asChild?: boolean
   children?: ReactNode
 }
@@ -85,7 +63,7 @@ export function DialogTrigger({
 
 export interface DialogCloseProps
   extends ComponentProps<typeof BaseDialogClose> {
-  /** Radix: the single child element is the button (Base UI `render`). */
+  /** Radix: the single child element is the button (UI SDK `render`). */
   asChild?: boolean
   children?: ReactNode
 }

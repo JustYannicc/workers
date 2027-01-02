@@ -1,6 +1,7 @@
 import { Popover as PopoverPrimitive } from '@base-ui/react/popover'
 import type * as React from 'react'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
+import { useModalHost } from '@/lib/popup'
 import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 
@@ -36,7 +37,7 @@ function PopoverContent({
   > &
   Pick<PopoverPrimitive.Portal.Props, 'keepMounted'>) {
   return (
-    <PopoverPrimitive.Portal keepMounted={keepMounted}>
+    <PopoverPrimitive.Portal container={useModalHost()} keepMounted={keepMounted}>
       {/* A worker's popover stays under its `[data-iii-ui]` CSS scope. */}
       <PortalScope>
         <PopoverPrimitive.Positioner

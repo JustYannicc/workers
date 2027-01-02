@@ -132,6 +132,21 @@ const CONTROLS: Record<string, ReactNode> = {
       </DropdownMenuContent>
     </DropdownMenu>
   ),
+  nestedDialogs: (
+    <Dialog>
+      <DialogTrigger>Open editor</DialogTrigger>
+      <DialogContent>
+        <DialogTitle>Editor</DialogTitle>
+        <Dialog>
+          <DialogTrigger>Open details</DialogTrigger>
+          <DialogContent>
+            <DialogTitle>Details</DialogTitle>
+            <DialogClose>Finish</DialogClose>
+          </DialogContent>
+        </Dialog>
+      </DialogContent>
+    </Dialog>
+  ),
   menuInDialog: (
     <Dialog onOpenChange={say('dialog')}>
       <DialogTrigger>Edit</DialogTrigger>

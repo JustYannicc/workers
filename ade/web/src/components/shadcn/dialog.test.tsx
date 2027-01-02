@@ -3,6 +3,7 @@
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, describe, expect, it } from 'vitest'
+import { ExtensionScopeProvider } from '@/lib/ui-scope'
 import { Dialog, DialogContent, DialogTitle } from './dialog'
 
 ;(
@@ -20,14 +21,16 @@ function mount(className?: string) {
   const root = createRoot(container)
   act(() =>
     root.render(
-      <Dialog open>
-        <DialogContent className={className}>
-          <DialogTitle>Context</DialogTitle>
-          <div data-card="">
-            <span style={{ whiteSpace: 'nowrap' }}>≥ $76.96 ≥ $166.96</span>
-          </div>
-        </DialogContent>
-      </Dialog>,
+      <ExtensionScopeProvider scope="kanban">
+        <Dialog open>
+          <DialogContent className={className}>
+            <DialogTitle>Context</DialogTitle>
+            <div data-card="">
+              <span style={{ whiteSpace: 'nowrap' }}>≥ $76.96 ≥ $166.96</span>
+            </div>
+          </DialogContent>
+        </Dialog>
+      </ExtensionScopeProvider>,
     ),
   )
   cleanups.push(() => {
@@ -42,6 +45,15 @@ function mount(className?: string) {
 }
 
 describe('DialogContent sheet', () => {
+  it('keeps the overlay and the card together in the worker scope', () => {
+    const sheet = mount('kb-ticket-dialog')
+    const scope = sheet.parentElement
+    expect(scope?.dataset.iiiUi).toBe('kanban')
+    expect(
+      scope?.querySelector(':scope > [data-slot="dialog-overlay"]'),
+    ).toBeTruthy()
+  })
+
   // The sheet is a one-column grid. Its column must be `minmax(0, 1fr)`:
   // the implicit `auto` track grows to the content's min-content width, so
   // a worker's card with one nowrap value (the harness context breakdown's

@@ -2,6 +2,7 @@ import { Popover as PopoverPrimitive } from '@base-ui/react/popover'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
 import { Check, ChevronDown, LoaderCircle, Search } from '@iii-workers/icons'
 import * as React from 'react'
+import { useModalHost } from '@/lib/popup'
 import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 
@@ -152,6 +153,7 @@ export function Selector<T extends string>({
   'aria-invalid': ariaInvalid,
   'aria-describedby': ariaDescribedBy,
 }: SelectorProps<T>) {
+  const modalHost = useModalHost()
   const [internalOpen, setInternalOpen] = React.useState(false)
   const [internalQuery, setInternalQuery] = React.useState('')
   const [activeIndex, setActiveIndex] = React.useState<number | null>(null)
@@ -368,7 +370,7 @@ export function Selector<T extends string>({
           }
         />
 
-        <PopoverPrimitive.Portal>
+        <PopoverPrimitive.Portal container={modalHost}>
           <PortalScope>
             <PopoverPrimitive.Positioner
               align="start"

@@ -2,6 +2,7 @@ import { Select as SelectPrimitive } from '@base-ui/react/select'
 import { CheckIcon, ChevronDownIcon, ChevronUpIcon } from '@iii-workers/icons'
 import type * as React from 'react'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
+import { useModalHost } from '@/lib/popup'
 import { PortalScope } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 
@@ -78,7 +79,7 @@ function SelectContent({
     | 'collisionPadding'
   >) {
   return (
-    <SelectPrimitive.Portal>
+    <SelectPrimitive.Portal container={useModalHost()}>
       {/* A worker's select stays under its `[data-iii-ui]` CSS scope. */}
       <PortalScope>
         <SelectPrimitive.Positioner

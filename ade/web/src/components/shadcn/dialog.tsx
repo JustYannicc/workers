@@ -1,4 +1,4 @@
-import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
+import * as Primitive from '@ui-sdk/react/dialog'
 import { XIcon } from '@iii-workers/icons'
 import type * as React from 'react'
 import { Button } from '@/components/shadcn/button'
@@ -8,34 +8,44 @@ import {
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
-import { PortalScope } from '@/lib/ui-scope'
+import { focusTarget, type FocusTarget, ModalChildren, PopupPortal, popupTrigger, type StyledPart } from '@/lib/popup'
 import { cn } from '@/lib/utils'
 
-function Dialog({ ...props }: DialogPrimitive.Root.Props) {
-  return <DialogPrimitive.Root data-slot="dialog" {...props} />
+function Dialog({ disablePointerDismissal, ...props }: Primitive.DialogProps & { disablePointerDismissal?: boolean }) {
+  return <Primitive.Dialog closeOnOutsidePress={!disablePointerDismissal} {...props} />
 }
 
-function DialogTrigger({ ...props }: DialogPrimitive.Trigger.Props) {
-  return <DialogPrimitive.Trigger data-slot="dialog-trigger" {...props} />
+function DialogTrigger({ render, nativeButton: _nativeButton, ...props }: React.ComponentProps<typeof Primitive.DialogTrigger> & {
+  /** The rendered element determines button semantics. */
+  nativeButton?: boolean
+}) {
+  return <Primitive.DialogTrigger render={popupTrigger(render)} {...props} />
 }
 
-function DialogPortal({ ...props }: DialogPrimitive.Portal.Props) {
-  return <DialogPrimitive.Portal data-slot="dialog-portal" {...props} />
+function DialogPortal(props: React.ComponentProps<typeof PopupPortal>) {
+  return <PopupPortal data-slot="dialog-portal" {...props} />
 }
 
-function DialogClose({ ...props }: DialogPrimitive.Close.Props) {
-  return <DialogPrimitive.Close data-slot="dialog-close" {...props} />
+function DialogClose({
+  nativeButton: _nativeButton,
+  value,
+  ...props
+}: React.ComponentProps<'button'> & {
+  nativeButton?: boolean
+  render?: React.ComponentProps<typeof Primitive.DialogClose>['render']
+}) {
+  return <Primitive.DialogClose value={value?.toString()} {...props} />
 }
 
 function DialogOverlay({
   className,
   ...props
-}: DialogPrimitive.Backdrop.Props) {
+}: StyledPart<typeof Primitive.DialogBackdrop>) {
   return (
-    <DialogPrimitive.Backdrop
-      data-slot="dialog-overlay"
+    <Primitive.DialogBackdrop
+      render={<div data-slot="dialog-overlay" />}
       className={cn(
-        'fixed inset-0 isolate z-50 bg-scrim duration-100 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0',
+        'fixed inset-0 isolate z-50 m-0 h-auto max-h-none w-auto max-w-none border-0 bg-scrim p-0 duration-100 data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0',
         className,
       )}
       {...props}
@@ -74,18 +84,21 @@ function DialogContent({
   children,
   showCloseButton = true,
   variant = 'default',
+  initialFocus, finalFocus, role,
   ...props
-}: DialogPrimitive.Popup.Props & {
+}: Omit<StyledPart<typeof Primitive.DialogContent>, 'initialFocus' | 'finalFocus'> & {
   showCloseButton?: boolean
+  initialFocus?: FocusTarget
+  finalFocus?: FocusTarget
   variant?: keyof typeof DIALOG_VARIANT
 }) {
   return (
     <DialogPortal>
-      {/* A worker's dialog stays under its `[data-iii-ui]` CSS scope. */}
-      <PortalScope>
         <DialogOverlay />
-        <DialogPrimitive.Popup
-          data-slot="dialog-content"
+        <Primitive.DialogContent
+          initialFocus={focusTarget(initialFocus)}
+          finalFocus={focusTarget(finalFocus)}
+          render={role ? <div role={role} /> : undefined}
           className={cn(
             NEUTRAL_SURFACE,
             'fixed inset-0 z-50 m-auto grid h-fit w-full max-w-[calc(100%-2rem)] grid-cols-[minmax(0,1fr)] gap-4 rounded-xl bg-dialog-surface p-4 font-inter text-sm text-popover-foreground ring-1 ring-dialog-edge shadow-floating duration-100 outline-none sm:max-w-[var(--dialog-max-width,24rem)] data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
@@ -94,12 +107,13 @@ function DialogContent({
           )}
           {...props}
         >
+          <ModalChildren>
           {children}
           {showCloseButton && (
             <Tooltip>
               <TooltipTrigger
                 render={
-                  <DialogPrimitive.Close
+                  <Primitive.DialogClose
                     data-slot="dialog-close"
                     render={
                       <Button
@@ -117,8 +131,8 @@ function DialogContent({
               <TooltipContent side="bottom">Close</TooltipContent>
             </Tooltip>
           )}
-        </DialogPrimitive.Popup>
-      </PortalScope>
+          </ModalChildren>
+        </Primitive.DialogContent>
     </DialogPortal>
   )
 }
@@ -152,17 +166,17 @@ function DialogFooter({
     >
       {children}
       {showCloseButton && (
-        <DialogPrimitive.Close render={<Button variant="outline" />}>
+        <Primitive.DialogClose render={<Button variant="outline" />}>
           Close
-        </DialogPrimitive.Close>
+        </Primitive.DialogClose>
       )}
     </div>
   )
 }
 
-function DialogTitle({ className, ...props }: DialogPrimitive.Title.Props) {
+function DialogTitle({ className, ...props }: StyledPart<typeof Primitive.DialogTitle>) {
   return (
-    <DialogPrimitive.Title
+    <Primitive.DialogTitle
       data-slot="dialog-title"
       className={cn('text-base leading-none font-medium', className)}
       {...props}
@@ -173,9 +187,9 @@ function DialogTitle({ className, ...props }: DialogPrimitive.Title.Props) {
 function DialogDescription({
   className,
   ...props
-}: DialogPrimitive.Description.Props) {
+}: StyledPart<typeof Primitive.DialogDescription>) {
   return (
-    <DialogPrimitive.Description
+    <Primitive.DialogDescription
       data-slot="dialog-description"
       className={cn(
         'text-sm text-muted-foreground *:[a]:underline *:[a]:underline-offset-3 *:[a]:hover:text-foreground',
