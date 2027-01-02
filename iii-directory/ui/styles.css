@@ -4400,7 +4400,7 @@
   transition: color var(--motion-duration-fast), background-color var(--motion-duration-fast);
 }
 [data-iii-ui="iii-directory"] .dir-ui-po-trigger:hover,
-[data-iii-ui="iii-directory"] .dir-ui-po-trigger[data-popup-open] {
+[data-iii-ui="iii-directory"] .dir-ui-po-trigger:is([data-open], [data-popup-open]) {
   background: var(--color-surface-hover);
   color: var(--color-ink);
 }

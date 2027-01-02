@@ -1,8 +1,9 @@
 import { CheckIcon, ChevronRightIcon } from '@iii-workers/icons'
 import * as MenuPrimitive from '@ui-sdk/react/menu'
 import * as React from 'react'
-import { keepFocus } from '@/lib/popup-focus'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
+import { popupTrigger } from '@/lib/popup'
+import { keepFocus } from '@/lib/popup-focus'
 import { popupContainer, useExtensionScope, useInPopup } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 
@@ -52,6 +53,7 @@ function DropdownMenu({ onOpenChange, ...props }: MenuPrimitive.MenuProps) {
 
 function DropdownMenuTrigger({
   nativeButton: _nativeButton,
+  render,
   ref,
   ...props
 }: React.ComponentProps<typeof MenuPrimitive.MenuTrigger> & {
@@ -67,7 +69,13 @@ function DropdownMenuTrigger({
     },
     [back, ref],
   )
-  return <MenuPrimitive.MenuTrigger ref={keep} {...props} />
+  return (
+    <MenuPrimitive.MenuTrigger
+      render={popupTrigger(render)}
+      ref={keep}
+      {...props}
+    />
+  )
 }
 
 function DropdownMenuContent({
@@ -131,6 +139,7 @@ function DropdownMenuLabel({
 }) {
   return (
     <MenuPrimitive.MenuGroupLabel
+      render={<div data-slot="dropdown-menu-label" />}
       data-inset={inset}
       className={cn(
         'px-1.5 py-1 text-xs font-medium text-muted-foreground data-inset:pl-7',
@@ -185,6 +194,7 @@ function DropdownMenuSub({ ...props }: MenuPrimitive.MenuSubProps) {
 }
 
 function DropdownMenuSubTrigger({
+  render,
   className,
   inset,
   children,
@@ -195,6 +205,7 @@ function DropdownMenuSubTrigger({
 }) {
   return (
     <MenuPrimitive.MenuSubTrigger
+      render={popupTrigger(render, 'div')}
       data-inset={inset}
       className={cn(
         "flex cursor-default items-center gap-1.5 rounded-sm px-1.5 py-1 text-sm outline-hidden select-none focus:bg-surface-hover focus:text-foreground not-data-[variant=destructive]:focus:**:text-foreground data-inset:pl-7 data-open:bg-surface-selected data-open:text-foreground [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",

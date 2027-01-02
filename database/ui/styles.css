@@ -703,12 +703,12 @@
 }
 [data-iii-ui="database"] .db-grid th:hover .db-col-menu,
 [data-iii-ui="database"] .db-col-menu:focus-visible,
-[data-iii-ui="database"] .db-col-menu[data-popup-open] {
+[data-iii-ui="database"] .db-col-menu:is([data-open], [data-popup-open]) {
   opacity: 1;
   color: var(--color-ink);
 }
 [data-iii-ui="database"] .db-col-menu:hover,
-[data-iii-ui="database"] .db-col-menu[data-popup-open] {
+[data-iii-ui="database"] .db-col-menu:is([data-open], [data-popup-open]) {
   background: var(--color-surface-hover);
 }
 [data-iii-ui="database"] .db-grid td {

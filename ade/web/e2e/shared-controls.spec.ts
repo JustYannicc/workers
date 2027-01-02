@@ -99,6 +99,9 @@ test('a menu: arrows go round, a letter finds, a check keeps it open', async ({
   await open(page, 'menu')
   await press(page, 'Tab', 'Enter')
   await expect(page.getByRole('menuitem', { name: 'Open' })).toBeFocused()
+  await expect(
+    page.locator('[aria-haspopup="menu"][data-popup-open]'),
+  ).toHaveCount(1)
 
   await press(page, 'ArrowDown')
   await expect(page.getByRole('menuitem', { name: 'Move' })).toBeFocused()
@@ -348,7 +351,9 @@ test.describe('on a phone', () => {
   })
 })
 
-test('a second dialog gives focus back to the first and then to the page', async ({ page }) => {
+test('a second dialog gives focus back to the first and then to the page', async ({
+  page,
+}) => {
   await open(page, 'nestedDialogs')
   await press(page, 'Tab', 'Enter')
   const details = page.getByRole('button', { name: 'Open details' })
@@ -364,7 +369,9 @@ test('a second dialog gives focus back to the first and then to the page', async
   await expect(page.getByRole('button', { name: 'Open editor' })).toBeFocused()
 })
 
-test('an alert waits for an answer on outside press and focuses Cancel', async ({ page }) => {
+test('an alert waits for an answer on outside press and focuses Cancel', async ({
+  page,
+}) => {
   await open(page, 'alert')
   await press(page, 'Tab', 'Enter')
   const alert = page.getByRole('alertdialog', { name: 'Discard changes?' })
@@ -378,7 +385,9 @@ test('an alert waits for an answer on outside press and focuses Cancel', async (
   await expect(page.getByRole('button', { name: 'Ask' })).toBeFocused()
 })
 
-test('a side sheet sits on its requested edge and closes with Escape', async ({ page }) => {
+test('a side sheet sits on its requested edge and closes with Escape', async ({
+  page,
+}) => {
   await open(page, 'sheet')
   await press(page, 'Tab', 'Enter')
   const panel = page.getByRole('dialog', { name: 'Panel' })
@@ -392,7 +401,9 @@ test('a side sheet sits on its requested edge and closes with Escape', async ({ 
 test.describe('phone sheet', () => {
   test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
 
-  test('Tab stays inside and Escape and a swipe restore focus', async ({ page }) => {
+  test('Tab stays inside and Escape and a swipe restore focus', async ({
+    page,
+  }) => {
     await open(page, 'phoneSheet')
     const trigger = page.getByRole('button', { name: 'Show settings' })
     const sheet = page.getByRole('dialog', { name: 'Settings' })
@@ -410,26 +421,42 @@ test.describe('phone sheet', () => {
     await trigger.tap()
     const grip = sheet.locator('[data-sheet-grip]')
     await grip.waitFor()
-    await expect.poll(async () => {
-      const rect = await sheet.boundingBox()
-      return rect && Math.round(rect.y + rect.height)
-    }).toBe(832)
+    await expect
+      .poll(async () => {
+        const rect = await sheet.boundingBox()
+        return rect && Math.round(rect.y + rect.height)
+      })
+      .toBe(832)
     const box = await grip.boundingBox()
     if (!box) throw new Error('Missing sheet grip')
     const session = await page.context().newCDPSession(page)
-    const point = (dy: number) => ({ x: box.x + box.width / 2, y: box.y + 6 + dy })
-    await session.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point(0)] })
+    const point = (dy: number) => ({
+      x: box.x + box.width / 2,
+      y: box.y + 6 + dy,
+    })
+    await session.send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [point(0)],
+    })
     for (const dy of [10, 30, 60, 90, 115]) {
-      await session.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [point(dy)] })
+      await session.send('Input.dispatchTouchEvent', {
+        type: 'touchMove',
+        touchPoints: [point(dy)],
+      })
     }
-    await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await session.send('Input.dispatchTouchEvent', {
+      type: 'touchEnd',
+      touchPoints: [],
+    })
     await session.detach()
     await expect(sheet).toHaveCount(0)
     await expect(trigger).toBeFocused()
   })
 })
 
-test('the image viewer focuses its stage even for an unavailable picture', async ({ page }) => {
+test('the image viewer focuses its stage even for an unavailable picture', async ({
+  page,
+}) => {
   await open(page, 'picture')
   await press(page, 'Tab', 'Enter')
   const viewer = page.getByRole('dialog', { name: 'Image viewer: Garden' })
@@ -439,7 +466,9 @@ test('the image viewer focuses its stage even for an unavailable picture', async
   await expect(page.getByRole('button', { name: 'Show picture' })).toBeFocused()
 })
 
-test('a popover inside a dialog accepts input and closes first', async ({ page }) => {
+test('a popover inside a dialog accepts input and closes first', async ({
+  page,
+}) => {
   await open(page, 'popoverInDialog')
   await press(page, 'Tab', 'Enter')
   const dialog = page.getByRole('dialog', { name: 'Options', exact: true })
@@ -458,7 +487,9 @@ test('a popover inside a dialog accepts input and closes first', async ({ page }
   await expect(page.getByRole('button', { name: 'Configure' })).toBeFocused()
 })
 
-test('a tooltip stays in its dialog and leaves focus on the trigger', async ({ page }) => {
+test('a tooltip stays in its dialog and leaves focus on the trigger', async ({
+  page,
+}) => {
   await open(page, 'tip')
   await press(page, 'Tab', 'Enter')
   const dialog = page.getByRole('dialog', { name: 'Inspector' })
@@ -472,13 +503,18 @@ test('a tooltip stays in its dialog and leaves focus on the trigger', async ({ p
   await expect(dialog).toBeVisible()
 })
 
-test('a worker select keeps rich labels, open attributes and outside press focus', async ({ page }) => {
+test('a worker select keeps rich labels, open attributes and outside press focus', async ({
+  page,
+}) => {
   await open(page, 'labeledSelect')
   const trigger = page.getByRole('combobox', { name: 'Letter' })
   await expect(trigger.locator('strong')).toHaveText('Alpha')
   await press(page, 'Tab', 'Enter')
   await expect(page.getByRole('option', { name: 'Alpha' })).toBeFocused()
-  await expect(page.locator('[role="combobox"]')).toHaveAttribute('data-popup-open', '')
+  await expect(page.locator('[role="combobox"]')).toHaveAttribute(
+    'data-popup-open',
+    '',
+  )
   await page.mouse.click(800, 500)
   await expect(page.getByRole('listbox')).toHaveCount(0)
   await expect(trigger).toBeFocused()

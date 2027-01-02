@@ -223,7 +223,7 @@
 
 [data-iii-ui='judge'] .judge-ui-session-trigger:hover,
 [data-iii-ui='judge'] .judge-ui-session-trigger[data-state='open'],
-[data-iii-ui='judge'] .judge-ui-session-trigger[data-popup-open] {
+[data-iii-ui='judge'] .judge-ui-session-trigger:is([data-open], [data-popup-open]) {
   background: var(--color-surface-hover);
   color: var(--color-ink);
 }

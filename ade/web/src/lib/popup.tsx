@@ -1,4 +1,4 @@
-import { renderElement, type RenderProp } from '@ui-sdk/react/primitive'
+import { type RenderProp, renderElement } from '@ui-sdk/react/primitive'
 import type * as React from 'react'
 import { createPortal } from 'react-dom'
 import { PortalScope } from './ui-scope'
@@ -23,9 +23,17 @@ export function focusTarget(target?: FocusTarget) {
 }
 
 // Released worker styles still select the old trigger attribute.
-export function popupTrigger<State extends { open: boolean }>(render?: RenderProp<State>): RenderProp<State> {
+export function popupTrigger<State extends { open: boolean }>(
+  render?: RenderProp<State>,
+  tag = 'button',
+): RenderProp<State> {
   return (props, state) =>
-    renderElement('button', { ...props, 'data-popup-open': state.open ? '' : undefined }, render, state)
+    renderElement(
+      tag,
+      { ...props, 'data-popup-open': state.open ? '' : undefined },
+      render,
+      state,
+    )
 }
 
 export function PopupPortal({
@@ -34,11 +42,16 @@ export function PopupPortal({
   keepMounted: _keepMounted, // UI SDK owns the lifetime of each part.
   ...props
 }: React.ComponentProps<'div'> & {
-  container?: HTMLElement | ShadowRoot | React.RefObject<HTMLElement | ShadowRoot | null> | null
+  container?:
+    | HTMLElement
+    | ShadowRoot
+    | React.RefObject<HTMLElement | ShadowRoot | null>
+    | null
   keepMounted?: boolean
 }) {
   if (typeof document === 'undefined') return null
-  const host = container && 'current' in container ? container.current : container
+  const host =
+    container && 'current' in container ? container.current : container
   return createPortal(
     <div className="contents" {...props}>
       <PortalScope>{children}</PortalScope>

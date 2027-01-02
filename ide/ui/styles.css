@@ -2437,7 +2437,7 @@
       background-color var(--motion-duration-fast) var(--motion-ease-standard);
   }
   .shui-bp-chip:hover,
-  .shui-bp-chip[data-popup-open] { background: var(--color-surface-hover); color: var(--color-ink); }
+  .shui-bp-chip:is([data-open], [data-popup-open]) { background: var(--color-surface-hover); color: var(--color-ink); }
   .shui-bp-chip:focus-visible { outline: 2px solid var(--color-rule-focus); outline-offset: 1px; }
   .shui-bp-chip:disabled { cursor: default; opacity: 0.5; }
   .shui-bp-chip-icon { flex: none; width: 16px; height: 16px; }
@@ -2453,7 +2453,7 @@
     color: var(--color-muted-foreground);
     transition: rotate var(--motion-duration-control) var(--motion-ease-standard);
   }
-  .shui-bp-chip[data-popup-open] .shui-bp-caret { rotate: 180deg; }
+  .shui-bp-chip:is([data-open], [data-popup-open]) .shui-bp-caret { rotate: 180deg; }
   .shui-bp-warn { color: var(--color-warn); }
   .shui-bp-dirty {
     flex: none;
@@ -2723,7 +2723,7 @@
       border-color var(--motion-duration-fast) var(--motion-ease-standard);
   }
   .shui-wt-chip:hover,
-  .shui-wt-chip[data-popup-open] {
+  .shui-wt-chip:is([data-open], [data-popup-open]) {
     border-color: var(--color-edge);
     background: var(--color-surface-hover);
     color: var(--color-ink);
@@ -2745,7 +2745,7 @@
     opacity: 0.6;
     transition: rotate var(--motion-duration-control) var(--motion-ease-standard);
   }
-  .shui-wt-switcher[data-side="top"] .shui-wt-chip[data-popup-open] .shui-wt-chip-caret { rotate: 180deg; }
+  .shui-wt-switcher[data-side="top"] .shui-wt-chip:is([data-open], [data-popup-open]) .shui-wt-chip-caret { rotate: 180deg; }
   .shui-wt-chip-branch { min-width: 0; }
   /* a branch name: the prefix quieter, the name truncating */
   .shui-branch-name { display: inline-flex; min-width: 0; max-width: 100%; align-items: baseline; }
@@ -2759,7 +2759,7 @@
   }
   .shui-branch-name-rest { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .shui-wt-chip:hover .shui-branch-name-prefix,
-  .shui-wt-chip[data-popup-open] .shui-branch-name-prefix { color: var(--color-ink-faint); }
+  .shui-wt-chip:is([data-open], [data-popup-open]) .shui-branch-name-prefix { color: var(--color-ink-faint); }
   .shui-wt-chip-dirty {
     flex: none;
     width: 6px;

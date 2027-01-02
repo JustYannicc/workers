@@ -1,15 +1,42 @@
 import { type ReactNode, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from '../src/components/shadcn/alert-dialog'
+import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from '../src/components/shadcn/popover'
-import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogTitle, AlertDialogTrigger } from '../src/components/shadcn/alert-dialog'
-import { Sheet, SheetTrigger, SheetContent, SheetTitle } from '../src/components/shadcn/sheet'
-import { Select as ShadcnSelect, SelectTrigger, SelectValue, SelectContent, SelectItem } from '../src/components/shadcn/select'
-import { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider } from '../src/components/shadcn/tooltip'
-import { BottomSheet, BottomSheetTrigger, BottomSheetContent } from '../src/components/ui/BottomSheet'
+import {
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  Select as ShadcnSelect,
+} from '../src/components/shadcn/select'
+import {
+  Sheet,
+  SheetContent,
+  SheetTitle,
+  SheetTrigger,
+} from '../src/components/shadcn/sheet'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '../src/components/shadcn/tooltip'
+import {
+  BottomSheet,
+  BottomSheetContent,
+  BottomSheetTrigger,
+} from '../src/components/ui/BottomSheet'
 import { Button } from '../src/components/ui/Button'
 import { Checkbox } from '../src/components/ui/Checkbox'
 import { ConfirmDialog } from '../src/components/ui/ConfirmDialog'
@@ -105,7 +132,13 @@ function Picture() {
   return (
     <>
       <Button onClick={() => setOpen(true)}>Show picture</Button>
-      <ImageViewer open={open} onOpenChange={setOpen} alt="Photo" title="Garden" src={null} />
+      <ImageViewer
+        open={open}
+        onOpenChange={setOpen}
+        alt="Photo"
+        title="Garden"
+        src={null}
+      />
     </>
   )
 }
@@ -148,8 +181,13 @@ const CONTROLS: Record<string, ReactNode> = {
     </DropdownMenu>
   ),
   labeledSelect: (
-    <ShadcnSelect defaultValue="a" items={{ a: <strong>Alpha</strong>, b: 'Beta' }}>
-      <SelectTrigger aria-label="Letter"><SelectValue /></SelectTrigger>
+    <ShadcnSelect
+      defaultValue="a"
+      items={{ a: <strong>Alpha</strong>, b: 'Beta' }}
+    >
+      <SelectTrigger aria-label="Letter">
+        <SelectValue />
+      </SelectTrigger>
       <SelectContent>
         <SelectItem value="a">Alpha</SelectItem>
         <SelectItem value="b">Beta</SelectItem>
@@ -162,7 +200,9 @@ const CONTROLS: Record<string, ReactNode> = {
       <DialogContent>
         <DialogTitle>Inspector</DialogTitle>
         <Tooltip>
-          <TooltipTrigger delay={0} render={<Button />}>Details</TooltipTrigger>
+          <TooltipTrigger delay={0} render={<Button />}>
+            Details
+          </TooltipTrigger>
           <TooltipContent>More information</TooltipContent>
         </Tooltip>
       </DialogContent>
@@ -191,7 +231,9 @@ const CONTROLS: Record<string, ReactNode> = {
       <AlertDialogTrigger>Ask</AlertDialogTrigger>
       <AlertDialogContent>
         <AlertDialogTitle>Discard changes?</AlertDialogTitle>
-        <AlertDialogDescription>Unsaved edits will be lost.</AlertDialogDescription>
+        <AlertDialogDescription>
+          Unsaved edits will be lost.
+        </AlertDialogDescription>
         <AlertDialogCancel>Keep editing</AlertDialogCancel>
       </AlertDialogContent>
     </AlertDialog>

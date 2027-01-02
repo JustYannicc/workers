@@ -399,7 +399,7 @@
   transition: rotate var(--motion-duration-control) var(--motion-ease-standard);
 }
 
-[data-iii-ui='voice'] .voice-select[data-popup-open] > svg {
+[data-iii-ui='voice'] .voice-select:is([data-open], [data-popup-open]) > svg {
   rotate: 180deg;
 }
 

@@ -422,7 +422,7 @@
   margin-block: 6px;
 }
 
-[data-iii-ui="kanban"] .kb-menu [data-slot="dropdown-menu-label"] {
+[data-iii-ui="kanban"] .kb-menu :is([data-slot="menu-group-label"], [data-slot="dropdown-menu-label"]) {
   padding-block: 6px 4px;
 }
 

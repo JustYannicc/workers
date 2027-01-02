@@ -41,7 +41,7 @@
   font-weight: var(--font-weight-medium);
   letter-spacing: inherit;
 }
-[data-iii-ui="chat-client"] .tc-menu [role^="menuitem"]:is([data-highlighted], [data-popup-open]) {
+[data-iii-ui="chat-client"] .tc-menu [role^="menuitem"]:is([data-highlighted], [data-open], [data-popup-open]) {
   background: var(--color-surface-selected);
 }
 /* Each icon in the middle of the same room, whatever its size. */
@@ -76,7 +76,7 @@
 [data-iii-ui="chat-client"] .tc-menu :is([role="menuitemcheckbox"], [role="menuitemradio"]) {
   padding-right: 36px;
 }
-[data-iii-ui="chat-client"] .tc-menu [data-slot="dropdown-menu-label"] {
+[data-iii-ui="chat-client"] .tc-menu :is([data-slot="menu-group-label"], [data-slot="dropdown-menu-label"]) {
   padding: 7px 10px 6px;
 }
 [data-iii-ui="chat-client"] .tc-menu [role="separator"] {
