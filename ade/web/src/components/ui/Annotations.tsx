@@ -466,7 +466,7 @@ export function AnnotationList({
           key={annotation.id}
           data-annotation-row={annotation.id}
           data-selected={annotation.id === selectedId || undefined}
-          className="flex items-center gap-2 border-b border-edge px-3 py-1.5 data-[selected]:bg-surface-selected"
+          className="flex items-center gap-2 border-b border-row-line px-3 py-1.5 data-[selected]:bg-selected data-[selected]:weight-selected data-[selected]:ink-selected-foreground"
         >
           <span
             aria-hidden

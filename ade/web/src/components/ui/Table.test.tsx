@@ -36,7 +36,7 @@ describe('Table', () => {
     // The shadcn table parts, under the console's viewport and frame.
     expect(html).toContain('data-slot="table-container"')
     expect(html).toContain('custom-viewport')
-    expect(html).toContain('rounded-lg border border-border')
+    expect(html).toContain('rounded-lg border border-card-frame')
     expect(html).toContain('data-density="compact"')
     expect(html).toContain('data-interactive="true"')
     expect(html).toContain('data-selected="true"')

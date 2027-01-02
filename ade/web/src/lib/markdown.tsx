@@ -917,7 +917,7 @@ const components: Components = {
     return (
       <pre
         className={cn(
-          'rounded-lg border border-border bg-bg overflow-x-auto px-5 py-4 my-4 font-code text-xs leading-[1.55] text-ink',
+          'rounded-lg border border-card-frame bg-bg overflow-x-auto px-5 py-4 my-4 font-code text-xs leading-[1.55] text-ink',
           className,
         )}
         {...rest}

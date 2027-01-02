@@ -121,7 +121,7 @@ export function QueuedStrip({
       </div>
       {collapsed ? null : (
         <>
-          <ul className="flex flex-col gap-0.5 border-t border-edge py-1">
+          <ul className="flex flex-col gap-0.5 border-t border-row-line py-1">
             {rows.map((row, index) => {
               const movable = !draining && canMove(row.id)
               const first = index === 0

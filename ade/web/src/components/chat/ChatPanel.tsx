@@ -709,7 +709,7 @@ export function ChatPanel({
             className={cn(
               'learn-iii-conversations bg-sidebar',
               /* The hairline where the list meets the chat. */
-              'border-border',
+              'border-row-line',
               panelSide === 'right' ? 'border-l' : 'border-r',
             )}
             label="Chats"

@@ -343,7 +343,7 @@ function SideChatPageContent({
       {/* The phone chat header's grid: 44px icon columns 12px in from
  each edge (under the app bar's ☰ and search), the title first and
  the chat it came from under it, one hairline at the foot. */}
-      <header className="flex h-14 shrink-0 items-center gap-2 border-b border-edge px-3">
+      <header className="flex h-14 shrink-0 items-center gap-2 border-b border-row-line px-3">
         <IconButton
           label={`Back to ${parentTitle}`}
           size="touch"

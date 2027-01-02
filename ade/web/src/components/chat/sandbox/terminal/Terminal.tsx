@@ -56,9 +56,9 @@ export function Terminal({
   className,
 }: TerminalProps) {
   return (
-    <div className={cn('border-t border-border', className)} data-keep-mono>
+    <div className={cn('border-t border-row-line', className)} data-keep-mono>
       {command !== undefined ? (
-        <div className=" border-b border-border px-3 py-2 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+        <div className=" border-b border-row-line px-3 py-2 flex flex-wrap items-center gap-x-3 gap-y-1.5">
           <span className="font-mono text-body text-ink whitespace-pre-wrap break-all">
             <Prompt symbol="$" className={running ? 'animate-pulse' : ''} />
             <span className="ml-2">{command}</span>
@@ -70,7 +70,7 @@ export function Terminal({
           ) : null}
         </div>
       ) : chips ? (
-        <div className=" border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
+        <div className=" border-b border-row-line px-3 py-2 flex flex-wrap items-center gap-1.5">
           {chips}
         </div>
       ) : null}
@@ -84,7 +84,7 @@ export function Terminal({
       )}
 
       {footer ? (
-        <div className=" border-t border-border px-3 py-1.5 flex flex-wrap items-center gap-2">
+        <div className=" border-t border-row-line px-3 py-1.5 flex flex-wrap items-center gap-2">
           {footer}
         </div>
       ) : null}

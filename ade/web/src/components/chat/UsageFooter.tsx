@@ -193,7 +193,7 @@ export function UsageFooter() {
     <section
       aria-label={FOOTER_TITLE}
       data-usage-footer=""
-      className="flex shrink-0 flex-col gap-2 border-t border-border px-2 pt-2.5 pb-3"
+      className="flex shrink-0 flex-col gap-2 border-t border-row-line px-2 pt-2.5 pb-3"
     >
       {claude ? (
         <>

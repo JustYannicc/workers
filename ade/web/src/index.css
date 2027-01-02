@@ -235,11 +235,24 @@
   /* How wide the content of a page may get. `initial` leaves every page its
      own width: its sheet says `max-width: var(--page-width, 1040px)`. */
   --page-width: initial;
+
+  /* A style sets card-edge here. Without one, framed groups keep the
+     border colour and rings keep their translucent ink. Resolve both on
+     the root before supplying the ring default to existing worker sheets. */
+  --color-card-edge: initial;
+  --iii-ui-card-ring: var(
+    --color-card-edge,
+    color-mix(in oklab, var(--foreground) 10%, transparent)
+  );
   /* How wide the bar at the start of a chosen row is (lists, trees and
      navigation). */
   --selected-bar: 0px;
   /* `hidden` takes the tick beside a chosen entry away. */
   --selected-tick: initial;
+}
+
+body {
+  --color-card-edge: var(--iii-ui-card-ring);
 }
 
 @theme static {
@@ -336,7 +349,8 @@
   /* The structural strokes: the design-system `border` on panels, cards,
      popovers and dialogs, `input` on form controls. */
   --color-edge: var(--border);
-  --color-card-edge: color-mix(in oklab, var(--foreground) 10%, transparent);
+  --color-card-edge: var(--iii-ui-card-ring);
+  --color-card-frame: var(--color-card-edge, var(--color-edge));
   --color-card-surface: var(--card);
   --color-popover-surface: var(--popover);
   --color-popover-edge: color-mix(in oklab, var(--foreground) 10%, transparent);
@@ -579,7 +593,7 @@
      stays a single source; the dark block only re-tints them. */
   --iii-ui-lift-highlight: oklch(1 0 0 / 0.7);
   --iii-ui-lift-ring: transparent;
-  --iii-ui-lift-edge: var(--color-card-edge);
+  --iii-ui-lift-edge: var(--iii-ui-card-ring);
   --iii-ui-lift-drop: oklch(0 0 0 / 0.06);
   --shadow-lift:
     inset 0 1px 0 0 var(--iii-ui-lift-highlight),
@@ -748,7 +762,7 @@
      which a black edge never showed) and heavier drops. */
   --iii-ui-lift-highlight: oklch(1 0 0 / 0.06);
   --iii-ui-lift-ring: transparent;
-  --iii-ui-lift-edge: var(--color-card-edge);
+  --iii-ui-lift-edge: var(--iii-ui-card-ring);
   --iii-ui-lift-drop: oklch(0 0 0 / 0.3);
   --color-alert-muted: color-mix(in oklab, var(--destructive) 12%, transparent);
   --color-warn: var(--warning);
@@ -1585,6 +1599,37 @@
    at the `--selected-*` tokens, so a caller's own class wins on it too. */
 @utility weight-row {
   font-weight: var(--row-weight, inherit);
+}
+
+/* Rows with secondary text put the weight on the title alone. */
+@utility selected-row-text {
+  --row-ink: var(--selected-ink);
+  --row-weight: var(--selected-weight);
+}
+
+@utility weight-row-medium {
+  font-weight: var(--row-weight, var(--font-weight-medium));
+}
+
+@utility weight-selected {
+  font-weight: var(--selected-weight, inherit);
+}
+
+@utility weight-selected-medium {
+  font-weight: var(--selected-weight, var(--font-weight-medium));
+}
+
+@utility selected-tick {
+  visibility: var(--selected-tick, inherit);
+}
+
+/* Keep each group's original minimum when a style asks for less space. */
+@utility gap-group-sm {
+  gap: max(--spacing(2), var(--spacing-group-gap));
+}
+
+@utility gap-group-md {
+  gap: max(--spacing(2.5), var(--spacing-group-gap));
 }
 
 /* The first of two lines in a navigation row: medium at rest, and the weight a

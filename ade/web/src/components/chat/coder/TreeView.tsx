@@ -39,8 +39,8 @@ export function TreeView({ input, output, running }: TreeViewProps) {
   const summary = resp ? summariseTree(resp.root) : null
 
   return (
-    <div className="border-t border-border">
-      <div className=" border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
+    <div className="border-t border-row-line">
+      <div className=" border-b border-row-line px-3 py-2 flex flex-wrap items-center gap-1.5">
         <Chip label="path">{resp?.path ?? req.path ?? '.'}</Chip>
         {req.max_depth != null ? (
           <Chip label="depth">{req.max_depth}</Chip>

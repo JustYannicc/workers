@@ -171,7 +171,7 @@ export function ContextSectionsMenu({ phone }: { phone: boolean }) {
           <span className="text-xs text-ink-faint">Drag to reorder</span>
         </div>
         {list}
-        <div className="-mx-1.5 my-1 h-px bg-border" />
+        <div className="-mx-1.5 my-(--spacing-group-gap) h-px bg-row-line" />
         {reset}
         <LiveRegion announcement={announcement} />
       </PopoverContent>

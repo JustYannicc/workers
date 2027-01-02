@@ -12,7 +12,7 @@ describe('Markdown tables', () => {
 
     // The shadcn table parts under the console's viewport and frame.
     expect(html).toContain('data-slot="table-container"')
-    expect(html).toContain('rounded-lg border border-border')
+    expect(html).toContain('rounded-lg border border-card-frame')
     expect(html).toContain('data-slot="table-header"')
     expect(html).toContain('data-slot="table-row"')
     expect(html).toContain('data-slot="table-head"')

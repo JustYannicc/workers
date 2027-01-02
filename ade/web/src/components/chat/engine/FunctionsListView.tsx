@@ -23,7 +23,7 @@ export function FunctionsListView({
 
   if (running) {
     return (
-      <div className="border-t border-border">
+      <div className="border-t border-row-line">
         <ListHeader
           count={0}
           noun="functions"
@@ -41,7 +41,7 @@ export function FunctionsListView({
   if (!resp) return null
 
   return (
-    <div className="border-t border-border">
+    <div className="border-t border-row-line">
       <ListHeader
         count={resp.functions.length}
         noun="functions"
@@ -52,7 +52,7 @@ export function FunctionsListView({
           · no functions returned
         </div>
       ) : (
-        <ul className="divide-y divide-border">
+        <ul className="divide-y divide-row-line">
           {resp.functions.map((fn) => (
             <li
               key={`${fn.worker_name}:${fn.function_id}`}

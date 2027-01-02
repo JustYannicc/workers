@@ -23,8 +23,8 @@ function isEmpty(v: unknown): boolean {
  */
 export function SubmitResultView({ input, running }: SubmitResultViewProps) {
   return (
-    <div className="border-t border-border">
-      <div className=" px-3 py-1.5 border-b border-border iii-ui-eyebrow">
+    <div className="border-t border-row-line">
+      <div className=" px-3 py-1.5 border-b border-row-line iii-ui-eyebrow">
         {running ? 'submitting result…' : 'submitted result'}
       </div>
       {isEmpty(input) ? (

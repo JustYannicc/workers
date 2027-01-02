@@ -24,7 +24,7 @@ export function WorkersListView({
 
   if (running) {
     return (
-      <div className="border-t border-border">
+      <div className="border-t border-row-line">
         <ListHeader
           count={0}
           noun="workers"
@@ -42,7 +42,7 @@ export function WorkersListView({
   if (!resp) return null
 
   return (
-    <div className="border-t border-border">
+    <div className="border-t border-row-line">
       <ListHeader
         count={resp.workers.length}
         noun="workers"
@@ -53,7 +53,7 @@ export function WorkersListView({
           · no workers connected
         </div>
       ) : (
-        <ul className="divide-y divide-border">
+        <ul className="divide-y divide-row-line">
           {resp.workers.map((w) => (
             <WorkerRow key={w.id} worker={w} />
           ))}

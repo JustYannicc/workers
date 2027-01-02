@@ -63,7 +63,7 @@ function GenericObserverSource({
     >
       <div
         className={cn(
-          'flex flex-col gap-1.5 border-b border-border px-3 py-2',
+          'flex flex-col gap-1.5 border-b border-row-line px-3 py-2',
           presentation === 'compact' && 'border-b-0 p-0',
         )}
       >
@@ -164,8 +164,8 @@ function SourceJson({
       className={cn(
         'max-h-64 overflow-auto',
         compact
-          ? 'rounded-sm border border-edge bg-muted'
-          : 'border-b border-border',
+          ? 'rounded-sm border border-card-frame bg-muted'
+          : 'border-b border-row-line',
       )}
     >
       <JsonHighlight code={json} wrap />
@@ -207,7 +207,7 @@ export function ObserverSourceSection({
 }) {
   return (
     <>
-      <div className="border-b border-border bg-paper-2 px-3 py-1.5 font-sans text-meta font-semibold text-ink-faint">
+      <div className="border-b border-row-line bg-paper-2 px-3 py-1.5 font-sans text-meta font-semibold text-ink-faint">
         {label}
       </div>
       <ObserverSource activity={activity} />

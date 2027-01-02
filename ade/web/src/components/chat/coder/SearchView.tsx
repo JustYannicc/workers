@@ -39,8 +39,8 @@ export function SearchView({ input, output, running }: SearchViewProps) {
   const ignoreCase = !!req.ignore_case
 
   return (
-    <div className="border-t border-border">
-      <div className=" border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
+    <div className="border-t border-row-line">
+      <div className=" border-b border-row-line px-3 py-2 flex flex-wrap items-center gap-1.5">
         <Chip label="query">{`"${req.query}"`}</Chip>
         <RequestChips req={req} />
         {resp ? (
@@ -85,7 +85,7 @@ export function SearchView({ input, output, running }: SearchViewProps) {
                 /* Single rule between the two sections — the content
  section's last group drops its own border-b. */
                 className={
-                  groups.length > 0 ? 'border-t border-border' : undefined
+                  groups.length > 0 ? 'border-t border-row-line' : undefined
                 }
               />
             ) : null}
@@ -135,7 +135,7 @@ function RequestChips({ req }: { req: SearchRequest }) {
 
 function SectionLabel({ children }: { children: ReactNode }) {
   return (
-    <div className=" border-b border-border px-3 py-1 iii-ui-eyebrow">
+    <div className=" border-b border-row-line px-3 py-1 iii-ui-eyebrow">
       {children}
     </div>
   )
@@ -159,7 +159,7 @@ function ContentSection({
       {groups.map((group) => (
         <div
           key={group.path}
-          className="border-b border-border last:border-b-0"
+          className="border-b border-row-line last:border-b-0"
         >
           <div className="px-3 pt-1.5 text-accent-ink break-all">
             {group.path}
@@ -242,7 +242,7 @@ function PathSection({
       {paths.map((p) => (
         <div
           key={p.path}
-          className="border-b border-border last:border-b-0 px-3 py-1 text-accent-ink break-all"
+          className="border-b border-row-line last:border-b-0 px-3 py-1 text-accent-ink break-all"
         >
           {renderWithHighlight(p.path, query, { isRegex, ignoreCase })}
         </div>

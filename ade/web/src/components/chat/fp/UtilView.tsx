@@ -46,7 +46,7 @@ export function UtilView({
   const empty = !running && isEmptyValue(value)
 
   return (
-    <div className="border-t border-border">
+    <div className="border-t border-row-line">
       <MetaRow>
         <StatusPill label={op} variant={running ? 'default' : 'accent'} />
         {req?.path != null ? (

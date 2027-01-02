@@ -44,8 +44,8 @@ export function ListFolderView({
     output != null ? safeParseResponse(listFolderResponseSchema, output) : null
 
   return (
-    <div className="border-t border-border">
-      <div className=" border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
+    <div className="border-t border-row-line">
+      <div className=" border-b border-row-line px-3 py-2 flex flex-wrap items-center gap-1.5">
         <Chip label="path">{resp?.path ?? req.path ?? '.'}</Chip>
         {resp ? (
           <>
@@ -88,7 +88,7 @@ export function ListFolderView({
       )}
 
       {resp?.has_more ? (
-        <div className=" border-t border-border px-3 py-1.5">
+        <div className=" border-t border-row-line px-3 py-1.5">
           <FooterPill tone="warn">More pages available</FooterPill>
         </div>
       ) : null}

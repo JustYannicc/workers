@@ -30,7 +30,7 @@ export function ObserversListView({
 
   if (running) {
     return (
-      <div className="border-t border-border">
+      <div className="border-t border-row-line">
         <ListHeader
           count={0}
           noun="observers"
@@ -48,7 +48,7 @@ export function ObserversListView({
   if (!resp) return null
 
   return (
-    <div className="border-t border-border">
+    <div className="border-t border-row-line">
       <ListHeader
         count={resp.observers.length}
         noun="observers"
@@ -59,7 +59,7 @@ export function ObserversListView({
           · no observers returned
         </div>
       ) : (
-        <ul className="divide-y divide-border">
+        <ul className="divide-y divide-row-line">
           {resp.observers.map((observer) => (
             <ObserverRow key={observer.id} observer={observer} />
           ))}

@@ -39,6 +39,7 @@ export const tokenNames = Object.freeze([
   '--color-rule-focus',
   '--color-edge',
   '--color-card-edge',
+  '--color-card-frame',
   '--color-control-edge',
   '--color-row-line',
   '--color-selected',

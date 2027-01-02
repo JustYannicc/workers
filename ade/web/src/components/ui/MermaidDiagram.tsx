@@ -106,10 +106,10 @@ export function MermaidDiagram({ source }: { source: string }) {
   return (
     <figure
       ref={figureRef}
-      className="my-4 min-w-0 max-w-full rounded-lg border border-border bg-bg"
+      className="my-4 min-w-0 max-w-full rounded-lg border border-card-frame bg-bg"
       data-mermaid-diagram=""
     >
-      <figcaption className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2 text-xs text-ink-faint">
+      <figcaption className="flex flex-wrap items-center justify-between gap-2 border-b border-row-line px-4 py-2 text-xs text-ink-faint">
         <span>Mermaid</span>
         {current?.url ? (
           <div className="flex items-center gap-1">
@@ -177,7 +177,7 @@ export function MermaidDiagram({ source }: { source: string }) {
               }}
             />
           </section>
-          <details className="border-t border-border">
+          <details className="border-t border-row-line">
             <summary className="cursor-pointer px-4 py-2 text-xs text-ink-faint">
               View source
             </summary>

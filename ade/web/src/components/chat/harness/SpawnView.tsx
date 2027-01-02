@@ -86,7 +86,7 @@ export function SpawnView({ input, output, running }: SpawnViewProps) {
 
   if (running) {
     return (
-      <div className="border-t border-border">
+      <div className="border-t border-row-line">
         <MetaRow>
           <StatusPill label="spawning" variant="default" />
           <SpawnChips req={req} />
@@ -100,7 +100,7 @@ export function SpawnView({ input, output, running }: SpawnViewProps) {
   }
 
   return (
-    <div className="border-t border-border">
+    <div className="border-t border-row-line">
       <MetaRow>
         <StatusPill label="spawned" variant="accent" />
         <SpawnChips req={req} />
@@ -304,7 +304,7 @@ export function SpawnActivityCard({
         </div>
       </div>
 
-      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-t border-border pt-3 @xl:flex @xl:flex-col @xl:items-stretch @xl:border-t-0 @xl:pt-0">
+      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-t border-row-line pt-3 @xl:flex @xl:flex-col @xl:items-stretch @xl:border-t-0 @xl:pt-0">
         <SubagentStatus status={status} activityAge={activityAge} />
         {onOpen ? (
           <OpenDetailsAffordance
@@ -450,7 +450,7 @@ export function SpawnPreview({ input }: { input: unknown }) {
   const req = safeParseRequest(spawnRequestSchema, input)
   if (!req) return null
   return (
-    <div className="border-b border-border">
+    <div className="border-b border-row-line">
       <MetaRow>
         <StatusPill label="permission to spawn" variant="warn" />
         <SpawnChips req={req} />
@@ -531,7 +531,7 @@ function SessionLink({ sessionId }: { sessionId: string }) {
 
 function PaneHeader({ children }: { children: ReactNode }) {
   return (
-    <div className=" px-3 py-1.5 border-b border-border iii-ui-eyebrow">
+    <div className=" px-3 py-1.5 border-b border-row-line iii-ui-eyebrow">
       {children}
     </div>
   )
@@ -549,7 +549,7 @@ function TaskPane({ task }: { task: SpawnRequest['task'] }) {
     <>
       <PaneHeader>Task</PaneHeader>
       {text ? (
-        <div className="px-3 py-2 border-b border-border text-body leading-[1.6]">
+        <div className="px-3 py-2 border-b border-row-line text-body leading-[1.6]">
           <Markdown>{text}</Markdown>
         </div>
       ) : (

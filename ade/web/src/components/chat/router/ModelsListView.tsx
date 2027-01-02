@@ -41,7 +41,7 @@ export function ModelsListView({
 
   if (running) {
     return (
-      <div className="border-t border-border">
+      <div className="border-t border-row-line">
         <MetaRow>
           <span className="font-mono text-meta text-ink-ghost animate-pulse">
             listing models…
@@ -61,7 +61,7 @@ export function ModelsListView({
   const groups = groupByProvider(resp.models)
 
   return (
-    <div className="border-t border-border">
+    <div className="border-t border-row-line">
       <MetaRow>
         <StatusPill
           label={
@@ -81,15 +81,15 @@ export function ModelsListView({
         groups.map(([provider, models]) => (
           <div
             key={provider}
-            className="border-b border-border last:border-b-0"
+            className="border-b border-row-line last:border-b-0"
           >
-            <div className="flex items-baseline gap-2 px-3 py-1.5 border-b border-border">
+            <div className="flex items-baseline gap-2 px-3 py-1.5 border-b border-row-line">
               <span className="iii-ui-eyebrow">{provider}</span>
               <span className="font-mono text-meta text-ink-ghost tabular-nums">
                 {models.length}
               </span>
             </div>
-            <ul className="divide-y divide-border">
+            <ul className="divide-y divide-row-line">
               {models.map((m) => (
                 <ModelRow key={`${m.provider}/${m.id}`} model={m} />
               ))}

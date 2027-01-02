@@ -202,7 +202,7 @@ export function ObserverJsonPane({
       className={cn(
         'min-w-0 overflow-hidden',
         secondary
-          ? 'border-t border-edge'
+          ? 'border-t border-row-line'
           : 'rounded-xl border border-card-edge bg-surface',
       )}
       data-function-pane={label.toLowerCase().replaceAll(' ', '-')}
@@ -234,7 +234,7 @@ function ObserverPaneHeader({
     <div
       className={cn(
         'flex min-w-0 items-center gap-2 font-sans text-base font-medium text-ink-faint sm:text-sm',
-        secondary ? 'py-3' : 'border-b border-edge bg-surface px-3 py-2',
+        secondary ? 'py-3' : 'border-b border-row-line bg-surface px-3 py-2',
       )}
     >
       <Braces

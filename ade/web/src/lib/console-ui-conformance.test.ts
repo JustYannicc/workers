@@ -684,6 +684,10 @@ describe('@iii-dev/console-ui surface', () => {
       new URL('../index.css', import.meta.url),
       'utf8',
     )
+    expect(tokenNames).toContain('--color-card-frame')
+    expect(themeCss).toContain(
+      '--color-card-frame: var(--color-card-edge, var(--color-edge))',
+    )
     for (const token of tokenNames) {
       expect(themeCss, token).toContain(`${token}:`)
     }

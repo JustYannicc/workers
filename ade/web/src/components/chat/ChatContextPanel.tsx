@@ -2166,7 +2166,7 @@ export function ChatContextPanel({
       <div
         ref={panelRef}
         data-reorder-list=""
-        className="@container/context flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-2 pt-1 pb-3"
+        className="@container/context flex min-h-0 flex-1 flex-col gap-group-sm overflow-y-auto px-2 pt-1 pb-3"
       >
         {phone && commonCounts.total > 0 ? (
           <div
@@ -2194,8 +2194,8 @@ export function ChatContextPanel({
                   className={cn(
                     'flex h-control-lg shrink-0 items-center gap-1.5 rounded-md px-3 text-sm',
                     selected
-                      ? 'bg-surface-selected text-ink hover:bg-surface-active'
-                      : 'bg-surface text-ink-faint hover:bg-surface-active',
+                      ? 'bg-selected ink-selected-foreground weight-selected hover:bg-selected-hover'
+                      : 'bg-surface ink-row-ink-faint hover:bg-surface-active',
                   )}
                 >
                   {id === 'all' ? 'All' : FILTER_LABELS[id]}

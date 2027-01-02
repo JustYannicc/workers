@@ -28,7 +28,7 @@ export const TableViewport = React.forwardRef<
     className={cn(
       'relative w-full overflow-x-auto',
       variant === 'framed' &&
-        'rounded-lg border border-border focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
+        'rounded-lg border border-card-frame focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none',
       className,
     )}
     {...props}
@@ -45,7 +45,10 @@ export const TableFrame = React.forwardRef<
     ref={ref}
     data-slot="table-frame"
     {...part('table.frame')}
-    className={cn('overflow-hidden rounded-lg border border-border', className)}
+    className={cn(
+      'overflow-hidden rounded-lg border border-card-frame',
+      className,
+    )}
     {...props}
   />
 ))

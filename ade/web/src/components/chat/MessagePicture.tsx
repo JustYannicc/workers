@@ -189,7 +189,7 @@ export function ResultPictures({
   return (
     <div
       data-result-pictures=""
-      className="flex flex-wrap gap-2 border-b border-edge p-3"
+      className="flex flex-wrap gap-2 border-b border-row-line p-3"
     >
       {pictures.map((picture) => (
         <MessagePicture

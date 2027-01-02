@@ -277,14 +277,14 @@ export function ObserverActivityCard({
 
         <CollapsibleCardContent>
           {activity.kind === 'fired' ? (
-            <div className="border-t border-edge p-4 sm:p-3">
+            <div className="border-t border-row-line p-4 sm:p-3">
               {expandedSummary}
             </div>
           ) : null}
           <Tabs
             value={tab}
             onValueChange={(value) => setTab(value as 'terminal' | 'json')}
-            className="border-t border-edge"
+            className="border-t border-row-line"
           >
             <div className="overflow-x-auto px-4 sm:px-3">
               <TabsList>
@@ -407,7 +407,7 @@ function ObserverActivityTerminal({
         />
       ) : null}
 
-      <div className="flex min-w-0 flex-col gap-3 border-t border-edge pt-4 @md:flex-row @md:items-start">
+      <div className="flex min-w-0 flex-col gap-3 border-t border-row-line pt-4 @md:flex-row @md:items-start">
         <ObserverGlyph tone={showDeliveryBadge ? 'warn' : 'neutral'}>
           {showDeliveryBadge ? (
             <CircleAlert aria-hidden />

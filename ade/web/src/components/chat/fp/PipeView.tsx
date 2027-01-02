@@ -53,7 +53,7 @@ export function PipeStepList({
   receipts?: { chars: number }[] | null
 }) {
   return (
-    <ul className="divide-y divide-border">
+    <ul className="divide-y divide-row-line">
       {through.map((step, i) => {
         const receipt = receipts?.[i]
         const payload = compactPayload(step.payload)
@@ -103,7 +103,7 @@ export function PipeView({ input, output, running }: PipeViewProps) {
     : null
 
   return (
-    <div className="border-t border-border">
+    <div className="border-t border-row-line">
       <MetaRow>
         {/* only claim ok once receipts exist — approval previews render
  this view before the pipe has run */}

@@ -34,7 +34,7 @@ export function FunctionInfoView({
 
   if (running || !details) {
     return (
-      <div className="border-t border-border">
+      <div className="border-t border-row-line">
         <MetaRow>
           <StatusPill label="loading…" variant="default" />
           {reqLabel ? (
@@ -54,7 +54,7 @@ export function FunctionInfoView({
   }
 
   return (
-    <div className="border-t border-border">
+    <div className="border-t border-row-line">
       {details.length > 1 ? (
         <MetaRow>
           <StatusPill label="functions" variant="accent" />
@@ -123,7 +123,7 @@ function FunctionDetailBlock({
         ) : null}
       </ActionLine>
       {detail.description ? (
-        <div className="px-3 py-2 border-b border-border font-mono text-xs text-ink-faint leading-[1.55]">
+        <div className="px-3 py-2 border-b border-row-line font-mono text-xs text-ink-faint leading-[1.55]">
           {detail.description}
         </div>
       ) : null}
@@ -157,7 +157,7 @@ export function SchemaSection({
   const [open, setOpen] = useState(false)
   if (schema === undefined || schema === null) {
     return (
-      <div className="px-3 py-1.5 border-b border-border iii-ui-eyebrow">
+      <div className="px-3 py-1.5 border-b border-row-line iii-ui-eyebrow">
         {label} · none
       </div>
     )
@@ -165,7 +165,7 @@ export function SchemaSection({
   const isAny = treatEmptyAsAny && isAnySchema(schema)
   const pretty = tryStringifyJson(schema)
   return (
-    <div className="border-b border-border">
+    <div className="border-b border-row-line">
       <Pressable
         onClick={() => setOpen((v) => !v)}
         className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left hover:bg-surface-hover cursor-pointer"
@@ -197,7 +197,7 @@ export function SchemaSection({
           code={pretty}
           language="json"
           wrap
-          className="border-t border-border text-xs leading-[1.5]"
+          className="border-t border-row-line text-xs leading-[1.5]"
         />
       ) : null}
     </div>

@@ -51,8 +51,8 @@ export function DeleteFileView({
       : null
 
   return (
-    <div className="border-t border-border">
-      <div className=" border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
+    <div className="border-t border-row-line">
+      <div className=" border-b border-row-line px-3 py-2 flex flex-wrap items-center gap-1.5">
         <Chip label="paths">{req.paths.length}</Chip>
         {req.recursive ? (
           <Chip label="recursive" className="bg-warn-muted text-warn">

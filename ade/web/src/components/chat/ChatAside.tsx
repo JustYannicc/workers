@@ -1397,7 +1397,9 @@ export function ChatAside({
         side={side}
         // A hairline where the panel meets the chat, on the edge it shares.
         className={
-          side === 'left' ? 'border-r border-edge' : 'border-l border-edge'
+          side === 'left'
+            ? 'border-r border-row-line'
+            : 'border-l border-row-line'
         }
         storageKey={ASIDE_STORAGE_KEY}
         defaultWidth={340}
@@ -1496,7 +1498,7 @@ function SideChatBar({
   useDateTimeFormat()
   return (
     <div
-      className="flex h-10 shrink-0 items-center gap-2 border-b border-edge pr-1.5 pl-3 font-inter"
+      className="flex h-10 shrink-0 items-center gap-2 border-b border-row-line pr-1.5 pl-3 font-inter"
       data-side-chat-bar=""
     >
       <Tooltip>
@@ -1661,7 +1663,7 @@ export function QuoteChip({
   if (compact) {
     return (
       <div
-        className="flex h-10 items-center gap-2 border-b border-edge bg-muted/40 pl-3 font-inter"
+        className="flex h-10 items-center gap-2 border-b border-row-line bg-muted/40 pl-3 font-inter"
         data-side-chat-quote=""
       >
         <MessageSquareQuote
@@ -1687,7 +1689,7 @@ export function QuoteChip({
   }
   return (
     <div
-      className="flex items-start gap-2 border-b border-edge bg-muted/40 py-2 pr-1.5 pl-3 font-inter"
+      className="flex items-start gap-2 border-b border-row-line bg-muted/40 py-2 pr-1.5 pl-3 font-inter"
       data-side-chat-quote=""
     >
       <MessageSquareQuote

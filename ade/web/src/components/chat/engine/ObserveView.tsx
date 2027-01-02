@@ -214,7 +214,7 @@ export function ObserveView({
             </ObserverGlyph>
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
               <ObserverEyebrow>Only if</ObserverEyebrow>
-              <div className="flex min-w-0 flex-col divide-y divide-edge">
+              <div className="flex min-w-0 flex-col divide-y divide-row-line">
                 {req.conditions.map((condition, index) => (
                   <ConditionRow
                     // biome-ignore lint/suspicious/noArrayIndexKey: conditions have no id; their declared order is their identity and execution order.
@@ -334,7 +334,7 @@ export function ObserverAddedDisplay({
         </div>
       </div>
 
-      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-t border-border pt-3 @xl:flex @xl:flex-col @xl:items-stretch @xl:border-t-0 @xl:pt-0">
+      <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-3 border-t border-row-line pt-3 @xl:flex @xl:flex-col @xl:items-stretch @xl:border-t-0 @xl:pt-0">
         <ActivityStatus
           label={active ? 'Active' : 'Inactive'}
           detail={

@@ -48,8 +48,8 @@ export function CreateFileView({
   const parentsAny = req.files.some((f) => f.parents !== false)
 
   return (
-    <div className="border-t border-border">
-      <div className=" border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
+    <div className="border-t border-row-line">
+      <div className=" border-b border-row-line px-3 py-2 flex flex-wrap items-center gap-1.5">
         <Chip label="files">{req.files.length}</Chip>
         {parentsAny ? <Chip label="parents">true</Chip> : null}
         {running ? (
@@ -69,7 +69,7 @@ export function CreateFileView({
           return (
             <div
               key={file.path}
-              className="border-b border-border last:border-b-0 px-3 py-2 flex flex-wrap items-center gap-2 font-mono text-xs"
+              className="border-b border-row-line last:border-b-0 px-3 py-2 flex flex-wrap items-center gap-2 font-mono text-xs"
             >
               <span className="text-ink">{result.path}</span>
               {unresolved ? (
@@ -99,7 +99,7 @@ export function CreateFileView({
         if (result?.success) {
           return (
             <div key={file.path}>
-              <div className=" border-b border-border px-3 py-1.5 flex flex-wrap items-center gap-1.5">
+              <div className=" border-b border-row-line px-3 py-1.5 flex flex-wrap items-center gap-1.5">
                 <Chip label="wrote">{formatBytes(result.bytes_written)}</Chip>
                 <span className="font-mono text-xs text-ink">{file.path}</span>
                 <OpenInEditorButton path={result.path} />

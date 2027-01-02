@@ -411,7 +411,7 @@ function EchoGroupBlock({
       : 0
 
   return (
-    <div className="border-b border-border last:border-b-0 py-1.5 space-y-1">
+    <div className="border-b border-row-line last:border-b-0 py-1.5 space-y-1">
       <div className="px-3 flex flex-wrap items-center gap-1.5">
         {op ? (
           <Tooltip>
@@ -466,7 +466,7 @@ function EchoGroupBlock({
  prescriptive message renders in full (never swallow agent guidance). */
 function FileFailureRow({ result }: { result: UpdateFileResult }) {
   return (
-    <div className="border-b border-border last:border-b-0 px-3 py-2 font-mono text-xs">
+    <div className="border-b border-row-line last:border-b-0 px-3 py-2 font-mono text-xs">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-ink">{result.path}</span>
         {result.error ? (
@@ -518,8 +518,8 @@ function FileEchoSection({
   const groups = groupEchoesByOp(result.echoes)
 
   return (
-    <div className="border-b border-border last:border-b-0">
-      <div className=" border-b border-border px-3 py-1.5 flex flex-wrap items-center gap-1.5">
+    <div className="border-b border-row-line last:border-b-0">
+      <div className=" border-b border-row-line px-3 py-1.5 flex flex-wrap items-center gap-1.5">
         {/* Canonical absolute path from the result, not the request. */}
         <span className="font-mono text-xs text-ink">{result.path}</span>
         <OpenInEditorButton path={result.path} line={firstEchoLine(result)} />
@@ -618,8 +618,8 @@ export function UpdateFileView({
   const failedCount = resp?.results.filter((r) => !r.success).length ?? 0
 
   return (
-    <div className="border-t border-border">
-      <div className=" border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
+    <div className="border-t border-row-line">
+      <div className=" border-b border-row-line px-3 py-2 flex flex-wrap items-center gap-1.5">
         <Chip label="files">{req.files.length}</Chip>
         {showEchoes && failedCount > 0 ? (
           <Chip label="failed" className="bg-warn-muted text-warn">
@@ -640,7 +640,7 @@ export function UpdateFileView({
             return (
               <div
                 key={file.path}
-                className="border-b border-border last:border-b-0 px-3 py-2 font-mono text-xs text-ink-faint"
+                className="border-b border-row-line last:border-b-0 px-3 py-2 font-mono text-xs text-ink-faint"
               >
                 {file.path} · no result
               </div>

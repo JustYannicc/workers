@@ -36,7 +36,7 @@ export function ObserverInfoView({
 
   if (running || !observer) {
     return (
-      <div className="border-t border-border">
+      <div className="border-t border-row-line">
         <MetaRow>
           <StatusPill label="loading…" variant="default" />
           {req ? (
@@ -56,7 +56,7 @@ export function ObserverInfoView({
   const policy = observerPolicy(observer)
 
   return (
-    <div className="border-t border-border">
+    <div className="border-t border-row-line">
       <MetaRow>
         <StatusPill
           label={observer.state}
@@ -78,8 +78,8 @@ export function ObserverInfoView({
         <ObserverRow observer={observer} />
       </ul>
       {Object.keys(policy).length > 0 ? (
-        <div className="border-t border-border">
-          <div className="border-b border-border px-3 py-1.5 iii-ui-eyebrow">
+        <div className="border-t border-row-line">
+          <div className="border-b border-row-line px-3 py-1.5 iii-ui-eyebrow">
             delivery and policy
           </div>
           <JsonHighlight code={JSON.stringify(policy, null, 2)} wrap />

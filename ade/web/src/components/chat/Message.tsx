@@ -342,7 +342,7 @@ function CompactionMarker({ message }: { message: SystemMessageType }) {
     <article className="my-2" data-compaction-trigger={facts?.trigger}>
       <details className="group">
         <summary className="flex items-center gap-3 cursor-pointer list-none select-none">
-          <span className="flex-1 h-px bg-edge" aria-hidden="true" />
+          <span className="flex-1 h-px bg-row-line" aria-hidden="true" />
           {facts ? (
             <span className="flex min-w-0 shrink items-baseline gap-2 text-xs text-ink-faint transition-colors group-hover:text-ink">
               <span
@@ -374,10 +374,10 @@ function CompactionMarker({ message }: { message: SystemMessageType }) {
               </span>
             </Eyebrow>
           )}
-          <span className="flex-1 h-px bg-edge" aria-hidden="true" />
+          <span className="flex-1 h-px bg-row-line" aria-hidden="true" />
         </summary>
         {summary ? (
-          <pre className="mt-3 mx-9 p-3 bg-panel border border-border font-mono text-meta leading-relaxed text-ink-faint whitespace-pre-wrap">
+          <pre className="mt-3 mx-9 p-3 bg-panel border border-card-frame font-mono text-meta leading-relaxed text-ink-faint whitespace-pre-wrap">
             {summary}
           </pre>
         ) : null}
@@ -400,9 +400,9 @@ function HarnessSwitchDivider({ from, to }: { from: string; to: string }) {
       data-harness-switch=""
       className="my-2 flex items-center gap-3"
     >
-      <span className="flex-1 h-px bg-edge" aria-hidden="true" />
+      <span className="flex-1 h-px bg-row-line" aria-hidden="true" />
       <span className="text-xs text-ink-faint">{label}</span>
-      <span className="flex-1 h-px bg-edge" aria-hidden="true" />
+      <span className="flex-1 h-px bg-row-line" aria-hidden="true" />
     </div>
   )
 }
@@ -466,7 +466,7 @@ function ReactionTaskMessage({ message }: { message: UserMessageType }) {
                 · show json
               </span>
             </summary>
-            <div className="mt-1 max-h-64 overflow-auto border border-border">
+            <div className="mt-1 max-h-64 overflow-auto border border-card-frame">
               <JsonHighlight code={event.json} wrap />
             </div>
           </details>
@@ -523,7 +523,7 @@ function SpawnTaskMessage({
       aria-label={`${title} spawn task`}
     >
       <Card>
-        <CardHeader className="border-b border-edge">
+        <CardHeader className="border-b border-row-line">
           <Sparkles aria-hidden className="size-4 shrink-0 text-accent-ink" />
           <div className="flex min-w-0 items-center gap-2 font-mono text-body font-medium tracking-[0.06em]">
             <span className="shrink-0">Spawn</span>
@@ -560,7 +560,7 @@ function SpawnTaskMessage({
         </div>
 
         <div
-          className="h-px bg-edge/40"
+          className="h-px bg-row-line/40"
           style={{ width: 'calc(100% + 24px)', marginLeft: '-12px' }}
         ></div>
 

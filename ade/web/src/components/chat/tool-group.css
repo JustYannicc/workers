@@ -13,7 +13,7 @@
   /* The card radius (`rounded-xl`), shared with every card in the console. */
   border-radius: var(--radius-xl);
   background: var(--color-panel-raised);
-  box-shadow: inset 0 0 0 1px var(--color-edge);
+  box-shadow: inset 0 0 0 1px var(--color-card-frame);
   font-family: var(--font-inter);
 }
 
@@ -109,12 +109,12 @@
   display: flex;
   flex-direction: column;
   padding: 4px 6px 6px;
-  border-top: 1px solid var(--color-edge);
+  border-top: 1px solid var(--color-row-line);
 }
 
 /* Rows stack 2px apart; the hidden-history tracks collapse to nothing. */
 .chat-tool-group__list .chat-activity-item[data-stacked="true"] {
-  margin-top: 2px;
+  margin-top: max(2px, calc(var(--spacing-group-gap) - 0.25rem));
 }
 
 /* A row appended live grows from a zero-height track; the outer row's
@@ -133,7 +133,7 @@
 .chat-tool-group [data-subagent-status] {
   border-radius: var(--tool-row-radius);
   background: transparent;
-  box-shadow: inset 0 0 0 1px var(--color-edge);
+  box-shadow: inset 0 0 0 1px var(--color-card-frame);
 }
 
 @media (hover: hover) {
@@ -161,7 +161,7 @@
    then a darker code well read as three tones). A running call keeps the
    card's surface too; its status glyph says it is live. */
 .chat-tool-row[data-expanded="true"] {
-  box-shadow: inset 0 0 0 1px var(--color-edge);
+  box-shadow: inset 0 0 0 1px var(--color-card-frame);
 }
 
 .chat-tool-row__head {
@@ -320,7 +320,7 @@
 }
 
 .chat-tool-row__body {
-  border-top: 1px solid var(--color-edge);
+  border-top: 1px solid var(--color-row-line);
   animation: chat-tool-body-in var(--motion-duration-panel)
     var(--motion-ease-enter) both;
 }
@@ -443,11 +443,11 @@
 
 /* Worker-owned terminal cards inherit the row's materials. */
 .chat-tool-row__body [data-iii-ui] .shui-card {
-  margin: 0 0 6px;
+  margin: 0 0 max(6px, var(--spacing-group-gap));
   overflow: hidden;
   border-radius: var(--radius-xl);
   background: transparent;
-  box-shadow: inset 0 0 0 1px var(--color-edge);
+  box-shadow: inset 0 0 0 1px var(--color-card-frame);
   font-family: var(--font-inter);
   font-size: 13px;
 }
@@ -519,7 +519,7 @@
 
 [data-theme="dark"] .chat-tool-group__list,
 [data-theme="dark"] .chat-tool-row__body {
-  border-top-color: var(--border);
+  border-top-color: var(--color-row-line);
 }
 
 /* ── a run of observes ─────────────────────────────────────────────── */
@@ -562,5 +562,5 @@
 /* Dark: an opened call's frame is the same preset edge as the card's. */
 [data-theme="dark"] .chat-tool-row[data-expanded="true"],
 [data-theme="dark"] .chat-tool-group [data-subagent-status] {
-  box-shadow: inset 0 0 0 1px var(--border);
+  box-shadow: inset 0 0 0 1px var(--color-card-frame);
 }

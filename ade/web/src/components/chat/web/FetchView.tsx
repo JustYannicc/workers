@@ -44,7 +44,7 @@ export function FetchView({ input, output, running }: FetchViewProps) {
 
   if (running) {
     return (
-      <div className="border-t border-border">
+      <div className="border-t border-row-line">
         <MetaRow>
           <StatusPill label="fetching…" variant="default" />
           <Chip>{method}</Chip>
@@ -77,7 +77,7 @@ export function FetchPreview({ input }: { input: unknown }) {
   const headerCount = req.headers ? Object.keys(req.headers).length : 0
   const hasBody = req.body != null || req.json !== undefined
   return (
-    <div className="border-b border-border">
+    <div className="border-b border-row-line">
       <MetaRow>
         <StatusPill label="permission to fetch" variant="warn" />
         <Chip>{method}</Chip>
@@ -91,7 +91,7 @@ export function FetchPreview({ input }: { input: unknown }) {
       <ActionLine icon={<ArrowRight />} tone="ink">
         <span className="break-all">{req.url}</span>
       </ActionLine>
-      <div className="px-3 py-1.5 flex flex-wrap items-center gap-1.5 border-b border-border">
+      <div className="px-3 py-1.5 flex flex-wrap items-center gap-1.5 border-b border-row-line">
         <Chip>
           <span className="iii-ui-eyebrow">headers</span>
           <span className="ml-1 text-ink tabular-nums">{headerCount}</span>
@@ -134,7 +134,7 @@ function FetchSuccessPane({ req, method, result }: FetchSuccessPaneProps) {
   const contentType = result.headers['content-type']
   const statusVariant = statusToVariant(result.status)
   return (
-    <div className="border-t border-border">
+    <div className="border-t border-row-line">
       <MetaRow>
         <StatusPill
           label={`${result.status} ${result.status_text}`}
@@ -184,7 +184,7 @@ function FetchSuccessPane({ req, method, result }: FetchSuccessPaneProps) {
 
 function RedirectChain({ chain }: { chain: string[] }) {
   return (
-    <div className="px-3 py-1.5 border-b border-border flex flex-col gap-0.5">
+    <div className="px-3 py-1.5 border-b border-row-line flex flex-col gap-0.5">
       <div className="iii-ui-eyebrow">redirect chain</div>
       {chain.map((url) => (
         <div key={url} className="font-mono text-xs text-ink-faint break-all">
@@ -200,7 +200,7 @@ function ResponseHeaders({ headers }: { headers: Record<string, string> }) {
   const entries = Object.entries(headers)
   if (entries.length === 0) return null
   return (
-    <div className="border-b border-border">
+    <div className="border-b border-row-line">
       <Pressable
         onClick={() => setOpen((v) => !v)}
         className="w-full px-3 py-1.5 flex items-center justify-between gap-2 text-left hover:bg-surface-hover cursor-pointer"
@@ -218,7 +218,7 @@ function ResponseHeaders({ headers }: { headers: Record<string, string> }) {
         </span>
       </Pressable>
       {open ? (
-        <TableViewport className="border-t border-border">
+        <TableViewport className="border-t border-row-line">
           <TableFrame className="px-3">
             <Table density="compact" aria-label="Response headers">
               <TableHeader>
@@ -250,7 +250,7 @@ function ResponseHeaders({ headers }: { headers: Record<string, string> }) {
 function Body({ result }: { result: Extract<FetchResult, { ok: true }> }) {
   if (result.response_format === 'base64') {
     return (
-      <div className="px-3 py-2 border-b border-border">
+      <div className="px-3 py-2 border-b border-row-line">
         <div className="flex items-center gap-2 mb-1.5">
           <Chip>
             <span>Base64</span>
@@ -332,7 +332,7 @@ interface FetchErrorPaneProps {
 
 function FetchErrorPane({ req, method, error }: FetchErrorPaneProps) {
   return (
-    <div className="border-t border-border">
+    <div className="border-t border-row-line">
       <MetaRow>
         <StatusPill
           label={fetchErrorVariantLabel(error.error)}

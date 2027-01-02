@@ -87,7 +87,7 @@ export function MetaRow({
     <div
       {...part('meta-row')}
       className={cn(
-        'flex flex-wrap items-center gap-1.5 border-b border-border px-3 py-1.5',
+        'flex flex-wrap items-center gap-1.5 border-b border-row-line px-3 py-1.5',
         className,
       )}
       {...props}
@@ -135,7 +135,7 @@ export function ActionLine({
       {...part('action-line')}
       {...toneOf(tone)}
       className={cn(
-        'flex items-start gap-2 border-b border-border px-3 py-2',
+        'flex items-start gap-2 border-b border-row-line px-3 py-2',
         className,
       )}
       {...props}

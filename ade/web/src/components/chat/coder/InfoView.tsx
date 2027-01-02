@@ -116,7 +116,7 @@ function limitRows(info: InfoResponse): ConfigRow[] {
 /** Allowed roots in config order; index 0 is where relative paths resolve. */
 function RootsList({ basePaths }: { basePaths: string[] }) {
   return (
-    <div className="border-b border-border last:border-b-0">
+    <div className="border-b border-row-line last:border-b-0">
       <div className="px-3 pt-2 pb-1 iii-ui-eyebrow">allowed roots</div>
       {basePaths.length === 0 ? (
         <div className="px-3 pb-2 font-mono text-xs text-ink-ghost">· none</div>
@@ -139,7 +139,7 @@ function RootsList({ basePaths }: { basePaths: string[] }) {
 
 function ConfigSection({ title, rows }: { title: string; rows: ConfigRow[] }) {
   return (
-    <div className="border-b border-border last:border-b-0">
+    <div className="border-b border-row-line last:border-b-0">
       <div className="px-3 pt-2 pb-1 font-sans text-xs font-semibold text-ink-faint">
         {title}
       </div>
@@ -185,7 +185,7 @@ function GlobList({
   warn?: boolean
 }) {
   return (
-    <div className="border-b border-border last:border-b-0 px-3 py-2 flex flex-col gap-1.5">
+    <div className="border-b border-row-line last:border-b-0 px-3 py-2 flex flex-col gap-1.5">
       <div className="font-mono text-meta text-ink-faint">
         <Eyebrow>{title}</Eyebrow>
         <span className="text-ink-ghost"> · {note}</span>
@@ -218,8 +218,8 @@ export function InfoView({ input, output, running, preview }: InfoViewProps) {
       : null
 
   return (
-    <div className="border-t border-border">
-      <div className=" border-b border-border px-3 py-2 flex flex-wrap items-center gap-1.5">
+    <div className="border-t border-row-line">
+      <div className=" border-b border-row-line px-3 py-2 flex flex-wrap items-center gap-1.5">
         <span className="font-mono text-body text-ink">
           <span className="text-ink-faint">Coder </span>
           <span>info</span>
