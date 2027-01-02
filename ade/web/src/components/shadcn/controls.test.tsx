@@ -4,6 +4,7 @@ import { act, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
 import { Button as ConsoleButton } from '../ui/Button'
+import { Avatar, AvatarImage, AvatarFallback } from './avatar'
 import { Badge } from './badge'
 import { BreadcrumbLink } from './breadcrumb'
 import { Item } from './item'
@@ -88,4 +89,15 @@ it('passes slot and variant state to custom renders and composes child handlers'
   act(() => container.querySelector<HTMLElement>('a[data-slot="button"]')!.click())
   expect(child).toHaveBeenCalledOnce()
   expect(parent).toHaveBeenCalledOnce()
+})
+
+it('swaps initials for an image and reports the load on AvatarImage', () => {
+  const changed = vi.fn()
+  const container = mount(
+    <Avatar><AvatarImage src="/face.png" alt="Face" onLoadingStatusChange={changed} /><AvatarFallback>AB</AvatarFallback></Avatar>,
+  )
+  expect(container.textContent).toBe('AB')
+  act(() => { container.querySelector('img')!.dispatchEvent(new Event('load')) })
+  expect(changed).toHaveBeenLastCalledWith('loaded')
+  expect(container.textContent).toBe('')
 })
