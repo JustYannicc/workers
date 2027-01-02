@@ -1,5 +1,6 @@
 //! Set III_DIRECTORY_BIN and LLM_ROUTER_BIN to the workers built with phrases
 //! and terms. The shared fixture finds iii and State.
+mod common;
 #[path = "../../llm-router/tests/support/engine_fixture.rs"]
 mod engine_fixture;
 
@@ -107,6 +108,14 @@ fn skills(engine: &Engine) -> Value {
 fn voice_config(listen: bool, provider: &str) -> Value {
     json!({"stt": {"backend": "router", "router": {"model": format!("{provider}::drizzle")},
         "listen_for_names": listen, "names_leave_out":["/sky/hidden"]}})
+}
+
+async fn configuration_changed(iii: &IIIClient) {
+    let changed = common::observed(
+        "configuration::on-updated",
+        &json!({"id":"voice", "event_type":"configuration:updated"}),
+    );
+    call(iii, "voice::on-config-change", changed).await;
 }
 
 struct Speech {
@@ -286,7 +295,7 @@ async fn skill_phrases_reach_the_speech_provider() {
             json!({"id":"voice","value":voice_config(true, provider)}),
         )
         .await;
-        call(&iii, "voice::on-config-change", json!({})).await;
+        configuration_changed(&iii).await;
         if provider == remote.id {
             assert!(remote.dictate(&iii).await.get("terms").is_none());
         } else if provider == relay.id {
@@ -330,7 +339,7 @@ async fn skill_phrases_reach_the_speech_provider() {
         json!({"id":"voice","value":voice_config(false, "sherpa")}),
     )
     .await;
-    call(&iii, "voice::on-config-change", json!({})).await;
+    configuration_changed(&iii).await;
     assert!(speech.dictate(&iii).await.get("terms").is_none());
     drop(voice);
     let log = fs::read_to_string(engine.dir.join("voice.log")).unwrap();
