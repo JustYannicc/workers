@@ -77,6 +77,7 @@ export default defineConfig({
     dedupe: ['react', 'react-dom', '@tanstack/react-query'],
   },
   test: {
+    setupFiles: ['./src/test/popup-dom.ts'],
     exclude: [...configDefaults.exclude, 'e2e/**'],
     // Node 25+ defines its own global localStorage/sessionStorage (undefined
     // without --localstorage-file); vitest only copies window keys the global

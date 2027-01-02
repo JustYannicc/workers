@@ -56,7 +56,8 @@ describe('useConfirm', () => {
     const answer = confirm({ title: 'Delete it?', confirmLabel: 'Delete' })
     expect(dialog()?.textContent).toContain('Delete it?')
 
-    act(() => button('Delete')?.click())
+    // A controlled close hands focus back in a microtask before unmounting.
+    await act(async () => button('Delete')?.click())
     await expect(answer).resolves.toBe(true)
     expect(dialog()).toBeNull()
   })

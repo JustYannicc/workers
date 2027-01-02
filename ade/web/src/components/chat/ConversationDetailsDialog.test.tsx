@@ -116,7 +116,14 @@ describe('Conversation details (§1.3.5)', () => {
     )
     expect(text).toContain('Project')
     expect(text).not.toMatch(/description|agent|Mapping every sender/i)
-    expect(dialog().querySelector('textarea, [role="switch"]')).toBeNull()
+    expect(dialog().querySelector('[role="switch"]')).toBeNull()
+    // The project select mirrors its value in a hidden form field.
+    const fields = dialog().querySelectorAll('textarea')
+    expect(fields).toHaveLength(1)
+    expect(fields[0].dataset.slot).toBe('select-form-input')
+    expect(fields[0].getAttribute('aria-hidden')).toBe('true')
+    expect(fields[0].tabIndex).toBe(-1)
+    expect(fields[0].value).toBe(conversation.projectId)
     expect(field('conversation-title').value).toBe('Webhook retries')
   })
 
