@@ -17,7 +17,7 @@
   "read_error_schemas": {
     "NOT_ALLOWED_YET": {
       "$schema": "http://json-schema.org/draft-07/schema#",
-      "description": "A limit the person set for all callers together. Count only pictures that left the device or may have left it, including a lost PUT answer.",
+      "description": "A limit the person set for all callers together. Count only photos and recordings that left the device or may have left it, including a lost PUT answer.",
       "oneOf": [
         {
           "properties": {
@@ -31,7 +31,7 @@
               "type": "string"
             },
             "retry_after_ms": {
-              "description": "How long to wait. If absent, a person must allow the photo on the device first. Don't retry on a timer.",
+              "description": "How long to wait. If absent, a person must allow capture on the device first. Don't retry on a timer.",
               "format": "uint64",
               "minimum": 1.0,
               "type": "integer"

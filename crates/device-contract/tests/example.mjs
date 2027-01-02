@@ -8,18 +8,13 @@ import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { chromium } from '@playwright/test'
-import Ajv from 'ajv'
+import { checkHardware } from './hardware.mjs'
+import { ajv, schema } from './schemas.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const sdk = 'https://cdn.jsdelivr.net/npm/iii-browser-sdk@0.28.2/dist/'
-const ajv = new Ajv({ strict: false, validateFormats: false })
 const ids = ['camera::list', 'camera::capture', 'location::current', 'notification::show']
 const read = path => readFile(join(root, path), 'utf8')
-const schemas = new Map()
-async function schema(id) {
-  if (!schemas.has(id)) schemas.set(id, JSON.parse(await read('schemas/' + id.replace('::', '.') + '.json')))
-  return schemas.get(id)
-}
 
 async function listen(server) {
   for (let i = 0; i < 20; i++) {
@@ -34,36 +29,17 @@ async function listen(server) {
   throw new Error('No free port')
 }
 
-// Check the examples in the same language as a page reading the schemas.
-const cases = JSON.parse(await read('fixtures/cases.json'), (_, v) =>
-  v?.repeat && Number.isInteger(v.times) ? v.repeat.repeat(v.times) : v)
-for (const { function_id, name, request, result } of cases.requests) {
-  const { request_schema } = await schema(function_id)
-  assert.equal(ajv.validate(request_schema, request), result !== 'invalid', name + ': ' + ajv.errorsText())
-}
-for (const { function_id, name, response, valid } of cases.responses) {
-  const { response_schema } = await schema(function_id)
-  assert.equal(ajv.validate(response_schema, response), valid, name + ': ' + ajv.errorsText())
-}
-for (const { function_id, name, read, valid } of cases.read_errors) {
-  const { error_codes, read_error_schemas } = await schema(function_id)
-  assert.ok(error_codes.includes(read.code))
-  const shape = read_error_schemas?.[read.code]
-  if (shape) assert.equal(ajv.validate(shape, read), valid, name)
-}
-for (const { function_id, name, wire, read } of cases.wire_errors) {
-  const { wire_error_schema, read_error_schemas } = await schema(function_id)
-  assert.ok(ajv.validate(wire_error_schema, wire), name)
-  const shape = read_error_schemas?.[read?.code]
-  if (shape) assert.ok(ajv.validate(shape, read), name)
-}
-
 // Chromium supplies one camera. Give it a second name, a failed camera and
 // a stream of black frames to exercise the order and the shutter.
 async function checkCameraOrder(page, call, unavailable) {
   await page.evaluate(() => {
     const media = navigator.mediaDevices
     const get = media.getUserMedia.bind(media)
+    const enumerate = media.enumerateDevices.bind(media)
+    window.restoreDevices = () => {
+      media.enumerateDevices = enumerate
+      media.getUserMedia = get
+    }
     window.attempts = []
     media.enumerateDevices = async () => ['desk', 'side', 'failed', 'covered'].map(deviceId => ({
       kind: 'videoinput', deviceId, label: deviceId,
@@ -107,10 +83,11 @@ async function checkCameraOrder(page, call, unavailable) {
 }
 
 async function exercise(browser, address, origin) {
-  const page = await browser.newPage({
+  const context = await browser.newContext({
     geolocation: { latitude: 12, longitude: 34, accuracy: 5 },
-    permissions: ['camera', 'geolocation', 'notifications'],
+    permissions: ['camera', 'microphone', 'geolocation', 'notifications'],
   })
+  const page = await context.newPage()
   page.on('pageerror', error => console.error(error))
   page.on('websocket', socket => socket.on('socketerror', message => console.error(message)))
   const dialogs = []
@@ -120,12 +97,19 @@ async function exercise(browser, address, origin) {
   })
   // Keep the test offline. The page itself comes from a loopback listener
   // so Chromium knows it can reach a local engine.
-  await page.route(sdk + '*', route => {
+  await context.route(sdk + '*', route => {
     const file = route.request().url().slice(sdk.length)
     const path = fileURLToPath(new URL(file, import.meta.resolve('iii-browser-sdk')))
     return route.fulfill({ path, contentType: 'text/javascript', headers: { 'access-control-allow-origin': '*' } })
   })
-  await page.addInitScript(() => {
+  await context.addInitScript(() => {
+    window.starts = 0
+    const start = AudioBufferSourceNode.prototype.start
+    AudioBufferSourceNode.prototype.start = function (...args) {
+      window.starts++
+      return start.apply(this, args)
+    }
+    Object.defineProperty(navigator, 'getBattery', { value: async () => ({ level: 0.75 }) })
     window.tracks = []
     const media = navigator.mediaDevices
     const get = media.getUserMedia.bind(media)
@@ -204,6 +188,7 @@ async function exercise(browser, address, origin) {
   const log = page.getByRole('list', { name: 'Recent uses' }).getByRole('listitem')
   assert.match(await log.first().textContent(), /^Photo taken \d{2}:\d{2}$/)
   await checkCameraOrder(page, call, unavailable)
+  await page.evaluate(() => window.restoreDevices())
   assert.equal(await log.count(), 4)
   await page.check('#location')
   await page.check('#notifications')
@@ -230,15 +215,21 @@ async function exercise(browser, address, origin) {
   await page.uncheck('#location')
   await page.uncheck('#notifications')
   await registered([])
+  await checkHardware(page, registered, call, refused)
+  assert.ok(registrations.every(r => r.observable === false))
+  await context.close()
 }
 
 const listener = createServer()
 const port = await listen(listener)
 await new Promise(resolve => listener.close(resolve))
 const html = await read('example/index.html')
-const js = await read('example/device.js')
+const scripts = new Map()
+for (const file of ['device', 'hardware', 'microphone', 'speaker', 'samples']) {
+  scripts.set('/' + file + '.js', await read('example/' + file + '.js'))
+}
 const server = createServer((req, res) => {
-  if (req.url === '/device.js') res.writeHead(200, { 'Content-Type': 'text/javascript' }).end(js)
+  if (scripts.has(req.url)) res.writeHead(200, { 'Content-Type': 'text/javascript' }).end(scripts.get(req.url))
   else if (req.url.startsWith('/?')) res.writeHead(200, { 'Content-Type': 'text/html' }).end(html)
   else res.writeHead(404).end()
 })
@@ -268,7 +259,7 @@ try {
     args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
   })
   await exercise(browser, address, origin)
-  console.log('Schemas, switches, one photo, location and notification passed.')
+  console.log('Switches, camera, location, notification, hardware, battery, microphone and speaker passed.')
 } finally {
   server.close()
   await browser?.close()

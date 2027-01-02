@@ -13,11 +13,19 @@ use serde::{Deserialize, Deserializer, Serialize, de::Error};
 use serde_json::{Value, json};
 
 mod camera;
+mod hardware;
+mod microphone;
 mod refusal;
+mod sensor;
+mod speaker;
 mod upload;
 
 pub use camera::*;
+pub use hardware::{AudioDevice, AudioMime, Choice, Hardware, Part, PartId, PartKind};
+pub use microphone::{AudioUpload, Microphones, RecordRequest, Recording};
 pub use refusal::*;
+pub use sensor::{Measurement, ReadRequest, Reading, SensorInfo, SensorKind, Sensors};
+pub use speaker::{Audio, MAX_AUDIO_BASE64, PlayRequest, Played, Speakers, StopRequest, Stopped};
 pub use upload::*;
 
 use Refusal::{
@@ -31,6 +39,15 @@ pub const PRESENCE_CURRENT: &str = "presence::current";
 pub const PRESENCE_CHANGED: &str = "presence::on-changed";
 pub const CAMERA_LIST: &str = "camera::list";
 pub const CAMERA_CAPTURE: &str = "camera::capture";
+pub const HARDWARE_LIST: &str = "hardware::list";
+pub const MICROPHONE_LIST: &str = "microphone::list";
+pub const MICROPHONE_RECORD: &str = "microphone::record";
+pub const SPEAKER_LIST: &str = "speaker::list";
+pub const SPEAKER_PLAY: &str = "speaker::play";
+pub const SPEAKER_STOP: &str = "speaker::stop";
+pub const SENSOR_LIST: &str = "sensor::list";
+pub const SENSOR_READ: &str = "sensor::read";
+pub const SENSOR_CHANGED: &str = "sensor::on-changed";
 pub const NOTIFICATION_SHOW: &str = "notification::show";
 pub const NOTIFICATION_WITHDRAW: &str = "notification::withdraw";
 pub const APPS_OPEN: &str = "apps::open";
@@ -51,16 +68,26 @@ pub enum Ability {
     Movement,
     Presence,
     Camera,
+    Hardware,
+    Microphone,
+    Speaker,
+    Sensors,
+    SensorEvents,
     Notifications,
     Apps,
 }
 
 impl Ability {
-    pub const ALL: [Ability; 6] = [
+    pub const ALL: [Ability; 11] = [
         Ability::Location,
         Ability::Movement,
         Ability::Presence,
         Ability::Camera,
+        Ability::Hardware,
+        Ability::Microphone,
+        Ability::Speaker,
+        Ability::Sensors,
+        Ability::SensorEvents,
         Ability::Notifications,
         Ability::Apps,
     ];
@@ -92,7 +119,7 @@ fn schema<T: JsonSchema>() -> Value {
     serde_json::to_value(root).unwrap_or(Value::Null)
 }
 
-pub const FUNCTIONS: [FunctionSpec; 9] = [
+pub const FUNCTIONS: [FunctionSpec; 18] = [
     FunctionSpec {
         id: LOCATION_CURRENT,
         ability: Ability::Location,
@@ -168,6 +195,15 @@ pub const FUNCTIONS: [FunctionSpec; 9] = [
         request: schema::<CaptureRequest>,
         response: schema::<Capture>,
     },
+    hardware::LIST,
+    microphone::LIST,
+    microphone::RECORD,
+    speaker::LIST,
+    speaker::PLAY,
+    speaker::STOP,
+    sensor::LIST,
+    sensor::READ,
+    sensor::CHANGED,
     FunctionSpec {
         id: NOTIFICATION_SHOW,
         ability: Ability::Notifications,

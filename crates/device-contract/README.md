@@ -1,8 +1,8 @@
 # device-contract
 
 What an app offers of the device it runs on, so that an agent can use it: where
-the device is, whether somebody is there, a photo, a notification, opening an
-app. A person writes "take the file from the downloads here" or "take a
+the device is, whether somebody is there, a photo, a recording, sound, a sensor
+reading, a notification or opening an app. A person writes "take the file from the downloads here" or "take a
 picture of this", and the agent reaches "here".
 
 The Rust programs in this repo use this crate; the apps in other languages read
@@ -34,6 +34,16 @@ What iii's workers do already keeps their ids: a computer that also runs `ide`,
 refuses a second registration of a function in one namespace, so each function
 of a device has one provider.
 
+## Adding a kind
+
+- List the parts in the order the person set. Keep each id across reconnects.
+- Give one action an id or a list. Try in the caller's order and use the first
+  that works. With no id, use the person's order.
+- Give the kind its own switch, off at first. Show a sign on the device while
+  it is in use. Use `observable: false` wherever a person's data is involved.
+- Keep the answer small for an agent. Send the original by signed link.
+  Use the [existing refusal codes](#when-a-device-refuses).
+
 ## Functions
 
 | Ability | Function | |
@@ -44,16 +54,27 @@ of a device has one provider.
 | | `presence::on-changed` | event, the same `Presence`, once at each change |
 | `camera` | `camera::list` | `{}` → `{ cameras: [{ id, name, facing?, connected }] }` |
 | | `camera::capture` | `{ camera?, require_person?, upload?, include_location? }` → `{ content: [image], details: { camera_id, width, height, taken_at_ms } }` or `{ camera_id, width, height, taken_at_ms, size_bytes, sha256, has_location }` |
+| `hardware` | `hardware::list` | `{}` → `{ parts: [{ id, kind, name, connected, functions }] }` |
+| `microphone` | `microphone::list` | `{}` → `{ microphones: [{ id, name, connected }] }` |
+| | `microphone::record` | `{ microphone?, duration_ms, upload }` → `{ microphone_id, mime, duration_ms, started_at_ms, size_bytes, sha256, silent }` |
+| `speaker` | `speaker::list` | `{}` → `{ speakers: [{ id, name, connected }] }` |
+| | `speaker::play` | `{ id, speaker?, audio }` → `{ speaker_id, duration_ms }` |
+| | `speaker::stop` | `{ id }` → `{ stopped }` |
+| `sensors` | `sensor::list` | `{}` → `{ sensors: [{ id, name, kind, connected }] }` |
+| | `sensor::read` | `{ sensor? }` → `{ sensor_id, kind, value, unit, measured_at_ms }` or three `values` |
+| `sensor_events` | `sensor::on-changed` | event, the same reading, at most once a second per sensor |
 | `notifications` | `notification::show` | `{ id, revision?, title, body?, silent?, session_id? }` → `{ shown }` |
 | | `notification::withdraw` | `{ id, revision? }` → `{ withdrawn }` |
 | `apps` | `apps::open` | `{ app }` or `{ url }` → `{ opened }` |
 
 - **Private.** Register `location::current`, `presence::current`, `camera::list`,
-  `camera::capture` and `notification::show` with `observable: false`. The
+  `camera::capture`, `notification::show` and all the hardware, microphone,
+  speaker and sensor functions except `sensor::on-changed` with
+  `observable: false`. The
   answers go to the caller alone, and the words to the person.
   `location::on-changed` gives the position
   to everyone who may observe it, which is why it is an ability of its own. Keep
-  the payloads of these calls and both events out of traces with the SDK's
+  the payloads of these calls and all events out of traces with the SDK's
   switch for one function (`trace_payloads(false)` in Rust). A caller records
   its side by its own settings.
 - **Presence** is off at first. A person gave input in the last five minutes,
@@ -135,6 +156,67 @@ of a device has one provider.
   fields refuses nearly every call. A request that is none (`invalid` in the
   cases) gets an error in words.
 
+## Hardware
+
+`hardware::list` shows what is built in or attached even if its own switch
+is off. Use the same ids as in each kind's list. Give only the function ids
+offered now for that part. For example, a microphone can have
+`functions: []` or `["microphone::list", "microphone::record"]`. Keep serial
+numbers, hardware addresses and Wi-Fi network names out of every field.
+A name can identify a person, so even the list goes only to the caller.
+
+Kinds are `camera`, `microphone`, `speaker`, `display`, `battery`, `sensor`,
+`network`, `printer`, `usb`, `serial`, `bluetooth` and `other`. A part can
+appear before any app offers an action for it.
+
+### Sound
+
+- **Record.** Ask for 1,000 to 60,000 milliseconds. The harness has no audio
+  block, so give a signed PUT as for [a photo](#an-original-photo), with the
+  audio content type. Use the same origin, header, retry and receipt rules.
+  The answer gives the actual length, start in Unix milliseconds and
+  `silent: true` if there was only silence. No audio or link in the answer.
+  Show the microphone the whole time and let the person stop it early, which
+  sends what was recorded so far. Switching the ability off throws it away.
+  Apply the person's recording limits across all callers as for photos,
+  including `NOT_ALLOWED_YET` and the wait when known.
+- **Play.** Give `audio` as `{ audio_base64, mime }` from `voice::speak`
+  (at most 200,000 base64 characters) or `{ url }` with a short-lived signed GET.
+  Check the same origins before GET, refuse with `LINK_NOT_ALLOWED` otherwise,
+  and send no credentials or cookies. Never follow redirects or log the link.
+  Check the decoded length before playing. Refuse over 60 seconds with
+  `NOT_AVAILABLE`. Never raise the volume above what the person set.
+- **Once.** Choose a fresh `id` of 1 to 128 characters. Remember the answer
+  when playback starts, across tabs and restarts, for at least a day.
+  A repeat returns it without playing again, even after `speaker::stop`.
+  Stop by that id. Answer `stopped: false` when it was already over.
+- **Calls.** Never record another app's call. Refuse recording and playback
+  during a call with `NOT_AVAILABLE` and say why. If a call starts, stop both
+  and discard the recording. Refuse playback the same way during quiet time.
+- **Formats.** Use `audio/wav`, `audio/mpeg`, `audio/ogg`, `audio/webm` or
+  `audio/mp4`. An unsupported format gives `NOT_AVAILABLE`.
+
+### Sensors
+
+A computer running iii's `system` keeps `system::sensors`. These functions
+are for devices that can't run it. No heart rate or other body measurements.
+A read gives one measurement with a Unix time in milliseconds. Only the app
+calls `sensor::on-changed`. Switch that on separately to share changes with
+observers, keeping the latest change if several arrive in one second.
+
+| Kind | Unit | Reading |
+| --- | --- | --- |
+| `battery`, `humidity` | `percent` | 0 to 100 |
+| `charging` | `0 or 1` | 1 while charging, 0 otherwise |
+| `temperature` | `celsius` | signed number |
+| `pressure` | `hectopascal` | 0 or more |
+| `light` | `lux` | 0 or more |
+| `acceleration` | `m/s2` | `values: [x, y, z]` |
+| `rotation` | `deg/s` | `values: [x, y, z]` |
+| `magnetic_field` | `microtesla` | `values: [x, y, z]` |
+| `steps` | `count` | whole steps since local midnight |
+| `proximity` | `cm` | 0 or more |
+
 ## When a device refuses
 
 No function unlocks a device. Each function's `error_codes` lists its
@@ -152,7 +234,7 @@ that prefix. For example, the browser sends
 Give `FunctionSpec::read_refusal` the SDK's code and message before formatting.
 Only the result has a `retry_after_ms` field, omitted when the wait is unknown.
 `wire_error_schema` describes the two fields sent. `read_error_schemas` describe
-the camera's two kinds of wait after reading. An unrecognized error stays an
+the camera and microphone waits after reading. An unrecognized error stays an
 error. The cases give both `wire` and `read`.
 
 ## An original photo

@@ -1,0 +1,252 @@
+{
+  "ability": "microphone",
+  "description": "Record for one to sixty seconds and upload the audio. The person can stop it on the device.",
+  "error_codes": [
+    "PERMISSION_MISSING",
+    "DEVICE_LOCKED",
+    "APP_NOT_IN_FRONT",
+    "NOT_AVAILABLE",
+    "UPLOAD_NOT_ALLOWED",
+    "NOT_ALLOWED_YET"
+  ],
+  "function_id": "microphone::record",
+  "observable": false,
+  "private": false,
+  "read_error_schemas": {
+    "NOT_ALLOWED_YET": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "description": "A limit the person set for all callers together. Count only photos and recordings that left the device or may have left it, including a lost PUT answer.",
+      "oneOf": [
+        {
+          "properties": {
+            "code": {
+              "enum": [
+                "NOT_ALLOWED_YET"
+              ],
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "retry_after_ms": {
+              "description": "How long to wait. If absent, a person must allow capture on the device first. Don't retry on a timer.",
+              "format": "uint64",
+              "minimum": 1.0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "type": "object"
+        }
+      ],
+      "title": "CaptureDelay"
+    }
+  },
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "AudioMime": {
+        "enum": [
+          "audio/wav",
+          "audio/mpeg",
+          "audio/webm",
+          "audio/ogg",
+          "audio/mp4"
+        ],
+        "type": "string"
+      },
+      "AudioUpload": {
+        "properties": {
+          "headers": {
+            "$ref": "#/definitions/UploadHeaders"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "headers",
+          "url"
+        ],
+        "type": "object"
+      },
+      "Choice": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/PartId"
+          },
+          {
+            "items": {
+              "$ref": "#/definitions/PartId"
+            },
+            "minItems": 1,
+            "type": "array"
+          }
+        ],
+        "description": "Try in order until one works. Use only that one."
+      },
+      "CreateOnly": {
+        "enum": [
+          "*"
+        ],
+        "type": "string"
+      },
+      "FirstGeneration": {
+        "enum": [
+          "0"
+        ],
+        "type": "string"
+      },
+      "PartId": {
+        "description": "The same id in both lists. Never a serial number or hardware address.",
+        "minLength": 1,
+        "type": "string"
+      },
+      "UploadHeaders": {
+        "additionalProperties": false,
+        "description": "Send only these headers. A caller must not set Host or send credentials.",
+        "properties": {
+          "Content-Type": {
+            "$ref": "#/definitions/AudioMime"
+          },
+          "If-None-Match": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/CreateOnly"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "x-goog-if-generation-match": {
+            "anyOf": [
+              {
+                "$ref": "#/definitions/FirstGeneration"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "Content-Type"
+        ],
+        "type": "object"
+      }
+    },
+    "properties": {
+      "duration_ms": {
+        "format": "uint32",
+        "maximum": 60000.0,
+        "minimum": 1000.0,
+        "type": "integer"
+      },
+      "microphone": {
+        "$ref": "#/definitions/Choice"
+      },
+      "upload": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/AudioUpload"
+          }
+        ],
+        "description": "The harness has no audio block. Always PUT the original."
+      }
+    },
+    "required": [
+      "duration_ms",
+      "upload"
+    ],
+    "title": "RecordRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "AudioMime": {
+        "enum": [
+          "audio/wav",
+          "audio/mpeg",
+          "audio/webm",
+          "audio/ogg",
+          "audio/mp4"
+        ],
+        "type": "string"
+      },
+      "PartId": {
+        "description": "The same id in both lists. Never a serial number or hardware address.",
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "properties": {
+      "duration_ms": {
+        "description": "Actual length, including when somebody stopped it early.",
+        "format": "uint32",
+        "maximum": 60000.0,
+        "minimum": 1.0,
+        "type": "integer"
+      },
+      "microphone_id": {
+        "$ref": "#/definitions/PartId"
+      },
+      "mime": {
+        "$ref": "#/definitions/AudioMime"
+      },
+      "sha256": {
+        "pattern": "^[0-9a-f]{64}$",
+        "type": "string"
+      },
+      "silent": {
+        "type": "boolean"
+      },
+      "size_bytes": {
+        "format": "uint64",
+        "minimum": 1.0,
+        "type": "integer"
+      },
+      "started_at_ms": {
+        "format": "int64",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "duration_ms",
+      "microphone_id",
+      "mime",
+      "sha256",
+      "silent",
+      "size_bytes",
+      "started_at_ms"
+    ],
+    "title": "Recording",
+    "type": "object"
+  },
+  "title": "Record audio",
+  "wire_error_schema": {
+    "description": "The SDK's code and message. For invocation_failed start the message with CODE: and one space. For a timed NOT_ALLOWED_YET put retry_after_ms=NUMBER and one space before the words, after any code prefix. Read only codes in error_codes.",
+    "not": {
+      "required": [
+        "retry_after_ms"
+      ]
+    },
+    "properties": {
+      "code": {
+        "type": "string"
+      },
+      "message": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "code",
+      "message"
+    ],
+    "type": "object"
+  }
+}

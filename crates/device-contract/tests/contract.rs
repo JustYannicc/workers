@@ -31,6 +31,11 @@ fn written(function: &FunctionSpec) -> String {
             "not": { "required": ["retry_after_ms"] }
         });
     }
+    if function.id == MICROPHONE_RECORD {
+        value["read_error_schemas"] = json!({
+            "NOT_ALLOWED_YET": schemars::schema_for!(CaptureDelay)
+        });
+    }
     if function.id == CAMERA_CAPTURE {
         value["read_error_schemas"] = json!({
             "NOT_ALLOWED_YET": schemars::schema_for!(CaptureDelay),
@@ -70,7 +75,7 @@ fn no_schema_tells_an_app_to_refuse_what_the_engine_adds() {
     for function in &FUNCTIONS {
         let mut request = (function.request)();
         // Only the signed headers have a closed list of names.
-        if function.id == CAMERA_CAPTURE {
+        if matches!(function.id, CAMERA_CAPTURE | MICROPHONE_RECORD) {
             request["definitions"]["UploadHeaders"].take();
         }
         let schemas = format!("{}{}", request, (function.response)());
@@ -104,6 +109,17 @@ fn a_device_registers_what_was_switched_on_and_nothing_else() {
         registers(&[Ability::Notifications]),
         [NOTIFICATION_SHOW, NOTIFICATION_WITHDRAW]
     );
+    assert_eq!(registers(&[Ability::Hardware]), [HARDWARE_LIST]);
+    assert_eq!(
+        registers(&[Ability::Microphone]),
+        [MICROPHONE_LIST, MICROPHONE_RECORD]
+    );
+    assert_eq!(
+        registers(&[Ability::Speaker]),
+        [SPEAKER_LIST, SPEAKER_PLAY, SPEAKER_STOP]
+    );
+    assert_eq!(registers(&[Ability::Sensors]), [SENSOR_LIST, SENSOR_READ]);
+    assert_eq!(registers(&[Ability::SensorEvents]), [SENSOR_CHANGED]);
     let all = registers(&Ability::ALL);
     assert_eq!(all.len(), FUNCTIONS.len());
     assert_eq!(all.iter().collect::<HashSet<_>>().len(), all.len());
@@ -117,6 +133,14 @@ fn a_place_a_photo_and_the_words_for_the_person_are_nobody_elses() {
             PRESENCE_CURRENT,
             CAMERA_LIST,
             CAMERA_CAPTURE,
+            HARDWARE_LIST,
+            MICROPHONE_LIST,
+            MICROPHONE_RECORD,
+            SPEAKER_LIST,
+            SPEAKER_PLAY,
+            SPEAKER_STOP,
+            SENSOR_LIST,
+            SENSOR_READ,
             NOTIFICATION_SHOW,
         ]
         .contains(&function.id);
@@ -145,9 +169,8 @@ fn meaning(id: &str, request: Value, origins: &[&str]) -> Result<(Value, Option<
     }
     match id {
         LOCATION_CURRENT => read::<LocationRequest>(request).map(|(_, means)| (means, None)),
-        CAMERA_LIST | PRESENCE_CURRENT => {
-            read::<NoArguments>(request).map(|(_, means)| (means, None))
-        }
+        CAMERA_LIST | PRESENCE_CURRENT | HARDWARE_LIST | MICROPHONE_LIST | SPEAKER_LIST
+        | SENSOR_LIST => read::<NoArguments>(request).map(|(_, means)| (means, None)),
         CAMERA_CAPTURE => read::<CaptureRequest>(request).map(|(capture, means)| {
             let refusal = capture
                 .upload
@@ -155,6 +178,16 @@ fn meaning(id: &str, request: Value, origins: &[&str]) -> Result<(Value, Option<
                 .map(|_| Refusal::UploadNotAllowed);
             (means, refusal)
         }),
+        MICROPHONE_RECORD => read::<RecordRequest>(request).map(|(record, means)| {
+            let refusal = (!is_upload_allowed(&record.upload.url, origins))
+                .then_some(Refusal::UploadNotAllowed);
+            (means, refusal)
+        }),
+        SPEAKER_PLAY => {
+            read::<PlayRequest>(request).map(|(play, means)| (means, play.audio.refusal(origins)))
+        }
+        SPEAKER_STOP => read::<StopRequest>(request).map(|(_, means)| (means, None)),
+        SENSOR_READ => read::<ReadRequest>(request).map(|(_, means)| (means, None)),
         NOTIFICATION_SHOW => read::<NotificationRequest>(request).map(|(_, means)| (means, None)),
         NOTIFICATION_WITHDRAW => read::<WithdrawRequest>(request).map(|(_, means)| (means, None)),
         APPS_OPEN => read::<OpenRequest>(request).map(|(open, means)| (means, open.refusal())),
@@ -168,6 +201,14 @@ fn is_answer(id: &str, response: Value) -> bool {
         PRESENCE_CURRENT | PRESENCE_CHANGED => serde_json::from_value::<Presence>(response).is_ok(),
         CAMERA_LIST => serde_json::from_value::<Cameras>(response).is_ok(),
         CAMERA_CAPTURE => serde_json::from_value::<Capture>(response).is_ok(),
+        HARDWARE_LIST => serde_json::from_value::<Hardware>(response).is_ok(),
+        MICROPHONE_LIST => serde_json::from_value::<Microphones>(response).is_ok(),
+        MICROPHONE_RECORD => serde_json::from_value::<Recording>(response).is_ok(),
+        SPEAKER_LIST => serde_json::from_value::<Speakers>(response).is_ok(),
+        SPEAKER_PLAY => serde_json::from_value::<Played>(response).is_ok(),
+        SPEAKER_STOP => serde_json::from_value::<Stopped>(response).is_ok(),
+        SENSOR_LIST => serde_json::from_value::<Sensors>(response).is_ok(),
+        SENSOR_READ | SENSOR_CHANGED => serde_json::from_value::<Reading>(response).is_ok(),
         NOTIFICATION_SHOW => serde_json::from_value::<Shown>(response).is_ok(),
         NOTIFICATION_WITHDRAW => serde_json::from_value::<Withdrawn>(response).is_ok(),
         APPS_OPEN => serde_json::from_value::<Opened>(response).is_ok(),

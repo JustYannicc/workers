@@ -1,5 +1,5 @@
 {
-  "_comment": "Every app and this crate read these the same way. `result` is ok, the code of the refusal, or invalid: that is no request of this function, and the app answers with an error in words. `means` is what an ok request says, with what was left out filled in. `{ \"repeat\": \"A\", \"times\": 3 }` stands for the text `AAA`: write it out before you read the case. `origins` are the upload addresses set on the device. `wire_errors` give the SDK code and message and what the caller reads. A null `read` means an ordinary error. `read_errors` check the value after reading.",
+  "_comment": "Every app and this crate read these the same way. `result` is ok, the code of the refusal, or invalid: that is no request of this function, and the app answers with an error in words. `means` is what an ok request says, with what was left out filled in. `{ \"repeat\": \"A\", \"times\": 3 }` stands for the text `AAA`: write it out before you read the case. `origins` are the storage origins set on the device. `wire_errors` give the SDK code and message and what the caller reads. A null `read` means an ordinary error. `read_errors` check the value after reading.",
   "requests": [
     {
       "function_id": "camera::capture",
@@ -940,6 +940,959 @@
         }
       },
       "result": "UPLOAD_NOT_ALLOWED"
+    },
+    {
+      "function_id": "hardware::list",
+      "name": "no options",
+      "request": {},
+      "result": "ok",
+      "means": {}
+    },
+    {
+      "function_id": "hardware::list",
+      "name": "as the engine delivers it",
+      "request": {
+        "_caller_worker_id": "worker"
+      },
+      "result": "ok",
+      "means": {}
+    },
+    {
+      "function_id": "hardware::list",
+      "name": "null is not a request",
+      "request": null,
+      "result": "invalid"
+    },
+    {
+      "function_id": "microphone::list",
+      "name": "no options",
+      "request": {},
+      "result": "ok",
+      "means": {}
+    },
+    {
+      "function_id": "microphone::list",
+      "name": "as the engine delivers it",
+      "request": {
+        "_caller_worker_id": "worker"
+      },
+      "result": "ok",
+      "means": {}
+    },
+    {
+      "function_id": "microphone::list",
+      "name": "null is not a request",
+      "request": null,
+      "result": "invalid"
+    },
+    {
+      "function_id": "speaker::list",
+      "name": "no options",
+      "request": {},
+      "result": "ok",
+      "means": {}
+    },
+    {
+      "function_id": "speaker::list",
+      "name": "as the engine delivers it",
+      "request": {
+        "_caller_worker_id": "worker"
+      },
+      "result": "ok",
+      "means": {}
+    },
+    {
+      "function_id": "speaker::list",
+      "name": "null is not a request",
+      "request": null,
+      "result": "invalid"
+    },
+    {
+      "function_id": "sensor::list",
+      "name": "no options",
+      "request": {},
+      "result": "ok",
+      "means": {}
+    },
+    {
+      "function_id": "sensor::list",
+      "name": "as the engine delivers it",
+      "request": {
+        "_caller_worker_id": "worker"
+      },
+      "result": "ok",
+      "means": {}
+    },
+    {
+      "function_id": "sensor::list",
+      "name": "null is not a request",
+      "request": null,
+      "result": "invalid"
+    },
+    {
+      "function_id": "microphone::record",
+      "name": "first available",
+      "request": {
+        "duration_ms": 1000,
+        "upload": {
+          "url": "https://storage.example/clip?signature=example",
+          "headers": {
+            "Content-Type": "audio/wav",
+            "If-None-Match": "*"
+          }
+        }
+      },
+      "result": "ok",
+      "origins": [
+        "https://storage.example"
+      ],
+      "means": {
+        "duration_ms": 1000,
+        "upload": {
+          "url": "https://storage.example/clip?signature=example",
+          "headers": {
+            "Content-Type": "audio/wav",
+            "If-None-Match": "*"
+          }
+        }
+      }
+    },
+    {
+      "function_id": "microphone::record",
+      "name": "one id with a field from the engine",
+      "request": {
+        "duration_ms": 1000,
+        "upload": {
+          "url": "https://storage.example/clip?signature=example",
+          "headers": {
+            "Content-Type": "audio/wav",
+            "If-None-Match": "*"
+          }
+        },
+        "microphone": "desk",
+        "_caller_worker_id": "worker"
+      },
+      "result": "ok",
+      "origins": [
+        "https://storage.example"
+      ],
+      "means": {
+        "duration_ms": 1000,
+        "upload": {
+          "url": "https://storage.example/clip?signature=example",
+          "headers": {
+            "Content-Type": "audio/wav",
+            "If-None-Match": "*"
+          }
+        },
+        "microphone": "desk"
+      }
+    },
+    {
+      "function_id": "microphone::record",
+      "name": "try in this order",
+      "request": {
+        "duration_ms": 1000,
+        "upload": {
+          "url": "https://storage.example/clip?signature=example",
+          "headers": {
+            "Content-Type": "audio/wav",
+            "If-None-Match": "*"
+          }
+        },
+        "microphone": [
+          "side",
+          "desk"
+        ]
+      },
+      "result": "ok",
+      "origins": [
+        "https://storage.example"
+      ],
+      "means": {
+        "duration_ms": 1000,
+        "upload": {
+          "url": "https://storage.example/clip?signature=example",
+          "headers": {
+            "Content-Type": "audio/wav",
+            "If-None-Match": "*"
+          }
+        },
+        "microphone": [
+          "side",
+          "desk"
+        ]
+      }
+    },
+    {
+      "function_id": "microphone::record",
+      "name": "empty id",
+      "request": {
+        "duration_ms": 1000,
+        "upload": {
+          "url": "https://storage.example/clip?signature=example",
+          "headers": {
+            "Content-Type": "audio/wav",
+            "If-None-Match": "*"
+          }
+        },
+        "microphone": ""
+      },
+      "result": "invalid",
+      "origins": [
+        "https://storage.example"
+      ]
+    },
+    {
+      "function_id": "microphone::record",
+      "name": "empty list",
+      "request": {
+        "duration_ms": 1000,
+        "upload": {
+          "url": "https://storage.example/clip?signature=example",
+          "headers": {
+            "Content-Type": "audio/wav",
+            "If-None-Match": "*"
+          }
+        },
+        "microphone": []
+      },
+      "result": "invalid",
+      "origins": [
+        "https://storage.example"
+      ]
+    },
+    {
+      "function_id": "microphone::record",
+      "name": "empty second id",
+      "request": {
+        "duration_ms": 1000,
+        "upload": {
+          "url": "https://storage.example/clip?signature=example",
+          "headers": {
+            "Content-Type": "audio/wav",
+            "If-None-Match": "*"
+          }
+        },
+        "microphone": [
+          "desk",
+          ""
+        ]
+      },
+      "result": "invalid",
+      "origins": [
+        "https://storage.example"
+      ]
+    },
+    {
+      "function_id": "microphone::record",
+      "name": "null selector",
+      "request": {
+        "duration_ms": 1000,
+        "upload": {
+          "url": "https://storage.example/clip?signature=example",
+          "headers": {
+            "Content-Type": "audio/wav",
+            "If-None-Match": "*"
+          }
+        },
+        "microphone": null
+      },
+      "result": "invalid",
+      "origins": [
+        "https://storage.example"
+      ]
+    },
+    {
+      "function_id": "speaker::play",
+      "name": "first available",
+      "request": {
+        "id": "a",
+        "audio": {
+          "audio_base64": "AAAA",
+          "mime": "audio/wav"
+        }
+      },
+      "result": "ok",
+      "means": {
+        "id": "a",
+        "audio": {
+          "audio_base64": "AAAA",
+          "mime": "audio/wav"
+        }
+      }
+    },
+    {
+      "function_id": "speaker::play",
+      "name": "one id with a field from the engine",
+      "request": {
+        "id": "a",
+        "audio": {
+          "audio_base64": "AAAA",
+          "mime": "audio/wav"
+        },
+        "speaker": "desk",
+        "_caller_worker_id": "worker"
+      },
+      "result": "ok",
+      "means": {
+        "id": "a",
+        "audio": {
+          "audio_base64": "AAAA",
+          "mime": "audio/wav"
+        },
+        "speaker": "desk"
+      }
+    },
+    {
+      "function_id": "speaker::play",
+      "name": "try in this order",
+      "request": {
+        "id": "a",
+        "audio": {
+          "audio_base64": "AAAA",
+          "mime": "audio/wav"
+        },
+        "speaker": [
+          "side",
+          "desk"
+        ]
+      },
+      "result": "ok",
+      "means": {
+        "id": "a",
+        "audio": {
+          "audio_base64": "AAAA",
+          "mime": "audio/wav"
+        },
+        "speaker": [
+          "side",
+          "desk"
+        ]
+      }
+    },
+    {
+      "function_id": "speaker::play",
+      "name": "empty id",
+      "request": {
+        "id": "a",
+        "audio": {
+          "audio_base64": "AAAA",
+          "mime": "audio/wav"
+        },
+        "speaker": ""
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "speaker::play",
+      "name": "empty list",
+      "request": {
+        "id": "a",
+        "audio": {
+          "audio_base64": "AAAA",
+          "mime": "audio/wav"
+        },
+        "speaker": []
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "speaker::play",
+      "name": "empty second id",
+      "request": {
+        "id": "a",
+        "audio": {
+          "audio_base64": "AAAA",
+          "mime": "audio/wav"
+        },
+        "speaker": [
+          "desk",
+          ""
+        ]
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "speaker::play",
+      "name": "null selector",
+      "request": {
+        "id": "a",
+        "audio": {
+          "audio_base64": "AAAA",
+          "mime": "audio/wav"
+        },
+        "speaker": null
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "first available",
+      "request": {},
+      "result": "ok",
+      "means": {}
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "one id with a field from the engine",
+      "request": {
+        "sensor": "desk",
+        "_caller_worker_id": "worker"
+      },
+      "result": "ok",
+      "means": {
+        "sensor": "desk"
+      }
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "try in this order",
+      "request": {
+        "sensor": [
+          "side",
+          "desk"
+        ]
+      },
+      "result": "ok",
+      "means": {
+        "sensor": [
+          "side",
+          "desk"
+        ]
+      }
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "empty id",
+      "request": {
+        "sensor": ""
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "empty list",
+      "request": {
+        "sensor": []
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "empty second id",
+      "request": {
+        "sensor": [
+          "desk",
+          ""
+        ]
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "null selector",
+      "request": {
+        "sensor": null
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "microphone::record",
+      "name": "999 ms",
+      "request": {
+        "duration_ms": 999,
+        "upload": {
+          "url": "https://storage.example/clip?signature=example",
+          "headers": {
+            "Content-Type": "audio/wav",
+            "If-None-Match": "*"
+          }
+        }
+      },
+      "result": "invalid",
+      "origins": [
+        "https://storage.example"
+      ]
+    },
+    {
+      "function_id": "microphone::record",
+      "name": "60000 ms",
+      "request": {
+        "duration_ms": 60000,
+        "upload": {
+          "url": "https://storage.example/clip?signature=example",
+          "headers": {
+            "Content-Type": "audio/wav",
+            "If-None-Match": "*"
+          }
+        }
+      },
+      "result": "ok",
+      "origins": [
+        "https://storage.example"
+      ],
+      "means": {
+        "duration_ms": 60000,
+        "upload": {
+          "url": "https://storage.example/clip?signature=example",
+          "headers": {
+            "Content-Type": "audio/wav",
+            "If-None-Match": "*"
+          }
+        }
+      }
+    },
+    {
+      "function_id": "microphone::record",
+      "name": "60001 ms",
+      "request": {
+        "duration_ms": 60001,
+        "upload": {
+          "url": "https://storage.example/clip?signature=example",
+          "headers": {
+            "Content-Type": "audio/wav",
+            "If-None-Match": "*"
+          }
+        }
+      },
+      "result": "invalid",
+      "origins": [
+        "https://storage.example"
+      ]
+    },
+    {
+      "function_id": "microphone::record",
+      "name": "1000.5 ms",
+      "request": {
+        "duration_ms": 1000.5,
+        "upload": {
+          "url": "https://storage.example/clip?signature=example",
+          "headers": {
+            "Content-Type": "audio/wav",
+            "If-None-Match": "*"
+          }
+        }
+      },
+      "result": "invalid",
+      "origins": [
+        "https://storage.example"
+      ]
+    },
+    {
+      "function_id": "microphone::record",
+      "name": "upload required",
+      "request": {
+        "duration_ms": 1000
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "microphone::record",
+      "name": "duration required",
+      "request": {
+        "upload": {
+          "url": "https://storage.example/clip?signature=example",
+          "headers": {
+            "Content-Type": "audio/wav",
+            "If-None-Match": "*"
+          }
+        }
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "microphone::record",
+      "name": "another port",
+      "request": {
+        "duration_ms": 1000,
+        "upload": {
+          "url": "https://storage.example/clip?signature=example",
+          "headers": {
+            "Content-Type": "audio/wav",
+            "If-None-Match": "*"
+          }
+        }
+      },
+      "result": "UPLOAD_NOT_ALLOWED",
+      "origins": [
+        "https://storage.example:8443"
+      ]
+    },
+    {
+      "function_id": "microphone::record",
+      "name": "invalid signed headers Content-Type",
+      "request": {
+        "duration_ms": 1000,
+        "upload": {
+          "url": "https://storage.example/clip?signature=example",
+          "headers": {
+            "Content-Type": "image/jpeg"
+          }
+        }
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "microphone::record",
+      "name": "invalid signed headers Content-Type,If-None-Match,Cookie",
+      "request": {
+        "duration_ms": 1000,
+        "upload": {
+          "url": "https://storage.example/clip?signature=example",
+          "headers": {
+            "Content-Type": "audio/wav",
+            "If-None-Match": "*",
+            "Cookie": "example"
+          }
+        }
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "microphone::record",
+      "name": "invalid signed headers Content-Type,If-None-Match",
+      "request": {
+        "duration_ms": 1000,
+        "upload": {
+          "url": "https://storage.example/clip?signature=example",
+          "headers": {
+            "Content-Type": "audio/wav",
+            "If-None-Match": "no"
+          }
+        }
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "speaker::play",
+      "name": "one character id",
+      "request": {
+        "id": "a",
+        "audio": {
+          "audio_base64": "AAAA",
+          "mime": "audio/wav"
+        },
+        "_caller_worker_id": "worker"
+      },
+      "result": "ok",
+      "means": {
+        "id": "a",
+        "audio": {
+          "audio_base64": "AAAA",
+          "mime": "audio/wav"
+        }
+      }
+    },
+    {
+      "function_id": "speaker::play",
+      "name": "0 characters",
+      "request": {
+        "id": {
+          "repeat": "A",
+          "times": 0
+        },
+        "audio": {
+          "audio_base64": "AAAA",
+          "mime": "audio/wav"
+        }
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "speaker::play",
+      "name": "128 characters",
+      "request": {
+        "id": {
+          "repeat": "A",
+          "times": 128
+        },
+        "audio": {
+          "audio_base64": "AAAA",
+          "mime": "audio/wav"
+        }
+      },
+      "result": "ok",
+      "means": {
+        "id": {
+          "repeat": "A",
+          "times": 128
+        },
+        "audio": {
+          "audio_base64": "AAAA",
+          "mime": "audio/wav"
+        }
+      }
+    },
+    {
+      "function_id": "speaker::play",
+      "name": "129 characters",
+      "request": {
+        "id": {
+          "repeat": "A",
+          "times": 129
+        },
+        "audio": {
+          "audio_base64": "AAAA",
+          "mime": "audio/wav"
+        }
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "speaker::play",
+      "name": "id required",
+      "request": {
+        "audio": {
+          "audio_base64": "AAAA",
+          "mime": "audio/wav"
+        }
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "speaker::stop",
+      "name": "one character id",
+      "request": {
+        "id": "a",
+        "_caller_worker_id": "worker"
+      },
+      "result": "ok",
+      "means": {
+        "id": "a"
+      }
+    },
+    {
+      "function_id": "speaker::stop",
+      "name": "0 characters",
+      "request": {
+        "id": {
+          "repeat": "A",
+          "times": 0
+        }
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "speaker::stop",
+      "name": "128 characters",
+      "request": {
+        "id": {
+          "repeat": "A",
+          "times": 128
+        }
+      },
+      "result": "ok",
+      "means": {
+        "id": {
+          "repeat": "A",
+          "times": 128
+        }
+      }
+    },
+    {
+      "function_id": "speaker::stop",
+      "name": "129 characters",
+      "request": {
+        "id": {
+          "repeat": "A",
+          "times": 129
+        }
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "speaker::stop",
+      "name": "id required",
+      "request": {},
+      "result": "invalid"
+    },
+    {
+      "function_id": "speaker::play",
+      "name": "0 base64 characters",
+      "request": {
+        "id": "a",
+        "audio": {
+          "audio_base64": {
+            "repeat": "A",
+            "times": 0
+          },
+          "mime": "audio/wav"
+        }
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "speaker::play",
+      "name": "200000 base64 characters",
+      "request": {
+        "id": "a",
+        "audio": {
+          "audio_base64": {
+            "repeat": "A",
+            "times": 200000
+          },
+          "mime": "audio/wav"
+        }
+      },
+      "result": "ok",
+      "means": {
+        "id": "a",
+        "audio": {
+          "audio_base64": {
+            "repeat": "A",
+            "times": 200000
+          },
+          "mime": "audio/wav"
+        }
+      }
+    },
+    {
+      "function_id": "speaker::play",
+      "name": "200001 base64 characters",
+      "request": {
+        "id": "a",
+        "audio": {
+          "audio_base64": {
+            "repeat": "A",
+            "times": 200001
+          },
+          "mime": "audio/wav"
+        }
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "speaker::play",
+      "name": "200004 base64 characters",
+      "request": {
+        "id": "a",
+        "audio": {
+          "audio_base64": {
+            "repeat": "A",
+            "times": 200004
+          },
+          "mime": "audio/wav"
+        }
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "speaker::play",
+      "name": "no source",
+      "request": {
+        "id": "a",
+        "audio": {}
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "speaker::play",
+      "name": "both sources",
+      "request": {
+        "id": "a",
+        "audio": {
+          "audio_base64": "AAAA",
+          "mime": "audio/wav",
+          "url": "https://storage.example/clip?signature=example"
+        }
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "speaker::play",
+      "name": "no type",
+      "request": {
+        "id": "a",
+        "audio": {
+          "audio_base64": "AAAA"
+        }
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "speaker::play",
+      "name": "wrong type",
+      "request": {
+        "id": "a",
+        "audio": {
+          "audio_base64": "AAAA",
+          "mime": "image/jpeg"
+        }
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "speaker::play",
+      "name": "invalid base64",
+      "request": {
+        "id": "a",
+        "audio": {
+          "audio_base64": "????",
+          "mime": "audio/wav"
+        }
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "speaker::play",
+      "name": "missing bytes",
+      "request": {
+        "id": "a",
+        "audio": {
+          "mime": "audio/mpeg",
+          "url": "https://storage.example/clip?signature=example"
+        }
+      },
+      "result": "invalid"
+    },
+    {
+      "function_id": "speaker::play",
+      "name": "signed GET with allowed origin https://storage.example",
+      "request": {
+        "id": "a",
+        "audio": {
+          "url": "https://storage.example/clip?signature=example"
+        }
+      },
+      "result": "ok",
+      "origins": [
+        "https://storage.example"
+      ],
+      "means": {
+        "id": "a",
+        "audio": {
+          "url": "https://storage.example/clip?signature=example"
+        }
+      }
+    },
+    {
+      "function_id": "speaker::play",
+      "name": "signed GET with allowed origin http://storage.example",
+      "request": {
+        "id": "a",
+        "audio": {
+          "url": "https://storage.example/clip?signature=example"
+        }
+      },
+      "result": "LINK_NOT_ALLOWED",
+      "origins": [
+        "http://storage.example"
+      ]
+    },
+    {
+      "function_id": "speaker::play",
+      "name": "signed GET with allowed origin https://storage.example:8443",
+      "request": {
+        "id": "a",
+        "audio": {
+          "url": "https://storage.example/clip?signature=example"
+        }
+      },
+      "result": "LINK_NOT_ALLOWED",
+      "origins": [
+        "https://storage.example:8443"
+      ]
     }
   ],
   "responses": [
@@ -1513,6 +2466,1636 @@
         ]
       },
       "valid": true
+    },
+    {
+      "function_id": "hardware::list",
+      "name": "nothing attached",
+      "response": {
+        "parts": []
+      },
+      "valid": true
+    },
+    {
+      "function_id": "hardware::list",
+      "name": "one part",
+      "response": {
+        "parts": [
+          {
+            "id": "desk",
+            "name": "Desk",
+            "connected": true,
+            "kind": "microphone",
+            "functions": []
+          }
+        ]
+      },
+      "valid": true
+    },
+    {
+      "function_id": "hardware::list",
+      "name": "missing list",
+      "response": {},
+      "valid": false
+    },
+    {
+      "function_id": "hardware::list",
+      "name": "empty id",
+      "response": {
+        "parts": [
+          {
+            "id": "",
+            "name": "Desk",
+            "connected": true,
+            "kind": "microphone",
+            "functions": []
+          }
+        ]
+      },
+      "valid": false
+    },
+    {
+      "function_id": "microphone::list",
+      "name": "nothing attached",
+      "response": {
+        "microphones": []
+      },
+      "valid": true
+    },
+    {
+      "function_id": "microphone::list",
+      "name": "one part",
+      "response": {
+        "microphones": [
+          {
+            "id": "desk",
+            "name": "Desk",
+            "connected": true
+          }
+        ]
+      },
+      "valid": true
+    },
+    {
+      "function_id": "microphone::list",
+      "name": "missing list",
+      "response": {},
+      "valid": false
+    },
+    {
+      "function_id": "microphone::list",
+      "name": "empty id",
+      "response": {
+        "microphones": [
+          {
+            "id": "",
+            "name": "Desk",
+            "connected": true
+          }
+        ]
+      },
+      "valid": false
+    },
+    {
+      "function_id": "speaker::list",
+      "name": "nothing attached",
+      "response": {
+        "speakers": []
+      },
+      "valid": true
+    },
+    {
+      "function_id": "speaker::list",
+      "name": "one part",
+      "response": {
+        "speakers": [
+          {
+            "id": "desk",
+            "name": "Desk",
+            "connected": true
+          }
+        ]
+      },
+      "valid": true
+    },
+    {
+      "function_id": "speaker::list",
+      "name": "missing list",
+      "response": {},
+      "valid": false
+    },
+    {
+      "function_id": "speaker::list",
+      "name": "empty id",
+      "response": {
+        "speakers": [
+          {
+            "id": "",
+            "name": "Desk",
+            "connected": true
+          }
+        ]
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::list",
+      "name": "nothing attached",
+      "response": {
+        "sensors": []
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::list",
+      "name": "one part",
+      "response": {
+        "sensors": [
+          {
+            "id": "desk",
+            "name": "Desk",
+            "connected": true,
+            "kind": "temperature"
+          }
+        ]
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::list",
+      "name": "missing list",
+      "response": {},
+      "valid": false
+    },
+    {
+      "function_id": "sensor::list",
+      "name": "empty id",
+      "response": {
+        "sensors": [
+          {
+            "id": "",
+            "name": "Desk",
+            "connected": true,
+            "kind": "temperature"
+          }
+        ]
+      },
+      "valid": false
+    },
+    {
+      "function_id": "hardware::list",
+      "name": "every kind",
+      "response": {
+        "parts": [
+          {
+            "id": "camera",
+            "name": "Desk",
+            "connected": true,
+            "kind": "camera",
+            "functions": [
+              "camera::list",
+              "camera::capture"
+            ]
+          },
+          {
+            "id": "microphone",
+            "name": "Desk",
+            "connected": true,
+            "kind": "microphone",
+            "functions": []
+          },
+          {
+            "id": "speaker",
+            "name": "Desk",
+            "connected": true,
+            "kind": "speaker",
+            "functions": []
+          },
+          {
+            "id": "display",
+            "name": "Desk",
+            "connected": true,
+            "kind": "display",
+            "functions": []
+          },
+          {
+            "id": "battery",
+            "name": "Desk",
+            "connected": true,
+            "kind": "battery",
+            "functions": []
+          },
+          {
+            "id": "sensor",
+            "name": "Desk",
+            "connected": true,
+            "kind": "sensor",
+            "functions": []
+          },
+          {
+            "id": "network",
+            "name": "Desk",
+            "connected": true,
+            "kind": "network",
+            "functions": []
+          },
+          {
+            "id": "printer",
+            "name": "Desk",
+            "connected": true,
+            "kind": "printer",
+            "functions": []
+          },
+          {
+            "id": "usb",
+            "name": "Desk",
+            "connected": true,
+            "kind": "usb",
+            "functions": []
+          },
+          {
+            "id": "serial",
+            "name": "Desk",
+            "connected": true,
+            "kind": "serial",
+            "functions": []
+          },
+          {
+            "id": "bluetooth",
+            "name": "Desk",
+            "connected": true,
+            "kind": "bluetooth",
+            "functions": []
+          },
+          {
+            "id": "other",
+            "name": "Desk",
+            "connected": true,
+            "kind": "other",
+            "functions": []
+          }
+        ]
+      },
+      "valid": true
+    },
+    {
+      "function_id": "hardware::list",
+      "name": "unknown kind",
+      "response": {
+        "parts": [
+          {
+            "id": "desk",
+            "name": "Desk",
+            "connected": true,
+            "kind": "unknown",
+            "functions": []
+          }
+        ]
+      },
+      "valid": false
+    },
+    {
+      "function_id": "hardware::list",
+      "name": "missing functions",
+      "response": {
+        "parts": [
+          {
+            "id": "desk",
+            "name": "Desk",
+            "connected": true,
+            "kind": "camera"
+          }
+        ]
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::list",
+      "name": "no body measurements",
+      "response": {
+        "sensors": [
+          {
+            "id": "desk",
+            "name": "Desk",
+            "connected": true,
+            "kind": "heart_rate"
+          }
+        ]
+      },
+      "valid": false
+    },
+    {
+      "function_id": "microphone::record",
+      "name": "stopped at one millisecond",
+      "response": {
+        "microphone_id": "desk",
+        "mime": "audio/wav",
+        "duration_ms": 1,
+        "started_at_ms": 1,
+        "size_bytes": 1,
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "silent": true
+      },
+      "valid": true
+    },
+    {
+      "function_id": "microphone::record",
+      "name": "a full minute",
+      "response": {
+        "microphone_id": "desk",
+        "mime": "audio/wav",
+        "duration_ms": 60000,
+        "started_at_ms": 1,
+        "size_bytes": 1,
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "silent": false
+      },
+      "valid": true
+    },
+    {
+      "function_id": "microphone::record",
+      "name": "invalid microphone_id ",
+      "response": {
+        "microphone_id": "",
+        "mime": "audio/wav",
+        "duration_ms": 1,
+        "started_at_ms": 1,
+        "size_bytes": 1,
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "silent": true
+      },
+      "valid": false
+    },
+    {
+      "function_id": "microphone::record",
+      "name": "invalid mime image/jpeg",
+      "response": {
+        "microphone_id": "desk",
+        "mime": "image/jpeg",
+        "duration_ms": 1,
+        "started_at_ms": 1,
+        "size_bytes": 1,
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "silent": true
+      },
+      "valid": false
+    },
+    {
+      "function_id": "microphone::record",
+      "name": "invalid duration_ms 0",
+      "response": {
+        "microphone_id": "desk",
+        "mime": "audio/wav",
+        "duration_ms": 0,
+        "started_at_ms": 1,
+        "size_bytes": 1,
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "silent": true
+      },
+      "valid": false
+    },
+    {
+      "function_id": "microphone::record",
+      "name": "invalid duration_ms 60001",
+      "response": {
+        "microphone_id": "desk",
+        "mime": "audio/wav",
+        "duration_ms": 60001,
+        "started_at_ms": 1,
+        "size_bytes": 1,
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "silent": true
+      },
+      "valid": false
+    },
+    {
+      "function_id": "microphone::record",
+      "name": "invalid size_bytes 0",
+      "response": {
+        "microphone_id": "desk",
+        "mime": "audio/wav",
+        "duration_ms": 1,
+        "started_at_ms": 1,
+        "size_bytes": 0,
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "silent": true
+      },
+      "valid": false
+    },
+    {
+      "function_id": "microphone::record",
+      "name": "invalid sha256 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "response": {
+        "microphone_id": "desk",
+        "mime": "audio/wav",
+        "duration_ms": 1,
+        "started_at_ms": 1,
+        "size_bytes": 1,
+        "sha256": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "silent": true
+      },
+      "valid": false
+    },
+    {
+      "function_id": "microphone::record",
+      "name": "invalid sha256 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "response": {
+        "microphone_id": "desk",
+        "mime": "audio/wav",
+        "duration_ms": 1,
+        "started_at_ms": 1,
+        "size_bytes": 1,
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "silent": true
+      },
+      "valid": false
+    },
+    {
+      "function_id": "microphone::record",
+      "name": "invalid silent 1",
+      "response": {
+        "microphone_id": "desk",
+        "mime": "audio/wav",
+        "duration_ms": 1,
+        "started_at_ms": 1,
+        "size_bytes": 1,
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "silent": 1
+      },
+      "valid": false
+    },
+    {
+      "function_id": "speaker::play",
+      "name": "0 milliseconds",
+      "response": {
+        "speaker_id": "desk",
+        "duration_ms": 0
+      },
+      "valid": false
+    },
+    {
+      "function_id": "speaker::play",
+      "name": "1 milliseconds",
+      "response": {
+        "speaker_id": "desk",
+        "duration_ms": 1
+      },
+      "valid": true
+    },
+    {
+      "function_id": "speaker::play",
+      "name": "60000 milliseconds",
+      "response": {
+        "speaker_id": "desk",
+        "duration_ms": 60000
+      },
+      "valid": true
+    },
+    {
+      "function_id": "speaker::play",
+      "name": "60001 milliseconds",
+      "response": {
+        "speaker_id": "desk",
+        "duration_ms": 60001
+      },
+      "valid": false
+    },
+    {
+      "function_id": "speaker::stop",
+      "name": "playing",
+      "response": {
+        "stopped": true
+      },
+      "valid": true
+    },
+    {
+      "function_id": "speaker::stop",
+      "name": "already over",
+      "response": {
+        "stopped": false
+      },
+      "valid": true
+    },
+    {
+      "function_id": "speaker::stop",
+      "name": "missing state",
+      "response": {},
+      "valid": false
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "battery 0",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "battery",
+        "unit": "percent",
+        "measured_at_ms": 1,
+        "value": 0
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "battery 100",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "battery",
+        "unit": "percent",
+        "measured_at_ms": 1,
+        "value": 100
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "battery -1",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "battery",
+        "unit": "percent",
+        "measured_at_ms": 1,
+        "value": -1
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "battery 101",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "battery",
+        "unit": "percent",
+        "measured_at_ms": 1,
+        "value": 101
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "charging 0",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "charging",
+        "unit": "0 or 1",
+        "measured_at_ms": 1,
+        "value": 0
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "charging 1",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "charging",
+        "unit": "0 or 1",
+        "measured_at_ms": 1,
+        "value": 1
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "charging -1",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "charging",
+        "unit": "0 or 1",
+        "measured_at_ms": 1,
+        "value": -1
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "charging 2",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "charging",
+        "unit": "0 or 1",
+        "measured_at_ms": 1,
+        "value": 2
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "charging 0.5",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "charging",
+        "unit": "0 or 1",
+        "measured_at_ms": 1,
+        "value": 0.5
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "temperature -1.5",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "temperature",
+        "unit": "celsius",
+        "measured_at_ms": 1,
+        "value": -1.5
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "temperature cold",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "temperature",
+        "unit": "celsius",
+        "measured_at_ms": 1,
+        "value": "cold"
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "humidity 0",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "humidity",
+        "unit": "percent",
+        "measured_at_ms": 1,
+        "value": 0
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "humidity 100",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "humidity",
+        "unit": "percent",
+        "measured_at_ms": 1,
+        "value": 100
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "humidity -0.1",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "humidity",
+        "unit": "percent",
+        "measured_at_ms": 1,
+        "value": -0.1
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "humidity 101",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "humidity",
+        "unit": "percent",
+        "measured_at_ms": 1,
+        "value": 101
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "pressure 0",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "pressure",
+        "unit": "hectopascal",
+        "measured_at_ms": 1,
+        "value": 0
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "pressure 1000",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "pressure",
+        "unit": "hectopascal",
+        "measured_at_ms": 1,
+        "value": 1000
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "pressure -1",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "pressure",
+        "unit": "hectopascal",
+        "measured_at_ms": 1,
+        "value": -1
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "light 0",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "light",
+        "unit": "lux",
+        "measured_at_ms": 1,
+        "value": 0
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "light 12",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "light",
+        "unit": "lux",
+        "measured_at_ms": 1,
+        "value": 12
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "light -1",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "light",
+        "unit": "lux",
+        "measured_at_ms": 1,
+        "value": -1
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "steps 0",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "steps",
+        "unit": "count",
+        "measured_at_ms": 1,
+        "value": 0
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "steps 5",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "steps",
+        "unit": "count",
+        "measured_at_ms": 1,
+        "value": 5
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "steps -1",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "steps",
+        "unit": "count",
+        "measured_at_ms": 1,
+        "value": -1
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "steps 0.5",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "steps",
+        "unit": "count",
+        "measured_at_ms": 1,
+        "value": 0.5
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "proximity 0",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "proximity",
+        "unit": "cm",
+        "measured_at_ms": 1,
+        "value": 0
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "proximity 1.5",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "proximity",
+        "unit": "cm",
+        "measured_at_ms": 1,
+        "value": 1.5
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "proximity -1",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "proximity",
+        "unit": "cm",
+        "measured_at_ms": 1,
+        "value": -1
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "acceleration [1, 2, -3]",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "acceleration",
+        "unit": "m/s2",
+        "measured_at_ms": 1,
+        "values": [
+          1,
+          2,
+          -3
+        ]
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "acceleration [1, 2]",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "acceleration",
+        "unit": "m/s2",
+        "measured_at_ms": 1,
+        "values": [
+          1,
+          2
+        ]
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "acceleration [1, 2, 3, 4]",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "acceleration",
+        "unit": "m/s2",
+        "measured_at_ms": 1,
+        "values": [
+          1,
+          2,
+          3,
+          4
+        ]
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "rotation [0, 1, 2]",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "rotation",
+        "unit": "deg/s",
+        "measured_at_ms": 1,
+        "values": [
+          0,
+          1,
+          2
+        ]
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "rotation [1, 2]",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "rotation",
+        "unit": "deg/s",
+        "measured_at_ms": 1,
+        "values": [
+          1,
+          2
+        ]
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "rotation [1, 2, 3, 4]",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "rotation",
+        "unit": "deg/s",
+        "measured_at_ms": 1,
+        "values": [
+          1,
+          2,
+          3,
+          4
+        ]
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "magnetic_field [0, -1, 2]",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "magnetic_field",
+        "unit": "microtesla",
+        "measured_at_ms": 1,
+        "values": [
+          0,
+          -1,
+          2
+        ]
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "magnetic_field [1, 2]",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "magnetic_field",
+        "unit": "microtesla",
+        "measured_at_ms": 1,
+        "values": [
+          1,
+          2
+        ]
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "magnetic_field [1, 2, 3, 4]",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "magnetic_field",
+        "unit": "microtesla",
+        "measured_at_ms": 1,
+        "values": [
+          1,
+          2,
+          3,
+          4
+        ]
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "as the engine delivers it",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "battery",
+        "unit": "percent",
+        "value": 42,
+        "measured_at_ms": 1,
+        "_caller_worker_id": "worker"
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "invalid unit",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "battery",
+        "unit": "lux",
+        "value": 42,
+        "measured_at_ms": 1
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "invalid sensor_id",
+      "response": {
+        "sensor_id": "",
+        "kind": "battery",
+        "unit": "percent",
+        "value": 42,
+        "measured_at_ms": 1
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "invalid kind",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "heart_rate",
+        "unit": "percent",
+        "value": 42,
+        "measured_at_ms": 1
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "invalid values",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "battery",
+        "unit": "percent",
+        "value": 42,
+        "measured_at_ms": 1,
+        "values": [
+          1,
+          2,
+          3
+        ]
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "invalid measured_at_ms",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "battery",
+        "unit": "percent",
+        "value": 42,
+        "measured_at_ms": null
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "battery 0",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "battery",
+        "unit": "percent",
+        "measured_at_ms": 1,
+        "value": 0
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "battery 100",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "battery",
+        "unit": "percent",
+        "measured_at_ms": 1,
+        "value": 100
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "battery -1",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "battery",
+        "unit": "percent",
+        "measured_at_ms": 1,
+        "value": -1
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "battery 101",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "battery",
+        "unit": "percent",
+        "measured_at_ms": 1,
+        "value": 101
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "charging 0",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "charging",
+        "unit": "0 or 1",
+        "measured_at_ms": 1,
+        "value": 0
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "charging 1",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "charging",
+        "unit": "0 or 1",
+        "measured_at_ms": 1,
+        "value": 1
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "charging -1",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "charging",
+        "unit": "0 or 1",
+        "measured_at_ms": 1,
+        "value": -1
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "charging 2",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "charging",
+        "unit": "0 or 1",
+        "measured_at_ms": 1,
+        "value": 2
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "charging 0.5",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "charging",
+        "unit": "0 or 1",
+        "measured_at_ms": 1,
+        "value": 0.5
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "temperature -1.5",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "temperature",
+        "unit": "celsius",
+        "measured_at_ms": 1,
+        "value": -1.5
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "temperature cold",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "temperature",
+        "unit": "celsius",
+        "measured_at_ms": 1,
+        "value": "cold"
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "humidity 0",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "humidity",
+        "unit": "percent",
+        "measured_at_ms": 1,
+        "value": 0
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "humidity 100",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "humidity",
+        "unit": "percent",
+        "measured_at_ms": 1,
+        "value": 100
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "humidity -0.1",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "humidity",
+        "unit": "percent",
+        "measured_at_ms": 1,
+        "value": -0.1
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "humidity 101",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "humidity",
+        "unit": "percent",
+        "measured_at_ms": 1,
+        "value": 101
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "pressure 0",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "pressure",
+        "unit": "hectopascal",
+        "measured_at_ms": 1,
+        "value": 0
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "pressure 1000",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "pressure",
+        "unit": "hectopascal",
+        "measured_at_ms": 1,
+        "value": 1000
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "pressure -1",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "pressure",
+        "unit": "hectopascal",
+        "measured_at_ms": 1,
+        "value": -1
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "light 0",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "light",
+        "unit": "lux",
+        "measured_at_ms": 1,
+        "value": 0
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "light 12",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "light",
+        "unit": "lux",
+        "measured_at_ms": 1,
+        "value": 12
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "light -1",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "light",
+        "unit": "lux",
+        "measured_at_ms": 1,
+        "value": -1
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "steps 0",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "steps",
+        "unit": "count",
+        "measured_at_ms": 1,
+        "value": 0
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "steps 5",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "steps",
+        "unit": "count",
+        "measured_at_ms": 1,
+        "value": 5
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "steps -1",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "steps",
+        "unit": "count",
+        "measured_at_ms": 1,
+        "value": -1
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "steps 0.5",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "steps",
+        "unit": "count",
+        "measured_at_ms": 1,
+        "value": 0.5
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "proximity 0",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "proximity",
+        "unit": "cm",
+        "measured_at_ms": 1,
+        "value": 0
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "proximity 1.5",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "proximity",
+        "unit": "cm",
+        "measured_at_ms": 1,
+        "value": 1.5
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "proximity -1",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "proximity",
+        "unit": "cm",
+        "measured_at_ms": 1,
+        "value": -1
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "acceleration [1, 2, -3]",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "acceleration",
+        "unit": "m/s2",
+        "measured_at_ms": 1,
+        "values": [
+          1,
+          2,
+          -3
+        ]
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "acceleration [1, 2]",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "acceleration",
+        "unit": "m/s2",
+        "measured_at_ms": 1,
+        "values": [
+          1,
+          2
+        ]
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "acceleration [1, 2, 3, 4]",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "acceleration",
+        "unit": "m/s2",
+        "measured_at_ms": 1,
+        "values": [
+          1,
+          2,
+          3,
+          4
+        ]
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "rotation [0, 1, 2]",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "rotation",
+        "unit": "deg/s",
+        "measured_at_ms": 1,
+        "values": [
+          0,
+          1,
+          2
+        ]
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "rotation [1, 2]",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "rotation",
+        "unit": "deg/s",
+        "measured_at_ms": 1,
+        "values": [
+          1,
+          2
+        ]
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "rotation [1, 2, 3, 4]",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "rotation",
+        "unit": "deg/s",
+        "measured_at_ms": 1,
+        "values": [
+          1,
+          2,
+          3,
+          4
+        ]
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "magnetic_field [0, -1, 2]",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "magnetic_field",
+        "unit": "microtesla",
+        "measured_at_ms": 1,
+        "values": [
+          0,
+          -1,
+          2
+        ]
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "magnetic_field [1, 2]",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "magnetic_field",
+        "unit": "microtesla",
+        "measured_at_ms": 1,
+        "values": [
+          1,
+          2
+        ]
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "magnetic_field [1, 2, 3, 4]",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "magnetic_field",
+        "unit": "microtesla",
+        "measured_at_ms": 1,
+        "values": [
+          1,
+          2,
+          3,
+          4
+        ]
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "as the engine delivers it",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "battery",
+        "unit": "percent",
+        "value": 42,
+        "measured_at_ms": 1,
+        "_caller_worker_id": "worker"
+      },
+      "valid": true
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "invalid unit",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "battery",
+        "unit": "lux",
+        "value": 42,
+        "measured_at_ms": 1
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "invalid sensor_id",
+      "response": {
+        "sensor_id": "",
+        "kind": "battery",
+        "unit": "percent",
+        "value": 42,
+        "measured_at_ms": 1
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "invalid kind",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "heart_rate",
+        "unit": "percent",
+        "value": 42,
+        "measured_at_ms": 1
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "invalid values",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "battery",
+        "unit": "percent",
+        "value": 42,
+        "measured_at_ms": 1,
+        "values": [
+          1,
+          2,
+          3
+        ]
+      },
+      "valid": false
+    },
+    {
+      "function_id": "sensor::on-changed",
+      "name": "invalid measured_at_ms",
+      "response": {
+        "sensor_id": "desk",
+        "kind": "battery",
+        "unit": "percent",
+        "value": 42,
+        "measured_at_ms": null
+      },
+      "valid": false
     }
   ],
   "read_errors": [
@@ -1720,6 +4303,26 @@
       "read": {
         "code": "NOT_AVAILABLE",
         "message": "Try after screen sharing ends."
+      },
+      "valid": true
+    },
+    {
+      "function_id": "microphone::record",
+      "name": "wait 0",
+      "read": {
+        "code": "NOT_ALLOWED_YET",
+        "message": "Wait.",
+        "retry_after_ms": 0
+      },
+      "valid": false
+    },
+    {
+      "function_id": "microphone::record",
+      "name": "wait 1",
+      "read": {
+        "code": "NOT_ALLOWED_YET",
+        "message": "Wait.",
+        "retry_after_ms": 1
       },
       "valid": true
     }
@@ -2097,6 +4700,151 @@
         "message": "retry_after_ms=3 Try later."
       },
       "read": null
+    },
+    {
+      "function_id": "hardware::list",
+      "name": "Check the hardware list.",
+      "wire": {
+        "code": "invocation_failed",
+        "message": "NOT_AVAILABLE: Check the hardware list."
+      },
+      "read": {
+        "code": "NOT_AVAILABLE",
+        "message": "Check the hardware list."
+      }
+    },
+    {
+      "function_id": "microphone::list",
+      "name": "Check the microphone list.",
+      "wire": {
+        "code": "invocation_failed",
+        "message": "NOT_AVAILABLE: Check the microphone list."
+      },
+      "read": {
+        "code": "NOT_AVAILABLE",
+        "message": "Check the microphone list."
+      }
+    },
+    {
+      "function_id": "speaker::list",
+      "name": "Check the speaker list.",
+      "wire": {
+        "code": "invocation_failed",
+        "message": "NOT_AVAILABLE: Check the speaker list."
+      },
+      "read": {
+        "code": "NOT_AVAILABLE",
+        "message": "Check the speaker list."
+      }
+    },
+    {
+      "function_id": "sensor::list",
+      "name": "Check the sensor list.",
+      "wire": {
+        "code": "invocation_failed",
+        "message": "NOT_AVAILABLE: Check the sensor list."
+      },
+      "read": {
+        "code": "NOT_AVAILABLE",
+        "message": "Check the sensor list."
+      }
+    },
+    {
+      "function_id": "microphone::record",
+      "name": "A call is in progress.",
+      "wire": {
+        "code": "invocation_failed",
+        "message": "NOT_AVAILABLE: A call is in progress."
+      },
+      "read": {
+        "code": "NOT_AVAILABLE",
+        "message": "A call is in progress."
+      }
+    },
+    {
+      "function_id": "microphone::record",
+      "name": "Try later.",
+      "wire": {
+        "code": "invocation_failed",
+        "message": "NOT_ALLOWED_YET: retry_after_ms=3000 Try later."
+      },
+      "read": {
+        "code": "NOT_ALLOWED_YET",
+        "message": "Try later.",
+        "retry_after_ms": 3000
+      }
+    },
+    {
+      "function_id": "microphone::record",
+      "name": "Allow a recording on the device.",
+      "wire": {
+        "code": "invocation_failed",
+        "message": "NOT_ALLOWED_YET: Allow a recording on the device."
+      },
+      "read": {
+        "code": "NOT_ALLOWED_YET",
+        "message": "Allow a recording on the device."
+      }
+    },
+    {
+      "function_id": "microphone::record",
+      "name": "Choose another origin.",
+      "wire": {
+        "code": "invocation_failed",
+        "message": "UPLOAD_NOT_ALLOWED: Choose another origin."
+      },
+      "read": {
+        "code": "UPLOAD_NOT_ALLOWED",
+        "message": "Choose another origin."
+      }
+    },
+    {
+      "function_id": "speaker::play",
+      "name": "Quiet mode is on.",
+      "wire": {
+        "code": "invocation_failed",
+        "message": "NOT_AVAILABLE: Quiet mode is on."
+      },
+      "read": {
+        "code": "NOT_AVAILABLE",
+        "message": "Quiet mode is on."
+      }
+    },
+    {
+      "function_id": "speaker::play",
+      "name": "Choose an allowed download.",
+      "wire": {
+        "code": "invocation_failed",
+        "message": "LINK_NOT_ALLOWED: Choose an allowed download."
+      },
+      "read": {
+        "code": "LINK_NOT_ALLOWED",
+        "message": "Choose an allowed download."
+      }
+    },
+    {
+      "function_id": "speaker::stop",
+      "name": "Check the speaker.",
+      "wire": {
+        "code": "invocation_failed",
+        "message": "NOT_AVAILABLE: Check the speaker."
+      },
+      "read": {
+        "code": "NOT_AVAILABLE",
+        "message": "Check the speaker."
+      }
+    },
+    {
+      "function_id": "sensor::read",
+      "name": "Check the sensor.",
+      "wire": {
+        "code": "invocation_failed",
+        "message": "NOT_AVAILABLE: Check the sensor."
+      },
+      "read": {
+        "code": "NOT_AVAILABLE",
+        "message": "Check the sensor."
+      }
     }
   ]
 }

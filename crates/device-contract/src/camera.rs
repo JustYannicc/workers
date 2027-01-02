@@ -116,7 +116,7 @@ pub struct UploadedPhoto {
     pub has_location: bool,
 }
 
-fn sha256<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+pub(crate) fn sha256<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
     let hash = String::deserialize(deserializer)?;
     if hash.len() == 64
         && hash
@@ -131,14 +131,14 @@ fn sha256<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error
     }
 }
 
-/// A limit the person set for all callers together. Count only pictures
+/// A limit the person set for all callers together. Count only photos and recordings
 /// that left the device or may have left it, including a lost PUT answer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "code", rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum CaptureDelay {
     NotAllowedYet {
         message: String,
-        /// How long to wait. If absent, a person must allow the photo on
+        /// How long to wait. If absent, a person must allow capture on
         /// the device first. Don't retry on a timer.
         #[serde(
             default,

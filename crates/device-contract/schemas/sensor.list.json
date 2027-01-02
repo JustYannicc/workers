@@ -1,0 +1,101 @@
+{
+  "ability": "sensors",
+  "description": "The sensors in the order set on this device and what they measure.",
+  "error_codes": [
+    "PERMISSION_MISSING",
+    "APP_NOT_IN_FRONT",
+    "NOT_AVAILABLE"
+  ],
+  "function_id": "sensor::list",
+  "observable": false,
+  "private": false,
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "NoArguments",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "PartId": {
+        "description": "The same id in both lists. Never a serial number or hardware address.",
+        "minLength": 1,
+        "type": "string"
+      },
+      "SensorInfo": {
+        "properties": {
+          "connected": {
+            "type": "boolean"
+          },
+          "id": {
+            "$ref": "#/definitions/PartId"
+          },
+          "kind": {
+            "$ref": "#/definitions/SensorKind"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "connected",
+          "id",
+          "kind",
+          "name"
+        ],
+        "type": "object"
+      },
+      "SensorKind": {
+        "enum": [
+          "battery",
+          "charging",
+          "temperature",
+          "humidity",
+          "pressure",
+          "light",
+          "acceleration",
+          "rotation",
+          "magnetic_field",
+          "steps",
+          "proximity"
+        ],
+        "type": "string"
+      }
+    },
+    "properties": {
+      "sensors": {
+        "items": {
+          "$ref": "#/definitions/SensorInfo"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "sensors"
+    ],
+    "title": "Sensors",
+    "type": "object"
+  },
+  "title": "List the sensors",
+  "wire_error_schema": {
+    "description": "The SDK's code and message. For invocation_failed start the message with CODE: and one space. For a timed NOT_ALLOWED_YET put retry_after_ms=NUMBER and one space before the words, after any code prefix. Read only codes in error_codes.",
+    "not": {
+      "required": [
+        "retry_after_ms"
+      ]
+    },
+    "properties": {
+      "code": {
+        "type": "string"
+      },
+      "message": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "code",
+      "message"
+    ],
+    "type": "object"
+  }
+}

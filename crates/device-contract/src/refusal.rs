@@ -15,7 +15,7 @@ pub enum Refusal {
     /// The system allows it only while the person has the app in front of
     /// them.
     AppNotInFront,
-    /// The link isn't a web link. Whoever asked can give one, and the person
+    /// The link isn't allowed. Whoever asked can give one, and the person
     /// can open the other themselves.
     LinkNotAllowed,
     /// The app rang as often as it does in a minute. The same call may ring
@@ -26,7 +26,7 @@ pub enum Refusal {
     /// The person hasn't allowed uploads to this origin.
     UploadNotAllowed,
     /// [`CaptureDelay`] gives the wait if known. Otherwise a person must
-    /// allow the photo on the device first.
+    /// allow capture on the device first.
     NotAllowedYet,
     /// The device took a picture but sent nothing. Don't ask again.
     WaitsForPerson,

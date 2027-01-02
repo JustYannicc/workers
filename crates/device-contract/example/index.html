@@ -10,11 +10,27 @@
     output { display: block; overflow-wrap: anywhere; }
     label { display: flex; justify-content: space-between; padding: 1rem 0; border-top: 1px solid #8887; }
     input { width: 1.25rem; height: 1.25rem; }
+    strong { color: #b11e15; background: #fff2eb; padding: .4rem; }
+    input[type=number] { width: 6rem; }
+    input[type=range] { width: 10rem; }
     article { white-space: pre-wrap; overflow-wrap: anywhere; }
   </style>
   <h1>Laptop</h1>
   <output>Give the engine address in ?engine=</output>
   <p>Anyone on this engine can use what you turn on. Close the page to disconnect.</p>
+  <label>Hardware list <input type="checkbox" id="hardware" disabled></label>
+  <label>Battery <input type="checkbox" id="sensors" disabled></label>
+  <label>Microphone <input type="checkbox" id="microphone" disabled></label>
+  <label>Seconds between recordings <input type="number" id="interval" min="0" max="86400" value="0"></label>
+  <p id="recording" role="status" hidden><strong>● Recording</strong> <button id="stop-recording">Stop and send</button></p>
+  <p>Stop sends what was recorded so far. Switching off throws it away.</p>
+  <label>Speaker <input type="checkbox" id="speaker" disabled></label>
+  <p id="playing" role="status" hidden><strong>● Playing audio</strong></p>
+  <label>Volume <input type="range" id="volume" min="0" max="1" step="0.01" value="0.25"></label>
+  <label>Quiet <input type="checkbox" id="quiet"></label>
+  <p>This page cannot detect calls in other apps. Mark a call before it starts to stop playback and discard any recording.</p>
+  <label>In a call <input type="checkbox" id="call"></label>
+  <label>Also allow audio transfers to this page’s origin <input type="checkbox" id="storage"></label>
   <label>Camera <input type="checkbox" id="camera" disabled></label>
   <p>For <code>NOT_ALLOWED_YET</code>, <code>retry_after_ms=3000</code> means wait three seconds.
     Without a time, wait for a person to allow the photo on the device.</p>

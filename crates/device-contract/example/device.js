@@ -1,5 +1,9 @@
 import { registerWorker } from 'https://cdn.jsdelivr.net/npm/iii-browser-sdk@0.28.2/dist/index.mjs'
 
+import { hardware, microphones, read, sensors, speakers } from './hardware.js'
+import { record } from './microphone.js'
+import { enableSpeaker, play, stop } from './speaker.js'
+
 const output = document.querySelector('output')
 const media = navigator.mediaDevices
 
@@ -132,6 +136,10 @@ function show({ id, revision = 0, title, body, silent = false }) {
 
 const abilities = {
   camera: { 'camera::list': list, 'camera::capture': capture },
+  hardware: { 'hardware::list': () => hardware(list, abilities) },
+  microphone: { 'microphone::list': microphones, 'microphone::record': record },
+  speaker: { 'speaker::list': speakers, 'speaker::play': play, 'speaker::stop': stop },
+  sensors: { 'sensor::list': sensors, 'sensor::read': read },
   location: { 'location::current': current },
   notifications: { 'notification::show': show },
 }
@@ -153,7 +161,7 @@ function connect(address) {
   }
   const iii = registerWorker(url.href, { namespace: 'laptop' })
   iii.addConnectionStateListener(state => { output.textContent = url.origin + ' · ' + state })
-  for (const box of document.querySelectorAll('input')) {
+  for (const box of document.querySelectorAll('input[disabled]')) {
     let controller
     let refs = []
     box.checked = false
@@ -167,11 +175,16 @@ function connect(address) {
       if (box.id === 'notifications') Notification.requestPermission()
       controller = new AbortController()
       const { signal } = controller
+      if (box.id === 'speaker') enableSpeaker(signal)
       refs = Object.entries(abilities[box.id]).map(([id, handler]) =>
         iii.registerFunction(id, async request => {
           signal.throwIfAborted()
           const answer = await handler(request, signal)
-          signal.throwIfAborted()
+          // Switching off ends a recording and returns the shorter receipt.
+          if (id !== 'microphone::record') signal.throwIfAborted()
+          if (id === 'microphone::record') recordUse('Recording sent')
+          if (id === 'sensor::read') recordUse('Battery read')
+          if (id === 'hardware::list') recordUse('Hardware listed')
           if (id === 'camera::capture') recordUse('Photo taken')
           if (id === 'location::current') recordUse('Location sent')
           return answer

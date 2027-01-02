@@ -1,0 +1,166 @@
+{
+  "ability": "speaker",
+  "description": "Play up to sixty seconds at the volume set on this device. A repeat with the same id plays nothing.",
+  "error_codes": [
+    "PERMISSION_MISSING",
+    "APP_NOT_IN_FRONT",
+    "NOT_AVAILABLE",
+    "LINK_NOT_ALLOWED"
+  ],
+  "function_id": "speaker::play",
+  "observable": false,
+  "private": false,
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "Audio": {
+        "oneOf": [
+          {
+            "not": {
+              "required": [
+                "url"
+              ]
+            },
+            "required": [
+              "audio_base64",
+              "mime"
+            ]
+          },
+          {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "audio_base64"
+                  ]
+                },
+                {
+                  "required": [
+                    "mime"
+                  ]
+                }
+              ]
+            },
+            "required": [
+              "url"
+            ]
+          }
+        ],
+        "properties": {
+          "audio_base64": {
+            "maxLength": 200000,
+            "minLength": 4,
+            "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$",
+            "type": "string"
+          },
+          "mime": {
+            "$ref": "#/definitions/AudioMime"
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "AudioMime": {
+        "enum": [
+          "audio/wav",
+          "audio/mpeg",
+          "audio/webm",
+          "audio/ogg",
+          "audio/mp4"
+        ],
+        "type": "string"
+      },
+      "Choice": {
+        "anyOf": [
+          {
+            "$ref": "#/definitions/PartId"
+          },
+          {
+            "items": {
+              "$ref": "#/definitions/PartId"
+            },
+            "minItems": 1,
+            "type": "array"
+          }
+        ],
+        "description": "Try in order until one works. Use only that one."
+      },
+      "PartId": {
+        "description": "The same id in both lists. Never a serial number or hardware address.",
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "properties": {
+      "audio": {
+        "$ref": "#/definitions/Audio"
+      },
+      "id": {
+        "description": "A repeat with the same id plays nothing.",
+        "maxLength": 128,
+        "minLength": 1,
+        "type": "string"
+      },
+      "speaker": {
+        "$ref": "#/definitions/Choice"
+      }
+    },
+    "required": [
+      "audio",
+      "id"
+    ],
+    "title": "PlayRequest",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "PartId": {
+        "description": "The same id in both lists. Never a serial number or hardware address.",
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "properties": {
+      "duration_ms": {
+        "format": "uint32",
+        "maximum": 60000.0,
+        "minimum": 1.0,
+        "type": "integer"
+      },
+      "speaker_id": {
+        "$ref": "#/definitions/PartId"
+      }
+    },
+    "required": [
+      "duration_ms",
+      "speaker_id"
+    ],
+    "title": "Played",
+    "type": "object"
+  },
+  "title": "Play audio",
+  "wire_error_schema": {
+    "description": "The SDK's code and message. For invocation_failed start the message with CODE: and one space. For a timed NOT_ALLOWED_YET put retry_after_ms=NUMBER and one space before the words, after any code prefix. Read only codes in error_codes.",
+    "not": {
+      "required": [
+        "retry_after_ms"
+      ]
+    },
+    "properties": {
+      "code": {
+        "type": "string"
+      },
+      "message": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "code",
+      "message"
+    ],
+    "type": "object"
+  }
+}

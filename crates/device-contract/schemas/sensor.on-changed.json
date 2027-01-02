@@ -1,0 +1,667 @@
+{
+  "ability": "sensor_events",
+  "description": "Called by the app at most once a second per sensor when the reading changes.",
+  "error_codes": [],
+  "function_id": "sensor::on-changed",
+  "observable": true,
+  "private": true,
+  "request_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "PartId": {
+        "description": "The same id in both lists. Never a serial number or hardware address.",
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "oneOf": [
+      {
+        "not": {
+          "required": [
+            "values"
+          ]
+        },
+        "properties": {
+          "kind": {
+            "enum": [
+              "battery"
+            ]
+          },
+          "unit": {
+            "enum": [
+              "percent"
+            ]
+          },
+          "value": {
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "type": "number"
+          }
+        },
+        "required": [
+          "value"
+        ]
+      },
+      {
+        "not": {
+          "required": [
+            "values"
+          ]
+        },
+        "properties": {
+          "kind": {
+            "enum": [
+              "charging"
+            ]
+          },
+          "unit": {
+            "enum": [
+              "0 or 1"
+            ]
+          },
+          "value": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "value"
+        ]
+      },
+      {
+        "not": {
+          "required": [
+            "values"
+          ]
+        },
+        "properties": {
+          "kind": {
+            "enum": [
+              "temperature"
+            ]
+          },
+          "unit": {
+            "enum": [
+              "celsius"
+            ]
+          },
+          "value": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "value"
+        ]
+      },
+      {
+        "not": {
+          "required": [
+            "values"
+          ]
+        },
+        "properties": {
+          "kind": {
+            "enum": [
+              "humidity"
+            ]
+          },
+          "unit": {
+            "enum": [
+              "percent"
+            ]
+          },
+          "value": {
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "type": "number"
+          }
+        },
+        "required": [
+          "value"
+        ]
+      },
+      {
+        "not": {
+          "required": [
+            "values"
+          ]
+        },
+        "properties": {
+          "kind": {
+            "enum": [
+              "pressure"
+            ]
+          },
+          "unit": {
+            "enum": [
+              "hectopascal"
+            ]
+          },
+          "value": {
+            "minimum": 0.0,
+            "type": "number"
+          }
+        },
+        "required": [
+          "value"
+        ]
+      },
+      {
+        "not": {
+          "required": [
+            "values"
+          ]
+        },
+        "properties": {
+          "kind": {
+            "enum": [
+              "light"
+            ]
+          },
+          "unit": {
+            "enum": [
+              "lux"
+            ]
+          },
+          "value": {
+            "minimum": 0.0,
+            "type": "number"
+          }
+        },
+        "required": [
+          "value"
+        ]
+      },
+      {
+        "not": {
+          "required": [
+            "value"
+          ]
+        },
+        "properties": {
+          "kind": {
+            "enum": [
+              "acceleration"
+            ]
+          },
+          "unit": {
+            "enum": [
+              "m/s2"
+            ]
+          },
+          "values": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          }
+        },
+        "required": [
+          "values"
+        ]
+      },
+      {
+        "not": {
+          "required": [
+            "value"
+          ]
+        },
+        "properties": {
+          "kind": {
+            "enum": [
+              "rotation"
+            ]
+          },
+          "unit": {
+            "enum": [
+              "deg/s"
+            ]
+          },
+          "values": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          }
+        },
+        "required": [
+          "values"
+        ]
+      },
+      {
+        "not": {
+          "required": [
+            "value"
+          ]
+        },
+        "properties": {
+          "kind": {
+            "enum": [
+              "magnetic_field"
+            ]
+          },
+          "unit": {
+            "enum": [
+              "microtesla"
+            ]
+          },
+          "values": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          }
+        },
+        "required": [
+          "values"
+        ]
+      },
+      {
+        "not": {
+          "required": [
+            "values"
+          ]
+        },
+        "properties": {
+          "kind": {
+            "enum": [
+              "steps"
+            ]
+          },
+          "unit": {
+            "enum": [
+              "count"
+            ]
+          },
+          "value": {
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "value"
+        ]
+      },
+      {
+        "not": {
+          "required": [
+            "values"
+          ]
+        },
+        "properties": {
+          "kind": {
+            "enum": [
+              "proximity"
+            ]
+          },
+          "unit": {
+            "enum": [
+              "cm"
+            ]
+          },
+          "value": {
+            "minimum": 0.0,
+            "type": "number"
+          }
+        },
+        "required": [
+          "value"
+        ]
+      }
+    ],
+    "properties": {
+      "measured_at_ms": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "sensor_id": {
+        "$ref": "#/definitions/PartId"
+      }
+    },
+    "required": [
+      "kind",
+      "measured_at_ms",
+      "sensor_id",
+      "unit"
+    ],
+    "title": "Reading",
+    "type": "object"
+  },
+  "response_schema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "definitions": {
+      "PartId": {
+        "description": "The same id in both lists. Never a serial number or hardware address.",
+        "minLength": 1,
+        "type": "string"
+      }
+    },
+    "oneOf": [
+      {
+        "not": {
+          "required": [
+            "values"
+          ]
+        },
+        "properties": {
+          "kind": {
+            "enum": [
+              "battery"
+            ]
+          },
+          "unit": {
+            "enum": [
+              "percent"
+            ]
+          },
+          "value": {
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "type": "number"
+          }
+        },
+        "required": [
+          "value"
+        ]
+      },
+      {
+        "not": {
+          "required": [
+            "values"
+          ]
+        },
+        "properties": {
+          "kind": {
+            "enum": [
+              "charging"
+            ]
+          },
+          "unit": {
+            "enum": [
+              "0 or 1"
+            ]
+          },
+          "value": {
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "value"
+        ]
+      },
+      {
+        "not": {
+          "required": [
+            "values"
+          ]
+        },
+        "properties": {
+          "kind": {
+            "enum": [
+              "temperature"
+            ]
+          },
+          "unit": {
+            "enum": [
+              "celsius"
+            ]
+          },
+          "value": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "value"
+        ]
+      },
+      {
+        "not": {
+          "required": [
+            "values"
+          ]
+        },
+        "properties": {
+          "kind": {
+            "enum": [
+              "humidity"
+            ]
+          },
+          "unit": {
+            "enum": [
+              "percent"
+            ]
+          },
+          "value": {
+            "maximum": 100.0,
+            "minimum": 0.0,
+            "type": "number"
+          }
+        },
+        "required": [
+          "value"
+        ]
+      },
+      {
+        "not": {
+          "required": [
+            "values"
+          ]
+        },
+        "properties": {
+          "kind": {
+            "enum": [
+              "pressure"
+            ]
+          },
+          "unit": {
+            "enum": [
+              "hectopascal"
+            ]
+          },
+          "value": {
+            "minimum": 0.0,
+            "type": "number"
+          }
+        },
+        "required": [
+          "value"
+        ]
+      },
+      {
+        "not": {
+          "required": [
+            "values"
+          ]
+        },
+        "properties": {
+          "kind": {
+            "enum": [
+              "light"
+            ]
+          },
+          "unit": {
+            "enum": [
+              "lux"
+            ]
+          },
+          "value": {
+            "minimum": 0.0,
+            "type": "number"
+          }
+        },
+        "required": [
+          "value"
+        ]
+      },
+      {
+        "not": {
+          "required": [
+            "value"
+          ]
+        },
+        "properties": {
+          "kind": {
+            "enum": [
+              "acceleration"
+            ]
+          },
+          "unit": {
+            "enum": [
+              "m/s2"
+            ]
+          },
+          "values": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          }
+        },
+        "required": [
+          "values"
+        ]
+      },
+      {
+        "not": {
+          "required": [
+            "value"
+          ]
+        },
+        "properties": {
+          "kind": {
+            "enum": [
+              "rotation"
+            ]
+          },
+          "unit": {
+            "enum": [
+              "deg/s"
+            ]
+          },
+          "values": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          }
+        },
+        "required": [
+          "values"
+        ]
+      },
+      {
+        "not": {
+          "required": [
+            "value"
+          ]
+        },
+        "properties": {
+          "kind": {
+            "enum": [
+              "magnetic_field"
+            ]
+          },
+          "unit": {
+            "enum": [
+              "microtesla"
+            ]
+          },
+          "values": {
+            "items": {
+              "type": "number"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "type": "array"
+          }
+        },
+        "required": [
+          "values"
+        ]
+      },
+      {
+        "not": {
+          "required": [
+            "values"
+          ]
+        },
+        "properties": {
+          "kind": {
+            "enum": [
+              "steps"
+            ]
+          },
+          "unit": {
+            "enum": [
+              "count"
+            ]
+          },
+          "value": {
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "value"
+        ]
+      },
+      {
+        "not": {
+          "required": [
+            "values"
+          ]
+        },
+        "properties": {
+          "kind": {
+            "enum": [
+              "proximity"
+            ]
+          },
+          "unit": {
+            "enum": [
+              "cm"
+            ]
+          },
+          "value": {
+            "minimum": 0.0,
+            "type": "number"
+          }
+        },
+        "required": [
+          "value"
+        ]
+      }
+    ],
+    "properties": {
+      "measured_at_ms": {
+        "format": "int64",
+        "type": "integer"
+      },
+      "sensor_id": {
+        "$ref": "#/definitions/PartId"
+      }
+    },
+    "required": [
+      "kind",
+      "measured_at_ms",
+      "sensor_id",
+      "unit"
+    ],
+    "title": "Reading",
+    "type": "object"
+  },
+  "title": "A reading changed"
+}

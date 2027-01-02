@@ -17,9 +17,10 @@ pub struct Upload {
 /// Send only these headers. A caller must not set Host or send credentials.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct UploadHeaders {
+#[schemars(rename = "UploadHeaders")]
+pub struct UploadHeaders<M = PhotoMime> {
     #[serde(rename = "Content-Type")]
-    pub content_type: PhotoMime,
+    pub content_type: M,
     #[serde(
         rename = "If-None-Match",
         default,
