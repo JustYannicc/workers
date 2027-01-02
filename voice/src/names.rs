@@ -16,7 +16,7 @@ use iii_sdk::{CallRequest, IIIClient};
 use serde_json::{Value, json};
 
 use self::folders::projects_in;
-use crate::config::WorkerConfig;
+use crate::config::{SttBackend, SttConfig, WorkerConfig};
 use crate::configuration::ConfigCell;
 use crate::dictionary::{self, Dictionary};
 
@@ -357,14 +357,25 @@ pub(crate) async fn for_live_words(
     for_request(iii, cfg, language).await.0
 }
 
+fn clean_up_language(stt: &SttConfig, requested: Option<&str>) -> Option<String> {
+    let configured = match stt.backend {
+        SttBackend::Router => Some(stt.router.language.as_str()),
+        SttBackend::Openai => Some(stt.openai.language.as_str()),
+        SttBackend::WhisperCpp => Some(stt.whisper_cpp.language.as_str()),
+        SttBackend::Local | SttBackend::Off => None,
+    };
+    crate::language_choice::tag(requested.or(configured))
+        .ok()
+        .flatten()
+}
+
 /// Those that the model of the clean-up may put in place of a misheard word.
 /// No chat model is known to run here, so the projects need the permission.
 pub(crate) async fn for_clean_up(cfg: &WorkerConfig, language: Option<&str>) -> Vec<String> {
     let Some(source) = SOURCE.get().filter(|_| cfg.stt.listen_for_names) else {
         return Vec::new();
     };
-    let configured = Some(cfg.stt.router.language.trim()).filter(|tag| !tag.is_empty());
-    let language = language.or(configured);
+    let language = clean_up_language(&cfg.stt, language);
     let words = dictionary::for_request(cfg.dictionary.as_ref()).await;
     let live = source.cfg.read().await;
     if !live.stt.listen_for_names {
@@ -375,7 +386,7 @@ pub(crate) async fn for_clean_up(cfg: &WorkerConfig, language: Option<&str>) -> 
     } else {
         Names::default()
     };
-    names.with(&words, language)
+    names.with(&words, language.as_deref())
 }
 
 #[cfg(test)]
@@ -389,6 +400,39 @@ mod tests {
         Names {
             projects: sendable(projects.iter().copied()),
             phrases: sendable(phrases.iter().copied()),
+        }
+    }
+
+    #[test]
+    fn clean_up_uses_the_requested_language_or_the_active_backend_default() {
+        let words = Dictionary::from_reply(&json!([
+            { "word": "Zürich", "languages": "de" },
+            { "word": "Lisboa", "languages": "pt" },
+            { "word": "Londres", "languages": "fr" }
+        ]))
+        .unwrap();
+        let mut stt = SttConfig::default();
+        stt.router.language = "fr".into();
+        stt.openai.language = "de".into();
+        stt.whisper_cpp.language = "pt".into();
+        let selected = |stt: &SttConfig, requested: Option<&str>| {
+            Names::default().with(&words, clean_up_language(stt, requested).as_deref())
+        };
+        stt.backend = SttBackend::Openai;
+        assert_eq!(selected(&stt, None), ["Zürich"]);
+        assert_eq!(selected(&stt, Some("pt-BR")), ["Lisboa"]);
+        stt.backend = SttBackend::Router;
+        assert_eq!(selected(&stt, None), ["Londres"]);
+        stt.backend = SttBackend::WhisperCpp;
+        assert_eq!(selected(&stt, None), ["Lisboa"]);
+        for unknown in [" ", " Auto "] {
+            stt.whisper_cpp.language = unknown.into();
+            assert!(selected(&stt, None).is_empty());
+        }
+        for backend in [SttBackend::Local, SttBackend::Off] {
+            stt.backend = backend;
+            assert!(selected(&stt, None).is_empty());
+            assert_eq!(selected(&stt, Some("de-CH")), ["Zürich"]);
         }
     }
 
