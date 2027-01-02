@@ -104,12 +104,14 @@ fn prepare(home: &Path, env: &Env, url: &str, models: &[Model]) -> Result<Vec<Mo
         definitions[&id] = json!({
             "model": model.id, "name": model.name, "env_key": WORD,
             "api_backend": api, "base_url": format!("{url}/v1"),
-            "context_window": model.window, "max_completion_tokens": room, "vision": model.sees,
+            "context_window": model.window, "max_completion_tokens": room, "vision": false,
             "supports_backend_search": false, "supports_reasoning_effort": false,
             "max_retries": 0
         });
         allowed.push(id);
         let mut row = model.clone();
+        // Grok Build 2.0.31 drops ACP images even when vision is enabled.
+        row.sees = false;
         row.efforts.clear();
         row.usual = None;
         rows.push(row);
@@ -181,7 +183,7 @@ mod tests {
         let input = [Speaks::Responses, Speaks::Messages, Speaks::Chat].map(|speaks| Model {
             id: format!("maker/{speaks:?}.*"),
             speaks,
-            sees: speaks == Speaks::Chat,
+            sees: true,
             ..example()
         });
         let rows = prepare(home.path(), &env, url, &input).unwrap();
@@ -211,7 +213,8 @@ mod tests {
             assert_eq!(m["base_url"], "http://127.0.0.1:9/v1");
             assert_eq!(m["context_window"], 128000);
             assert_eq!(m["max_completion_tokens"], 8000);
-            assert_eq!(m["vision"], input[i].sees);
+            assert_eq!(m["vision"], false);
+            assert!(!rows[i].sees);
             assert_eq!(m["supports_backend_search"], false);
             assert!(rows[i].efforts.is_empty());
         }

@@ -3,8 +3,8 @@ use serde_json::Value;
 #[cfg(test)]
 use {super::PIXEL, serde_json::json};
 
-// Grok can re-encode a picture. Text mentioning a data URI, or the tool
-// schema describing one, does not show that the user sent an attachment.
+// Check for an attachment even if its bytes changed. A data URI in the
+// prompt or a tool schema alone does not count.
 pub(super) fn user_picture(body: &Value) -> bool {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let Some(messages) = body["messages"].as_array() else {

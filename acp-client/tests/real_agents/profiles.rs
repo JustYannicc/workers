@@ -90,6 +90,7 @@ async fn gateway_profile() {
     if agent == "grok" {
         for id in ["chat", "responses", "messages", "pictures/one"] {
             assert_eq!(row(id)["reasoning_efforts"], json!([]));
+            assert_eq!(row(id)["supports_vision"], false);
             assert!(
                 row(id)["display_name"]
                     .as_str()
@@ -99,7 +100,7 @@ async fn gateway_profile() {
         }
     }
     let gemini = agent == "gemini";
-    let vision = agent != "cline";
+    let vision = !matches!(agent.as_str(), "cline" | "grok");
     if matches!(agent.as_str(), "copilot" | "omp" | "fast-agent" | "grok") {
         assert!(
             row("chat")["reasoning_efforts"]
@@ -187,15 +188,10 @@ async fn gateway_profile() {
             })
             .unwrap_or_else(|| panic!("{agent} did not ask {id} at {path} on {turn}"));
         if picture && agent == "grok" {
-            let sent = posts
-                .iter()
-                .filter(|(at, b)| at == path && b["model"] == id)
-                .any(|(_, b)| user_picture(b) && (id == "chat" || streams::has_tools(b)));
-            eprintln!(
-                "Grok {turn} user image={sent}, original bytes={}",
-                body.to_string().contains(PIXEL)
+            assert!(
+                posts.iter().all(|(_, b)| !user_picture(b)),
+                "Grok sent a picture on {turn}"
             );
-            assert_eq!(sent, vision && id == "pictures/one", "{agent} {id} {turn}");
         } else if picture {
             // omp enlarges a picture this small, so its data is another one.
             let sent = if agent == "omp" { "data:image/" } else { PIXEL };
