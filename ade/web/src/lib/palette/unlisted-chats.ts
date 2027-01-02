@@ -67,7 +67,7 @@ async function belongsInSearch(
  * of their own. A hit that cannot be read in time, or lies too deep, is left
  * out, since it may be one of those, and counts as `unread`, since it may not;
  * the others stay.
- * `onKnown` gets the rows that need no read, before the first one starts.
+ * `onKnown` gets the rows that need no read, then each newly visible hit.
  */
 export async function withUnlistedChats(
   hits: readonly SessionSearchHit[],
@@ -93,7 +93,7 @@ export async function withUnlistedChats(
   for (const hit of unlisted) if (isConversation(hit)) add(known, hit)
   const doubtful = unlisted.filter((hit) => !isConversation(hit))
   if (doubtful.length === 0) return { chats: known, unread: 0 }
-  onKnown?.(known)
+  if (!signal?.aborted) onKnown?.(known)
   let timedOut = false
   const over = () => timedOut || signal?.aborted === true
   let late: ReturnType<typeof setTimeout> | undefined
@@ -112,28 +112,34 @@ export async function withUnlistedChats(
   // Only a few run at once, so many of them may take longer than one wait.
   const reading: KeptRead = async (sessionId, isOver) => {
     const meta = await read(sessionId, isOver)
-    if (!timedOut) wait()
+    if (!over()) wait()
     return meta
   }
   let unread = 0
-  const shown = await Promise.all(
-    doubtful.map((hit) =>
-      Promise.race([
+  const visible = new Set<SessionSearchHit>()
+  const snapshot = () => {
+    const chats = new Map(held.shown)
+    for (const hit of unlisted)
+      if (isConversation(hit) || visible.has(hit)) add(chats, hit)
+    return chats
+  }
+  await Promise.all(
+    doubtful.map(async (hit) => {
+      const show = await Promise.race([
         belongsInSearch(hit.session_id, held, reading, over),
         tooLate,
       ]).catch((err) => {
-        // Nobody waits for the answer to a query that was typed past.
         if (!signal?.aborted)
           console.warn(`[palette] could not read ${hit.session_id}`, err)
         unread += 1
         return false
-      }),
-    ),
+      })
+      if (!show || over()) return
+      visible.add(hit)
+      onKnown?.(snapshot())
+    }),
   )
   clearTimeout(late)
-  const chats = new Map(known)
-  doubtful.forEach((hit, index) => {
-    if (shown[index]) add(chats, hit)
-  })
+  const chats = snapshot()
   return { chats, unread }
 }

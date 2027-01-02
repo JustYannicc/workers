@@ -357,12 +357,13 @@ export async function searchSessions(
 
 export async function getSession(
   sessionId: string,
+  timeoutMs = 10_000,
 ): Promise<SessionMeta | null> {
   const client = await getIiiClient()
   const resp = await client.call<{ meta: SessionMeta } | null>(
     'session::get',
     { session_id: sessionId },
-    { timeoutMs: 10_000 },
+    { timeoutMs },
   )
   return resp?.meta ?? null
 }

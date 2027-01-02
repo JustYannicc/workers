@@ -111,7 +111,7 @@ export function chatSearchEntries(
       title,
       // Two chats can share a title; their ages tell them apart.
       meta: archived ? `Archived · ${age}` : age,
-      // A phone has no room for the tag.
+      mobileMeta: archived ? 'Archived' : undefined,
       icon: archived ? Archive : undefined,
       // The sidebar may show a title the server has not stored yet; its
       // ranges only fit the title they were measured on.

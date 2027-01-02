@@ -201,7 +201,7 @@ fn links_in(text: &str) -> impl Iterator<Item = (PullRequest, usize)> + '_ {
 
 /// The pull requests a message with `text` links, each with its place in what a
 /// chat shows: without what is `hidden`. An address behind other words is only read
-/// here, so it counts in any way that opens GitHub, and its place is where they end.
+/// here, so it counts in any way that opens GitHub, and its place is their number or their end.
 pub(super) fn linked_in(text: &str, hidden: &[Range<usize>]) -> Vec<(PullRequest, usize)> {
     if hidden.is_empty() {
         return links_in(text).collect();
@@ -218,14 +218,30 @@ pub(super) fn linked_in(text: &str, hidden: &[Range<usize>]) -> Vec<(PullRequest
     });
     // Both go forward through the text: what is hidden is read once.
     let (mut hidden, mut gone) = (hidden.iter().peekable(), 0);
+    let mut label = None;
     let shown = opened.map(|(pr, at)| {
         while let Some(range) = hidden.next_if(|range| range.end <= at) {
+            label = (&text[range.clone()] == "[").then_some(range.end);
             gone += range.len();
         }
-        let within = hidden
-            .peek()
-            .map_or(0, |range| at.saturating_sub(range.start));
-        (pr, at - gone - within)
+        let mut place = at - gone;
+        if let Some(address) = hidden.peek().filter(|range| range.start <= at) {
+            place = address.start - gone;
+            // Only the link's own words can name it. An earlier number may be unrelated.
+            if let Some(start) = label
+                && text[address.start..].starts_with("](")
+            {
+                let words_in_label = &text[start..address.start];
+                let number = pr.number.to_string();
+                if let Some((from, _)) = words(words_in_label)
+                    .into_iter()
+                    .find(|&(from, to)| opens_with(&words_in_label[from..to], &number))
+                {
+                    place = start - gone + from;
+                }
+            }
+        }
+        (pr, place)
     });
     shown.collect()
 }
@@ -382,17 +398,7 @@ pub fn match_session(query: &Query, meta: &SessionMeta, doc: &SearchDoc) -> Opti
         let message = &doc.messages[index];
         let texts = doc.unpack();
         let text = texts.get(message.text.clone())?;
-        // The address may stand behind other words, which the text has alone.
-        let written = links_in(text).find(|(linked, _)| linked == pr);
-        let anchor = written.map_or_else(
-            || {
-                let mut words = words(text).into_iter();
-                let named = words.find(|&(from, to)| opens_with(&text[from..to], &number));
-                named.map_or(place, |(from, _)| from)
-            },
-            |(_, at)| at,
-        );
-        Some(message.snippet(text, anchor..anchor, |word| number_in(word, &number)))
+        Some(message.snippet(text, place..place, |word| number_in(word, &number)))
     });
     Some(DocMatch {
         tier: match source {

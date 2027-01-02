@@ -197,7 +197,7 @@ describe('withUnlistedChats', () => {
     ])
   })
 
-  it('gives the rows that need no read before it reads', async () => {
+  it('publishes nothing for an already aborted search', async () => {
     const read = vi.fn((_: string) => new Promise<SessionMeta | null>(() => {}))
     const onKnown = vi.fn()
     void withUnlistedChats(
@@ -210,9 +210,39 @@ describe('withUnlistedChats', () => {
       keptReads(read),
       { onKnown, signal: AbortSignal.abort() },
     )
-    expect(onKnown).toHaveBeenCalledTimes(1)
-    expect([...onKnown.mock.calls[0][0].keys()]).toEqual(['new', 'old'])
+    expect(onKnown).not.toHaveBeenCalled()
     expect(read).not.toHaveBeenCalled()
+  })
+
+  it('publishes each answer in hit order while another read waits', async () => {
+    const answers = new Map<string, () => void>()
+    const read = (id: string) =>
+      new Promise<SessionMeta>((resolve) => {
+        answers.set(id, () =>
+          resolve({ session_id: id, metadata: {} } as unknown as SessionMeta),
+        )
+      })
+    const rows: string[][] = []
+    const controller = new AbortController()
+    const found = withUnlistedChats(
+      [hit('a'), hit('b'), hit('c')],
+      held,
+      keptReads(read),
+      {
+        signal: controller.signal,
+        onKnown: (chats) => rows.push([...chats.keys()]),
+      },
+    )
+    answers.get('b')?.()
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(rows).toEqual([['new'], ['new', 'b']])
+    answers.get('a')?.()
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(rows[2]).toEqual(['new', 'a', 'b'])
+    controller.abort()
+    answers.get('c')?.()
+    await found
+    expect(rows).toHaveLength(3)
   })
 
   // A hundred sub-agents, each with a parent of its own, typed past meanwhile.
@@ -268,9 +298,12 @@ describe('withUnlistedChats', () => {
     try {
       // Eleven rounds of half a second, and one read that never answers.
       const read = vi.fn(
-        (id: string) =>
-          new Promise<SessionMeta | null>((resolve) => {
-            if (id === 'sub-3') return
+        (id: string, timeoutMs: number) =>
+          new Promise<SessionMeta | null>((resolve, reject) => {
+            if (id === 'sub-3') {
+              setTimeout(() => reject(new Error('timeout')), timeoutMs)
+              return
+            }
             const meta = { session_id: id, metadata: {} }
             setTimeout(() => resolve(meta as unknown as SessionMeta), 500)
           }),

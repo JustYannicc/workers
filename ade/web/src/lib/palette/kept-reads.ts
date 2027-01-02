@@ -6,10 +6,13 @@
 import type { SessionMeta } from '@/lib/sessions/types'
 
 const READS_AT_ONCE = 8
-/** A read that hangs gives its place to the next one after this long. */
+/** The client ends a slow call before its place is reused. */
 const PLACE_MS = 2_000
 
-type Read = (sessionId: string) => Promise<SessionMeta | null>
+type Read = (
+  sessionId: string,
+  timeoutMs: number,
+) => Promise<SessionMeta | null>
 
 /** Rejects without a read when `over` says that nobody waits any more. */
 export type KeptRead = (
@@ -24,16 +27,11 @@ export function keptReads(read: Read): KeptRead {
 
   const start = (sessionId: string) => {
     running += 1
-    let holds = true
     const leave = () => {
-      if (!holds) return
-      holds = false
-      clearTimeout(hangs)
       running -= 1
       queue.shift()?.()
     }
-    const hangs = setTimeout(leave, PLACE_MS)
-    const answer = read(sessionId)
+    const answer = read(sessionId, PLACE_MS)
     kept.set(sessionId, answer)
     answer.then(leave, () => {
       // Whoever asks next tries it again.

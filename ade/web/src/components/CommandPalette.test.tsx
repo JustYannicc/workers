@@ -360,7 +360,8 @@ describe('CommandPalette row tags', () => {
     }
   })
 
-  it('offers the archive when it holds the only match', async () => {
+  it('keeps the archive match selected when switching to Chats', async () => {
+    const current: PaletteEntry[] = []
     await act(async () => {
       root.render(
         <CommandPalette
@@ -372,13 +373,14 @@ describe('CommandPalette row tags', () => {
           readInventory={readInventory}
           initialQuery="shore"
           liveSearch={async () => ({
-            entries: [],
+            entries: [...current],
             unread: 0,
             more: Promise.resolve({
               entries: [
                 {
                   id: 'chat:old',
                   title: 'Old shore',
+                  mobileMeta: 'Archived',
                   kind: 'chat',
                   run: () => {},
                 },
@@ -405,6 +407,25 @@ describe('CommandPalette row tags', () => {
     expect(chip?.textContent).toBe('Chats')
     act(() => row.click())
     expect(document.body.textContent).toContain('Old shore')
+    expect(told()).toBe('1 archived chat shown. Enter opens it.')
+    expect(
+      document.querySelector('[data-selected] .sr-only.sm\\:hidden')
+        ?.textContent,
+    ).toBe('Archived')
+    current.push({
+      id: 'chat:new',
+      title: 'New shore',
+      kind: 'chat',
+      run: () => {},
+    })
+    act(() => chip?.click())
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200))
+    })
+    expect(document.body.textContent).toContain('New shore')
+    expect(document.querySelector('[data-selected]')?.textContent).toContain(
+      'Old shore',
+    )
     expect(told()).toBe('1 archived chat shown. Enter opens it.')
   })
 

@@ -451,7 +451,8 @@ export function CommandPalette({
   // Live rows remember the query they answered: rows for "alpha" must not
   // stand in the list once the query reads "beta".
   const [liveAnswer, setLiveAnswer] = useState(NO_LIVE_ANSWER)
-  /** How many archived chats the person just had shown; said to who can't see it. */
+  const archive = useRef<{ text: string; entries: PaletteEntry[] } | null>(null)
+  // Announce only the expansion the person asked for.
   const [archiveShown, setArchiveShown] = useState(0)
   const [searching, setSearching] = useState(false)
   const [recents, setRecents] = useState<RecentEntry[]>([])
@@ -493,6 +494,7 @@ export function CommandPalette({
     if (!open) return
     const opener = document.activeElement as HTMLElement | null
     setLiveAnswer(NO_LIVE_ANSWER)
+    archive.current = null
     setArchiveShown(0)
     setQuery(initialQuery)
     setFilter('all')
@@ -506,6 +508,12 @@ export function CommandPalette({
   }, [open, initialQuery])
 
   const parsed = useMemo(() => parseQuery(query, filter), [query, filter])
+  useEffect(() => {
+    if (archive.current?.text !== parsed.text) {
+      archive.current = null
+      setArchiveShown(0)
+    }
+  }, [parsed.text])
   // Sources answer as you type, one query at a time: a new keystroke aborts
   // the last ask, and a slow answer to an old query is dropped.
   useEffect(() => {
@@ -566,28 +574,50 @@ export function CommandPalette({
         some = answer.entries.length > 0
         setLiveAnswer({ text, ...answer })
       }
+      // Keep the lit archive row available while the same search refreshes.
+      const showFirst = (answer: PaletteLiveAnswer) => {
+        const previous = archive.current
+        if (previous?.text !== text) return show(answer)
+        const ids = new Set(answer.entries.map((entry) => entry.id))
+        show({
+          ...answer,
+          entries: [
+            ...answer.entries,
+            ...previous.entries.filter((entry) => !ids.has(entry.id)),
+          ],
+        })
+      }
       const fromLive: ReturnType<PaletteLiveSearch> = askLive
         ? liveSearch({
             text,
             signal: controller.signal,
-            onRows: (entries) => show({ entries, unread: 0 }),
+            onRows: (entries) => showFirst({ entries, unread: 0 }),
           })
         : Promise.resolve(NO_LIVE_ANSWER)
       void fromLive
         .then(async ({ more, ...first }) => {
-          show(first)
+          if (!more) return show(first)
+          showFirst(first)
           // Without it the rows above stand as they are.
-          const rest = await more?.catch(() => null)
-          if (!rest) return
+          const rest = await more.catch(() => null)
+          if (controller.signal.aborted) return
+          if (!rest) return show(first)
           const unread = first.unread + rest.unread
+          const expanded = {
+            entries: [...first.entries, ...rest.entries],
+            unread,
+            missed: rest.missed,
+          }
+          if (archive.current?.text === text) {
+            archive.current = { text, entries: rest.entries }
+            show(expanded)
+            return
+          }
           const expand = () => {
+            archive.current = { text, entries: rest.entries }
             activeIdRef.current = rest.entries[0]?.id ?? null
             setArchiveShown(rest.entries.length)
-            setLiveAnswer({
-              text,
-              entries: [...first.entries, ...rest.entries],
-              unread,
-            })
+            setLiveAnswer({ text, ...expanded })
             inputRef.current?.focus()
           }
           show({
@@ -743,8 +773,8 @@ export function CommandPalette({
   // A new query or scope starts over on its best match: without dropping the
   // remembered row, the effect below put the old pick back whenever it still
   // matched, so typing never moved the highlight to what you were typing.
-  const restart = () => {
-    setArchiveShown(0)
+  const restart = (typing = false) => {
+    if (!typing && archive.current?.text === parsed.text) return
     activeIdRef.current = null
     setActive(0)
   }
@@ -860,7 +890,7 @@ export function CommandPalette({
       if (mode) {
         event.preventDefault()
         setQuery('')
-        restart()
+        restart(true)
       } else if (filter !== 'all') {
         event.preventDefault()
         setFilter('all')
@@ -931,7 +961,7 @@ export function CommandPalette({
                 const swapsMode = mode !== null && next[0] in MODE_LABEL
                 setLiveAnswer(NO_LIVE_ANSWER)
                 setQuery(swapsMode ? next : (mode ?? '') + next)
-                restart()
+                restart(true)
               }}
               aria-label="Search the ADE"
               aria-describedby="command-palette-prompt"
@@ -1132,6 +1162,11 @@ export function CommandPalette({
                           />
                         ) : null}
                       </ItemMedia>
+                      {entry.mobileMeta ? (
+                        <span className="sr-only sm:hidden">
+                          {entry.mobileMeta}
+                        </span>
+                      ) : null}
                       {entry.snippet ? (
                         // Found by what it says: the title, and under it the
                         // line that matched, so the row explains itself. The

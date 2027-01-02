@@ -51,7 +51,7 @@ const EMPTY_HINT: &str = "No past conversation holds all of these words. Before 
      was not said, search again with one word at a time, the most distinctive first, or with \
      another word for the same thing.";
 
-/// [`EMPTY_HINT`] in a bank created again after a deletion.
+/// The same words whether or not a deleted bank had archived matches.
 const ARCHIVED_LEFT_OUT: &str = "No past conversation outside the archive holds all of these \
      words. Search again with fewer or other words, or with archived: \"only\" to look there too.";
 pub const SEARCHED: &str = "session-search";
@@ -176,7 +176,7 @@ pub async fn conversations(
     let call = |function_id: &'static str, payload: Value| {
         session_page(&deps.iii, function_id, payload, TOTAL_MS)
     };
-    let leaves_out = req.archived.is_none();
+    let empty = empty_hint(req.archived.as_ref());
     let found = tokio::time::timeout(
         Duration::from_millis(TOTAL_MS),
         search(
@@ -202,19 +202,31 @@ pub async fn conversations(
         archived_matches,
         hint: if archived_matches.is_some() && lines.is_empty() {
             Some("Archived chats match. Search again with archived: \"only\" to read them.")
-        } else if !readable && leaves_out && retrieval == SEARCHED && lines.is_empty() {
-            // The same words whether or not one matched.
-            Some(ARCHIVED_LEFT_OUT)
         } else {
-            hint(retrieval, &lines, readable)
+            hint(retrieval, &lines, readable, empty)
         },
         lines,
     })
 }
 
-fn hint(retrieval: &str, lines: &[ConversationLine], readable: bool) -> Option<&'static str> {
+fn empty_hint(archived: Option<&ArchivedFilter>) -> &'static str {
+    match archived {
+        Some(ArchivedFilter::Any) => EMPTY_HINT,
+        Some(ArchivedFilter::Only) => {
+            "No archived conversation holds all of these words. Search again with fewer or other words."
+        }
+        Some(ArchivedFilter::Exclude) | None => ARCHIVED_LEFT_OUT,
+    }
+}
+
+fn hint(
+    retrieval: &str,
+    lines: &[ConversationLine],
+    readable: bool,
+    empty: &'static str,
+) -> Option<&'static str> {
     if lines.is_empty() {
-        return (retrieval == SEARCHED).then_some(EMPTY_HINT);
+        return (retrieval == SEARCHED).then_some(empty);
     }
     readable.then_some(HINT)
 }
@@ -1246,12 +1258,32 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_search_names_only_the_chats_it_searched() {
+        for filter in [None, Some(ArchivedFilter::Exclude)] {
+            assert_eq!(
+                hint(SEARCHED, &[], true, empty_hint(filter.as_ref())),
+                Some(ARCHIVED_LEFT_OUT)
+            );
+        }
+        assert!(empty_hint(Some(&ArchivedFilter::Only)).starts_with("No archived conversation"));
+        assert_eq!(empty_hint(Some(&ArchivedFilter::Any)), EMPTY_HINT);
+        assert_eq!(
+            hint(SEARCHED, &[], false, empty_hint(None)),
+            Some(ARCHIVED_LEFT_OUT)
+        );
+    }
+
+    #[test]
     fn a_search_says_what_to_do_next_unless_it_did_not_run() {
         let lines = [spoken(None, "user".into(), 1, "ferry".into())];
-        assert_eq!(hint(SEARCHED, &lines, true), Some(HINT));
-        assert_eq!(hint(SEARCHED, &lines, false), None, "nothing to read there");
-        assert_eq!(hint(SEARCHED, &[], true), Some(EMPTY_HINT));
-        assert_eq!(hint(UNAVAILABLE, &[], true), None);
+        assert_eq!(hint(SEARCHED, &lines, true, EMPTY_HINT), Some(HINT));
+        assert_eq!(
+            hint(SEARCHED, &lines, false, EMPTY_HINT),
+            None,
+            "nothing to read there"
+        );
+        assert_eq!(hint(SEARCHED, &[], true, EMPTY_HINT), Some(EMPTY_HINT));
+        assert_eq!(hint(UNAVAILABLE, &[], true, EMPTY_HINT), None);
     }
 
     #[test]

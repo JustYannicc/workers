@@ -107,6 +107,8 @@ export interface PaletteEntry {
   detail?: string
   /** Right-aligned tag: the owning worker, the page's scope, a status. */
   meta?: string
+  /** Spoken when the tag is hidden on small screens. */
+  mobileMeta?: string
   /** The tag is a machine value (a worker name, a version), set in mono. */
   metaMono?: boolean
   /** Extra words that should match without being displayed. */

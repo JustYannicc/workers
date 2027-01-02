@@ -617,8 +617,17 @@ fn addresses_in(text: &str) -> Vec<Range<usize>> {
     // Indented lines belong to the list's item there, and are code elsewhere.
     let mut in_list = false;
     let mut offset = 0;
-    for line in text.split_inclusive('\n') {
-        let quoted = line.trim_start_matches([' ', '\t', '>']);
+    for raw in text.split_inclusive('\n') {
+        // A quote's marks take one space each from the indentation behind them, and are
+        // code themselves where they stand as far in as code does.
+        let mut line = raw;
+        while in_list || !is_indented(line) {
+            let Some(rest) = line.trim_start_matches([' ', '\t']).strip_prefix('>') else {
+                break;
+            };
+            line = rest.strip_prefix([' ', '\t']).unwrap_or(rest);
+        }
+        let quoted = line.trim_start_matches([' ', '\t']);
         let words = after_markers(quoted);
         // A list's marker ends no code block, and begins a paragraph.
         let inner = if fence.is_some() { quoted } else { words };
@@ -652,20 +661,16 @@ fn addresses_in(text: &str) -> Vec<Range<usize>> {
             _ => {}
         }
         if begins && !is_code && names_an_address(words) {
-            hidden.push(offset..offset + line.len());
-            paragraph = offset + line.len();
+            hidden.push(offset..offset + raw.len());
+            paragraph = offset + raw.len();
         }
         let is_alone = !is_code && (is_heading || is_rule(words));
         if is_code || is_alone || line.trim().is_empty() {
-            let end = if is_alone {
-                offset + line.len()
-            } else {
-                offset
-            };
+            let end = if is_alone { offset + raw.len() } else { offset };
             hide_addresses(&text[paragraph..end], paragraph, &mut hidden);
-            paragraph = offset + line.len();
+            paragraph = offset + raw.len();
         }
-        offset += line.len();
+        offset += raw.len();
     }
     hide_addresses(&text[paragraph..], paragraph, &mut hidden);
     hidden.sort_unstable_by_key(|range| (range.start, range.end));
@@ -836,7 +841,7 @@ fn last_ticks(bytes: &[u8]) -> HashMap<usize, usize> {
 
 /// Where the file name stands in a picture's `address "title"`.
 fn file_in(inner: &str) -> Range<usize> {
-    let from = inner.len() - inner.trim_start_matches([' ', '<']).len();
+    let from = inner.len() - inner.trim_start().trim_start_matches('<').len();
     let address = &inner[from..];
     if address.starts_with("data:") {
         return from..from;
@@ -2397,6 +2402,14 @@ mod tests {
         for (text, shown) in [
             ("[PR](https://x.y)s", "PRs"),
             ("a ![diagram](/tmp/a.png) b", "a diagram(a.png) b"),
+            (
+                "![diagram](\n/tmp/lighthouse.png)",
+                "diagram(lighthouse.png)",
+            ),
+            (
+                "![diagram](\t</tmp/lighthouse.png>)",
+                "diagram(lighthouse.png)",
+            ),
             ("![x](data:image/png;base64,iVBOR/w0KG)", "x()"),
             ("![](https://x.y/) ![]()", "() ()"),
             ("![a](https://x.y/b.png?z=c/d \"e / f\") g", "a(b.png) g"),
@@ -2410,6 +2423,9 @@ mod tests {
             ("[[1]](https://x.y/a_(b)) c", "[1] c"),
             ("[![build](a.svg)](https://x.y)", "build(a.svg)"),
             ("[a](<b c>) [d]( e 'f' )", "a d"),
+            ("> - item\n>\n>     [a](b)", "> - item\n>\n>     a"),
+            ("- item\n\n    > [a](b)", "- item\n\n    > a"),
+            ("   >\t[a](b)", "   >\ta"),
             ("> - [é](/ü) ö", "> - é ö"),
             // Links hold no links, and pictures may.
             ("[a [b](/c)](d)", "[a b](d)"),
@@ -2434,6 +2450,11 @@ mod tests {
         for shown_as_written in [
             "https://x.y/walrus",
             "`handlers[name](event)`",
+            ">     handlers[name](event)",
+            "> >     handlers[name](event)",
+            "> - item\n>\n> end\n>\n>     handlers[name](event)",
+            "    > handlers[name](event)",
+            ">\t\thandlers[name](event)",
             "``a ` [b](c)``",
             "```js\nrun[name](event)\n```",
             "> ~~~\n> run[name](event)\n> ```\n> run[name](event)",

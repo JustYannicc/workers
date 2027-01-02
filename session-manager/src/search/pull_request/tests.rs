@@ -97,6 +97,8 @@ fn a_link_with_words_of_its_own_is_found_by_its_pull_request() {
     let (long, path) = ("intro ".repeat(100), "x".repeat(300));
     for text in [
         format!("{long}[the fix]({LINK})"),
+        format!("There are 2616 tests. {long}[the fix]({LINK})"),
+        format!("There are 2616 tests. {long}[the fix #2616 {long}]({LINK})"),
         format!(
             "{long}[a](https://x.y/{path}) [the fix](http://www.GitHub.com/acme/shop/pull/2616)"
         ),

@@ -182,6 +182,7 @@ it('finds archived chats too, says so, and opens one in its own panel', async ()
   const archived = archive?.entries ?? []
   expect(archived.map((row) => row.title)).toEqual(['put'])
   expect(archived[0].meta).toMatch(/^Archived · /)
+  expect(archived[0].mobileMeta).toBe('Archived')
   expect(archived[0].icon).toBeDefined()
   archived[0].run()
   expect(mocks.openConversationInPanel).toHaveBeenCalledWith('put')
@@ -264,7 +265,12 @@ it('shows what it knows at once, and reads a chat once while it is open', async 
   const { entries } = await search('older', undefined, (rows) => {
     first.push(titles(rows))
   })
-  expect(first).toEqual([['old']])
+  expect(first).toEqual([['old'], ['sub', 'old']])
+  expect(mocks.call).toHaveBeenCalledWith(
+    'session::get',
+    { session_id: 'sub' },
+    { timeoutMs: 2_000 },
+  )
   expect(titles(entries)).toEqual(['sub', 'old'])
   await search('older ones')
   expect(reads()).toBe(1)
