@@ -3,11 +3,13 @@
 
 #![cfg(unix)]
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
 use android::emulators::Emulators;
 use android::functions::{catalog, register_all};
+use android::own::DESCRIBE;
 use iii_sdk::{IIIClient, InitOptions, register_worker};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -30,6 +32,8 @@ struct World {
     wire: mpsc::UnboundedSender<Value>,
     captured: mpsc::UnboundedReceiver<Value>,
     calls: u32,
+    /// What every function was registered with.
+    metadata: HashMap<String, Value>,
 }
 
 impl World {
@@ -50,12 +54,17 @@ impl World {
         register_all(&iii, &emulators);
         tokio::spawn(emulators.clone().watch_loop());
         let mut coming: Vec<&str> = catalog().iter().map(|function| function.id).collect();
+        coming.push(DESCRIBE);
+        let mut metadata = HashMap::new();
         while !coming.is_empty() {
             let registered = tokio::time::timeout(Duration::from_secs(20), captured.recv())
                 .await
                 .unwrap_or_else(|_| panic!("never registered: {coming:?}"))
                 .unwrap();
             coming.retain(|id| registered["id"] != *id);
+            if let Some(id) = registered["id"].as_str() {
+                metadata.insert(id.to_string(), registered["metadata"].clone());
+            }
         }
         Self {
             sdk,
@@ -64,13 +73,22 @@ impl World {
             wire,
             captured,
             calls: 0,
+            metadata,
         }
     }
 
-    /// What `who` is answered: nothing, or the error. `who` is a session, or nobody
+    /// The error `who` is answered, or nothing.
+    async fn call(&mut self, who: Option<&str>, id: &str, more: Value) -> String {
+        match &self.ask(who, id, more).await["error"] {
+            Value::Null => String::new(),
+            error => error.to_string(),
+        }
+    }
+
+    /// What `who` is answered. `who` is a session, or nobody
     /// for a person. The session `helper` was started from `a`, and nobody knows
     /// `stranger`.
-    async fn call(&mut self, who: Option<&str>, id: &str, more: Value) -> String {
+    async fn ask(&mut self, who: Option<&str>, id: &str, more: Value) -> Value {
         self.calls += 1;
         let invocation = format!("00000000-0000-4000-8000-{:012}", self.calls);
         let mut data = json!({
@@ -106,10 +124,7 @@ impl World {
                     wire.send(answer).unwrap();
                 }
                 if frame["type"] == "invocationresult" && frame["invocation_id"] == invocation {
-                    break match &frame["error"] {
-                        Value::Null => String::new(),
-                        error => error.to_string(),
-                    };
+                    break frame;
                 }
             }
         });
@@ -126,6 +141,15 @@ impl World {
     async fn is_refused(&mut self, who: &str, id: &str, why: &str) {
         let error = self.call(Some(who), id, json!({})).await;
         assert!(error.contains(why), "{id} by {who}: {error:?}");
+    }
+
+    /// A picture of the phone, made so many milliseconds from now.
+    fn picture(&self, from_now: i64) -> Value {
+        let folder = self.sdk.dir.path().join("data/media").join(PHONE);
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = format!("screenshot-{}.png", iii_device_control::now_ms() + from_now);
+        std::fs::write(folder.join(&file), "a picture").unwrap();
+        json!({ "name": format!("{PHONE}/{file}") })
     }
 
     async fn end(self) {
@@ -248,7 +272,8 @@ async fn a_device_a_person_named_is_no_agents_also_without_the_rest() {
     w.sdk.write("accounts", "  Accounts: 1\n");
     w.is_fine(Some("b"), "android::key").await;
     let mut config = (**w.emulators.config.load()).clone();
-    config.persons_devices = vec![PHONE.into()];
+    // However it is written: a disk may not tell the two apart.
+    config.persons_devices = vec!["pixel_7".into()];
     w.emulators.config.store(Arc::new(config));
     for id in [
         "android::open",
@@ -259,5 +284,68 @@ async fn a_device_a_person_named_is_no_agents_also_without_the_rest() {
         w.is_refused("a", id, "a person's alone").await;
     }
     w.is_fine(None, "android::key").await;
+    w.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_chat_reads_only_pictures_from_since_it_opened_the_device() {
+    const READ: &str = "android::media::read";
+    const OLDER: &str = "since this chat opened";
+    let mut w = World::new(60).await;
+    // From before anybody's chat: a person's, or from a time somebody was signed in.
+    let before = w.picture(-60_000);
+    w.is_fine(Some("a"), "android::open").await;
+    let refused = w.call(Some("a"), READ, before.clone()).await;
+    assert!(refused.contains(OLDER), "{refused:?}");
+    assert_eq!(w.call(None, READ, before).await, "", "a person reads all");
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let own = w.picture(0);
+    assert_eq!(w.call(Some("a"), READ, own.clone()).await, "");
+    // Opened once more by the same chat, it is still its own.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    w.is_fine(Some("a"), "android::open").await;
+    assert_eq!(w.call(Some("a"), READ, own.clone()).await, "");
+    // The next chat doesn't get what this one made.
+    w.is_fine(Some("b"), "android::open").await;
+    let refused = w.call(Some("b"), READ, own.clone()).await;
+    assert!(refused.contains(OLDER), "{refused:?}");
+    let refused = w.call(Some("a"), READ, own).await;
+    assert!(refused.contains(NOT_YOURS), "{refused:?}");
+    w.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_person_who_is_asked_reads_what_the_yes_covers() {
+    let mut w = World::new(60).await;
+    for id in ["android::open", "android::devices::boot"] {
+        assert_eq!(w.metadata[id]["approval_describe"], DESCRIBE);
+    }
+    assert!(w.metadata["android::tap"]["approval_describe"].is_null());
+    assert_eq!(w.metadata[DESCRIBE]["read_only"], true);
+    let said = async |w: &mut World, udid: Value| {
+        let question = json!({ "arguments": { "udid": udid }, "within_ms": 1_900 });
+        let answer = w.ask(None, DESCRIBE, question).await;
+        let said = answer["result"]["summary"].as_str().unwrap().to_string();
+        assert!(
+            said.chars().count() <= 256 && !said.contains('\n'),
+            "{said}"
+        );
+        said
+    };
+    let covers = said(&mut w, json!(PHONE)).await;
+    assert!(
+        covers.contains("until it's closed") && covers.contains("60 min"),
+        "{covers}"
+    );
+    for odd in [json!("Nexus"), json!("<redacted>"), json!(7), Value::Null] {
+        assert!(said(&mut w, odd).await.contains("will be refused"));
+    }
+    let mut config = (**w.emulators.config.load()).clone();
+    (config.own_only_minutes, config.persons_devices) = (0, vec!["pixel_7".into()]);
+    w.emulators.config.store(Arc::new(config.clone()));
+    assert!(said(&mut w, json!(PHONE)).await.contains("no agent uses"));
+    config.persons_devices.clear();
+    w.emulators.config.store(Arc::new(config));
+    assert!(said(&mut w, json!(PHONE)).await.contains("Any chat"));
     w.end().await;
 }

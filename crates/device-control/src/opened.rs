@@ -22,6 +22,7 @@ by the chat that opened it. Try again in a minute";
 
 struct By {
     chat: String,
+    since_ms: i64,
     last: Instant,
     last_ms: i64,
 }
@@ -53,16 +54,31 @@ impl Opened {
     }
 
     /// The device is open, and `chat` opened it. A person's start gives it to no
-    /// chat, and takes it from none.
-    pub fn note(&self, key: &str, chat: Option<&Chat>) {
-        if let Some(chat) = chat.filter(|chat| chat.certain) {
-            let by = By {
-                chat: chat.id.clone(),
-                last: Instant::now(),
-                last_ms: now_ms(),
-            };
-            self.by().insert(key.to_string(), by);
-        }
+    /// chat, and takes it from none. The chat that has it already and did something
+    /// there since less than `after` goes on having it since its first time.
+    pub fn note(&self, key: &str, chat: Option<&Chat>, after: Duration) {
+        let Some(chat) = chat.filter(|chat| chat.certain) else {
+            return;
+        };
+        let mut all = self.by();
+        let goes_on = all
+            .get(key)
+            .filter(|by| by.chat == chat.id && !by.is_over(after));
+        let by = By {
+            chat: chat.id.clone(),
+            since_ms: goes_on.map_or_else(now_ms, |by| by.since_ms),
+            last: Instant::now(),
+            last_ms: now_ms(),
+        };
+        all.insert(key.to_string(), by);
+    }
+
+    /// Since when `chat` has the device. What was made there before is not its own.
+    pub fn since_ms(&self, key: &str, chat: &Chat) -> Option<i64> {
+        let all = self.by();
+        all.get(key)
+            .filter(|by| chat.certain && by.chat == chat.id)
+            .map(|by| by.since_ms)
     }
 
     /// Refuse every chat but the one that opened the device and did something there
@@ -105,12 +121,12 @@ mod tests {
         let opened = Opened::default();
         let (a, b) = (chat("a"), chat("b"));
         assert!(opened.may_use(KEY, Some(&a), HOUR).is_err(), "not open yet");
-        opened.note(KEY, Some(&a));
+        opened.note(KEY, Some(&a), HOUR);
         assert!(opened.may_use(KEY, Some(&a), HOUR).is_ok());
         assert!(opened.may_use(KEY, Some(&b), HOUR).is_err());
         assert!(opened.may_use("default/Pixel_8", Some(&a), HOUR).is_err());
         // Opened again by another chat, it is that one's.
-        opened.note(KEY, Some(&b));
+        opened.note(KEY, Some(&b), HOUR);
         assert!(opened.may_use(KEY, Some(&b), HOUR).is_ok());
         assert!(opened.may_use(KEY, Some(&a), HOUR).is_err());
     }
@@ -118,11 +134,11 @@ mod tests {
     #[test]
     fn a_person_is_never_refused_and_gives_it_to_no_chat() {
         let opened = Opened::default();
-        opened.note(KEY, None);
+        opened.note(KEY, None, HOUR);
         assert!(opened.may_use(KEY, None, HOUR).is_ok());
         assert!(opened.may_use(KEY, Some(&chat("a")), HOUR).is_err());
-        opened.note(KEY, Some(&chat("a")));
-        opened.note(KEY, None);
+        opened.note(KEY, Some(&chat("a")), HOUR);
+        opened.note(KEY, None, HOUR);
         assert!(opened.may_use(KEY, Some(&chat("a")), HOUR).is_ok());
     }
 
@@ -132,9 +148,9 @@ mod tests {
         // The same id, but nobody could say whether it is part of another chat.
         let unknown = Chat::unknown("a".into());
         assert!(Opened::may_open(Some(&unknown)).is_err());
-        opened.note(KEY, Some(&unknown));
+        opened.note(KEY, Some(&unknown), HOUR);
         assert!(opened.may_use(KEY, Some(&chat("a")), HOUR).is_err());
-        opened.note(KEY, Some(&chat("a")));
+        opened.note(KEY, Some(&chat("a")), HOUR);
         assert!(opened.may_use(KEY, Some(&unknown), HOUR).is_err());
         assert!(Opened::may_open(Some(&chat("a"))).is_ok() && Opened::may_open(None).is_ok());
     }
@@ -143,22 +159,54 @@ mod tests {
     async fn it_ends_with_the_device_and_after_a_time_without_use() {
         let opened = Opened::default();
         let a = chat("a");
-        opened.note(KEY, Some(&a));
+        opened.note(KEY, Some(&a), HOUR);
         for _ in 0..3 {
             tokio::time::advance(HOUR - Duration::from_secs(1)).await;
             assert!(opened.may_use(KEY, Some(&a), HOUR).is_ok(), "used in time");
         }
         tokio::time::advance(HOUR).await;
         assert!(opened.may_use(KEY, Some(&a), HOUR).is_err());
-        opened.note(KEY, Some(&a));
+        opened.note(KEY, Some(&a), HOUR);
         opened.forget(KEY);
         assert!(opened.may_use(KEY, Some(&a), HOUR).is_err());
     }
 
     #[test]
+    fn it_is_a_chats_since_it_opened_it_first() {
+        let opened = Opened::default();
+        let (a, b) = (chat("a"), chat("b"));
+        let back = |ms: i64| {
+            let mut all = opened.by();
+            let by = all.get_mut(KEY).unwrap();
+            by.since_ms -= ms;
+            by.since_ms
+        };
+        opened.note(KEY, Some(&a), HOUR);
+        let first = back(60_000);
+        opened.note(KEY, Some(&a), HOUR);
+        assert_eq!(
+            opened.since_ms(KEY, &a),
+            Some(first),
+            "the same time goes on"
+        );
+        assert_eq!(opened.since_ms(KEY, &b), None);
+        // It was over in between, and others may have used the device.
+        opened.by().get_mut(KEY).unwrap().last_ms -= HOUR.as_millis() as i64;
+        opened.note(KEY, Some(&a), HOUR);
+        assert!(opened.since_ms(KEY, &a).unwrap() > first);
+        back(60_000);
+        opened.note(KEY, Some(&b), HOUR);
+        opened.note(KEY, Some(&a), HOUR);
+        assert!(
+            opened.since_ms(KEY, &a).unwrap() > first,
+            "another chat had it"
+        );
+    }
+
+    #[test]
     fn a_night_asleep_closes_it() {
         let opened = Opened::default();
-        opened.note(KEY, Some(&chat("a")));
+        opened.note(KEY, Some(&chat("a")), HOUR);
         opened.by().get_mut(KEY).unwrap().last_ms -= HOUR.as_millis() as i64;
         assert!(opened.may_use(KEY, Some(&chat("a")), HOUR).is_err());
     }

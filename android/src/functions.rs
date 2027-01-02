@@ -602,6 +602,10 @@ fn register<Req, Resp, F, Fut>(
 {
     let emulators = emulators.clone();
     let internal = function.description.starts_with("Internal:");
+    let mut metadata = json!({ "title": function.title, "internal": internal });
+    if [OPEN.id, DEVICES_BOOT.id].contains(&function.id) {
+        metadata["approval_describe"] = json!(own::DESCRIBE);
+    }
     iii.register_function(
         function.id,
         RegisterFunction::new_async(move |Quiet(req): Quiet<Req>| {
@@ -609,7 +613,7 @@ fn register<Req, Resp, F, Fut>(
             async move { body(emulators, req).await.map_err(Error::Handler) }
         })
         .description(function.description)
-        .metadata(json!({ "title": function.title, "internal": internal }))
+        .metadata(metadata)
         .observable(!PRIVATE.contains(&function.id)),
     );
 }
@@ -704,6 +708,7 @@ fn worked(out: &str) -> Result<(), String> {
 }
 
 pub fn register_all(iii: &Arc<IIIClient>, emulators: &Arc<Emulators>) {
+    own::register_describe(iii, emulators);
     register(iii, emulators, TENANTS, |_, _: TenantInput| async {
         Ok(TenantsOutput {
             tenants: vec![TENANT.into()],
@@ -875,8 +880,7 @@ pub fn register_all(iii: &Arc<IIIClient>, emulators: &Arc<Emulators>) {
         MEDIA_READ,
         |e, req: MediaReadInput| async move {
             only_tenant(req.tenant.as_deref())?;
-            let (udid, _) = req.name.split_once('/').unwrap_or_default();
-            own::may_use(&e, udid, calling_session()).await?;
+            own::may_read(&e, &req.name, calling_session()).await?;
             let offset = req.offset.unwrap_or(0);
             let length = req.length.unwrap_or(MAX_READ_CHUNK);
             let media = e.media();

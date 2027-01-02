@@ -8,12 +8,24 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iii_device_control::{Act, Chat, Opened};
+use iii_sdk::errors::Error;
+use iii_sdk::{IIIClient, RegisterFunction};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 use crate::emulators::{Device, Emulators};
+
+/// Says what a yes to opening a device covers, for the person who is asked. A
+/// gate that reads `approval_describe` in a function's metadata shows it.
+pub const DESCRIBE: &str = "android::open::describe";
 
 const PERSONS: &str = "this device is a person's alone: no agent uses it";
 const SIGNED_IN: &str = "somebody signed in to an account on this device, or Android doesn't say \
 whether. It is a person's alone until they wipe it";
+
+const OLDER: &str = "there is no such picture or recording from the time since this chat opened \
+the device";
 
 /// How many accounts each user of the device has, never their names, and the
 /// number Android gave the device when it was set up: another one after a wipe.
@@ -39,9 +51,15 @@ fn own_only(e: &Emulators) -> Option<Duration> {
     (minutes > 0).then(|| Duration::from_secs(u64::from(minutes) * 60))
 }
 
-fn not_a_persons(e: &Emulators, udid: &str) -> Result<(), String> {
+/// A disk may take `pixel_7` for `Pixel_7`, so this does too.
+fn is_a_persons(e: &Emulators, udid: &str) -> bool {
     let config = e.config.load();
-    let named = config.persons_devices.iter().any(|d| d.trim() == udid);
+    let mut named = config.persons_devices.iter();
+    named.any(|d| d.trim().eq_ignore_ascii_case(udid))
+}
+
+fn not_a_persons(e: &Emulators, udid: &str) -> Result<(), String> {
+    let named = is_a_persons(e, udid);
     if named { Err(PERSONS.into()) } else { Ok(()) }
 }
 
@@ -72,6 +90,30 @@ pub async fn may_chat_use(e: &Arc<Emulators>, udid: &str, chat: &Chat) -> Result
     nobody_signed_in(e, udid).await
 }
 
+/// Refuse `session` a picture or a recording of a device it may not use, and one
+/// that was made before its chat opened the device: another chat's or a person's.
+pub async fn may_read(
+    e: &Arc<Emulators>,
+    name: &str,
+    session: Option<String>,
+) -> Result<(), String> {
+    let Some(session) = session else {
+        return Ok(());
+    };
+    let (udid, _) = name.split_once('/').unwrap_or_default();
+    may_use(e, udid, Some(session.clone())).await?;
+    if own_only(e).is_none() {
+        return Ok(());
+    }
+    let chat = e.chats.of(session).await;
+    let since = e.opened.since_ms(&Emulators::key(udid), &chat);
+    let made = e.media().info(name).map(|media| media.created_ms);
+    match (made, since) {
+        (Some(made), Some(since)) if made >= since => Ok(()),
+        _ => Err(OLDER.into()),
+    }
+}
+
 /// Start the device for whoever began `act`. From then on it is their chat's.
 pub async fn open(
     e: &Arc<Emulators>,
@@ -91,7 +133,8 @@ pub async fn open(
         nobody_signed_in(e, udid).await?;
         act.check()?;
     }
-    e.opened.note(&Emulators::key(udid), act.chat());
+    let after = own_only(e).unwrap_or_default();
+    e.opened.note(&Emulators::key(udid), act.chat(), after);
     Ok(device)
 }
 
@@ -122,6 +165,51 @@ async fn nobody_signed_in(e: &Arc<Emulators>, udid: &str) -> Result<(), String> 
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(_) => Err(SIGNED_IN.into()),
     }
+}
+
+/// The call a person is asked about. Nothing in it is taken for granted.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct Held {
+    #[serde(default)]
+    pub arguments: Value,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Said {
+    pub summary: String,
+}
+
+fn describe(e: &Emulators, held: &Held) -> String {
+    let udid = held.arguments["udid"].as_str().unwrap_or_default();
+    let Ok(device) = e.device(udid) else {
+        return "Open an Android emulator that isn't there: this will be refused.".into();
+    };
+    // One short line, whatever somebody called it.
+    let words: Vec<&str> = device.name.split_whitespace().collect();
+    let name: String = words.join(" ").chars().take(60).collect();
+    if is_a_persons(e, udid) {
+        return format!("'{name}' is a device no agent uses: this will be refused.");
+    }
+    match own_only(e).map(|after| after.as_secs() / 60) {
+        Some(minutes) => format!(
+            "Open the Android emulator '{name}'. This chat may see and use it until it's closed, \
+             or until it did nothing there for {minutes} min."
+        ),
+        None => format!("Open the Android emulator '{name}'. Any chat may use it then."),
+    }
+}
+
+pub fn register_describe(iii: &IIIClient, emulators: &Arc<Emulators>) {
+    let emulators = emulators.clone();
+    iii.register_function(
+        DESCRIBE,
+        RegisterFunction::new(move |held: Held| {
+            let summary = describe(&emulators, &held);
+            Ok::<_, Error>(Said { summary })
+        })
+        .description("Internal: says in one line what a yes to android::open or android::devices::boot covers, for the person who is asked. Starts nothing.")
+        .metadata(json!({ "title": "Describe a start", "internal": true, "read_only": true })),
+    );
 }
 
 #[cfg(test)]

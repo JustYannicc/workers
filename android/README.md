@@ -184,11 +184,18 @@ does on that device.
   agent the chat started counts as the chat.
 - **A device somebody signed in on is a person's alone** until it is wiped (Wipe
   Data in Android Studio). Before each step of an agent the worker asks Android how many
-  accounts there are, never which, and remembers a device that had one. When Android
+  accounts there are, never which. Once it has seen one it remembers the device; one
+  that was added and removed again between two steps it doesn't see. When Android
   doesn't say, it counts as signed in.
 - **A sign-in inside an app or a web page is not an account of Android,** and the
-  worker can't see it. Name such a device in `persons_devices`: no agent gets it
-  then, whatever `own_only_minutes` says.
+  worker can't see it. Name such a device in `persons_devices`: no agent uses it or
+  sees its screen then, whatever `own_only_minutes` says. `android::devices::list`
+  still names it.
+- **Screenshots and recordings from before** are not the chat's: it reads only
+  what was made since it opened the device.
+- **The question says what the yes covers.** Both functions name
+  `android::open::describe` in their metadata (`approval_describe`), for a gate that
+  shows a person such a line.
 
 This keeps chats apart. A program that connects to iii by itself counts as a person.
 
@@ -218,7 +225,7 @@ next operation; an emulator that runs keeps the adb server it was started with.
 | `max_recording_seconds` | `600` | Recordings stop by themselves after this |
 | `chat_hold_minutes` | `10` | Other chats' agents wait until the chat that uses a device did nothing there for so long; `0` lets all of them act |
 | `own_only_minutes` | `0` | An agent uses and sees only a device its own chat opened, until it did nothing there for so long; `0` lets every chat use each |
-| `persons_devices` | `[]` | Devices no agent uses or sees, by their `udid` |
+| `persons_devices` | `[]` | Devices no agent uses, and whose screen none sees, by their `udid` |
 | `idle_shutdown_minutes` | `30` | Shut down what an agent started and nobody used for so long; `0` never |
 | `memory_per_device_mb` | `3000` | Memory that has to be free before a start; `0` doesn't look |
 | `min_free_disk_gb` | `5` | Room that stays free on the disk: below it nothing is started or recorded; `0` doesn't look |
