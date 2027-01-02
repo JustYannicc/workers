@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.5.0
+
+- **`iii-canvas`**, a new skill: the screens of a design, a prototype or a new UI are agreed on before the code, on a
+  canvas of the engine's `canvas` worker, which the user sees, plays and writes notes on in the iii app. It works in an
+  iii conversation, where the notes come back as a message, and in a plain terminal, where the agent waits for them
+  with `canvas::notes::wait`. It uses the conversation's own engine and id when there is one, offers to add the worker
+  when it is missing (it brings `browser` and `ui-runtime`; the browser that makes the pictures is the user's to
+  download), reads the worker's own guide instead of repeating it, pulls what a canvas has in one block that changes
+  nothing (folder, screens, what was decided, the last rounds and their notes), saves by functions or by the files of
+  the canvas's folder, and takes the agreed canvas into the code. The `iii base` profile lists it.
+
+## 0.4.1
+
+- **`native-ui`** and **`iii-native-ui`** settle where the person opens the screen before writing it. The ADE doesn't draw a
+  native screen and the iii app doesn't show an ADE page, and neither skill said so: a person in the ADE got a screen they
+  couldn't see there. `native-ui` reads where the conversation comes from (`session::get`, `metadata.surface`): in the iii
+  app it goes on and says where the screen opens, and in the ADE it lets the person choose between it and an ADE page.
+  Claude Code can't tell where its user is, so it asks when they didn't say.
+
+## 0.4.0
+
+- The kit brings the **`ui-simulator`** worker, which shows and uses a worker's screen on a phone, a tablet and a computer,
+  and at every width between them, before a person opens it. Installing the kit adds it to the compose file.
+- **`native-ui`**, a skill for iii's own agents: the same screen as `iii-native-ui` makes, with function calls only.
+  `iii-native-ui` runs the `iii` CLI in a shell, which the harness doesn't let its agents do.
+- **`iii-native-ui`** looks at the screen with `ui-simulator` before the worker starts, and says how a page follows its
+  width. It said "no layout per device", which gave a computer the phone's page, stretched.
+
 ## 0.3.3
 
 - **`iii-native-ui`** takes the SDK from npm. It copied it from one commit of `iii-hq/workers` written in the skill,

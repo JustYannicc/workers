@@ -101,6 +101,7 @@ function DropdownMenuTrigger({
 }
 
 function DropdownMenuContent({
+  anchor,
   align = 'start',
   alignOffset = 0,
   side = 'bottom',
@@ -127,6 +128,7 @@ function DropdownMenuContent({
   }, [back, finalFocus])
   return (
     <MenuPrimitive.MenuContent
+      anchor={anchor}
       align={align}
       alignOffset={alignOffset}
       side={side}
