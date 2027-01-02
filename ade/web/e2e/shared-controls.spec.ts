@@ -363,3 +363,17 @@ test('a second dialog gives focus back to the first and then to the page', async
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Open editor' })).toBeFocused()
 })
+
+test('an alert waits for an answer on outside press and focuses Cancel', async ({ page }) => {
+  await open(page, 'alert')
+  await press(page, 'Tab', 'Enter')
+  const alert = page.getByRole('alertdialog', { name: 'Discard changes?' })
+  await expect(alert).toHaveAccessibleDescription('Unsaved edits will be lost.')
+  const cancel = alert.getByRole('button', { name: 'Keep editing' })
+  await expect(cancel).toBeFocused()
+  await page.mouse.click(4, 4)
+  await expect(alert).toBeVisible()
+  await cancel.click()
+  await expect(alert).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Ask' })).toBeFocused()
+})

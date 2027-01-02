@@ -5,6 +5,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '../src/components/shadcn/popover'
+import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogTitle, AlertDialogTrigger } from '../src/components/shadcn/alert-dialog'
 import { TooltipProvider } from '../src/components/shadcn/tooltip'
 import { Button } from '../src/components/ui/Button'
 import { Checkbox } from '../src/components/ui/Checkbox'
@@ -131,6 +132,16 @@ const CONTROLS: Record<string, ReactNode> = {
         <DropdownMenuItem onSelect={say('delete')}>Delete</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+  ),
+  alert: (
+    <AlertDialog>
+      <AlertDialogTrigger>Ask</AlertDialogTrigger>
+      <AlertDialogContent>
+        <AlertDialogTitle>Discard changes?</AlertDialogTitle>
+        <AlertDialogDescription>Unsaved edits will be lost.</AlertDialogDescription>
+        <AlertDialogCancel>Keep editing</AlertDialogCancel>
+      </AlertDialogContent>
+    </AlertDialog>
   ),
   nestedDialogs: (
     <Dialog>
