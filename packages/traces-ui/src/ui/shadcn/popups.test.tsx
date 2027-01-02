@@ -1,3 +1,4 @@
+import { TracesPagination } from '../../components/TracesPagination'
 import { Tooltip, TooltipTrigger, TooltipContent } from './tooltip'
 import { Popover, PopoverTrigger, PopoverContent } from './popover'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -35,4 +36,12 @@ it('keeps tooltip copy out of a closed trace action', () => {
   )
   expect(html).toContain('aria-label="Copy"')
   expect(html).not.toContain('Copy span id')
+})
+
+it('shows the page size label before the select opens', () => {
+  const html = renderToStaticMarkup(
+    <TracesPagination currentPage={1} totalPages={2} totalItems={35} pageSize={25} onPageChange={() => {}} onPageSizeChange={() => {}} />,
+  )
+  expect(html).toContain('25 per page')
+  expect(html).toContain('role="combobox"')
 })
