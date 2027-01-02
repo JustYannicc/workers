@@ -44,10 +44,16 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-
 [dev-dependencies]
 hmac = "0.12"
 log = "0.4"
+# The made-up Okta signs with RSA, as the real one does. `openidconnect` brings it already.
+rsa = "0.9"
 tempfile = "3"
 iii-helpers = "=0.27.0"
 iii-function-titles = { path = "../crates/function-titles" }
 tokio = { version = "1", features = ["io-util", "net"] }
+
+# Making an RSA key for a test takes half a minute without it.
+[profile.dev.package.num-bigint-dig]
+opt-level = 3
 
 # Prioritize release binary size; retain the default feature set.
 [profile.release]
