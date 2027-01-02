@@ -1,4 +1,4 @@
-//! The windows of one app, from macOS's own list. xcap leaves out windows
+//! Windows from macOS's own list. xcap leaves out windows
 //! whose app forbids pictures of them, and says nothing of it: the one behind
 //! would be captured instead.
 
@@ -8,14 +8,15 @@ use objc2_core_foundation::{CFDictionary, CFNumber, CFNumberType, CFString, CGRe
 use objc2_core_graphics::{
     CGRectMakeWithDictionaryRepresentation, CGWindowListCopyWindowInfo, CGWindowListOption,
 };
-use xa11y_core::Rect;
 
+use super::Bounds;
 use super::window::Seen;
 
 pub struct Listed {
     pub id: u32,
+    pub pid: u32,
     pub app: String,
-    pub bounds: Rect,
+    pub bounds: Bounds,
     pub seen: Seen,
 }
 
@@ -26,8 +27,26 @@ const MODAL: i32 = 8;
 
 /// The app's windows on screen, top first, with the dialogs it waits for. Those
 /// that float above others only when it has nothing else: they are palettes
-/// then, not the window meant. Never its menus or menu bar items.
+/// then, not the window meant.
 pub fn windows_of(pid: u32) -> Vec<Listed> {
+    let its = on_screen().into_iter().filter(|(_, w)| w.pid == pid);
+    let (floating, windows): (Vec<_>, Vec<_>) = its.partition(|(layer, _)| *layer == FLOATING);
+    let meant = if windows.is_empty() {
+        floating
+    } else {
+        windows
+    };
+    meant.into_iter().map(|(_, w)| w).collect()
+}
+
+/// The window with this number, whoever's it is.
+pub fn window(id: u32) -> Option<Listed> {
+    let mut all = on_screen().into_iter().map(|(_, w)| w);
+    all.find(|w| w.id == id)
+}
+
+/// Every app's, each with its layer. Never menus or menu bar items.
+fn on_screen() -> Vec<(i32, Listed)> {
     let Some(all) = CGWindowListCopyWindowInfo(
         CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements,
         0,
@@ -35,24 +54,25 @@ pub fn windows_of(pid: u32) -> Vec<Listed> {
         return Vec::new();
     };
     let mut windows = Vec::new();
-    let mut floating = Vec::new();
     for i in 0..all.count() {
         // SAFETY: the list holds dictionaries, and outlives this loop.
         let Some(window) = (unsafe { all.value_at_index(i).cast::<CFDictionary>().as_ref() })
         else {
             continue;
         };
-        if number(window, "kCGWindowOwnerPID") != i32::try_from(pid).ok() {
-            continue;
-        }
         let Some(layer @ (NORMAL | FLOATING | MODAL)) = number(window, "kCGWindowLayer") else {
             continue;
         };
-        let (Some(id), Some(bounds)) = (number(window, "kCGWindowNumber"), rect(window)) else {
+        let (Some(id), Some(pid), Some(bounds)) = (
+            number(window, "kCGWindowNumber"),
+            number(window, "kCGWindowOwnerPID").and_then(|pid| u32::try_from(pid).ok()),
+            rect(window),
+        ) else {
             continue;
         };
         let listed = Listed {
             id: id as u32,
+            pid,
             app: text(window, "kCGWindowOwnerName"),
             seen: Seen {
                 title: text(window, "kCGWindowName"),
@@ -64,17 +84,9 @@ pub fn windows_of(pid: u32) -> Vec<Listed> {
             },
             bounds,
         };
-        if layer == FLOATING {
-            floating.push(listed);
-        } else {
-            windows.push(listed);
-        }
+        windows.push((layer, listed));
     }
-    if windows.is_empty() {
-        floating
-    } else {
-        windows
-    }
+    windows
 }
 
 fn value(window: &CFDictionary, key: &str) -> *const c_void {
@@ -104,7 +116,7 @@ fn text(window: &CFDictionary, key: &str) -> String {
         .unwrap_or_default()
 }
 
-fn rect(window: &CFDictionary) -> Option<Rect> {
+fn rect(window: &CFDictionary) -> Option<Bounds> {
     let mut found = CGRect::default();
     // SAFETY: this key holds a rectangle as a dictionary.
     let read = unsafe {
@@ -113,7 +125,7 @@ fn rect(window: &CFDictionary) -> Option<Rect> {
             .as_ref()?;
         CGRectMakeWithDictionaryRepresentation(Some(bounds), &mut found)
     };
-    read.then_some(Rect {
+    read.then_some(Bounds {
         x: found.origin.x as i32,
         y: found.origin.y as i32,
         width: found.size.width as u32,

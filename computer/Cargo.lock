@@ -609,13 +609,12 @@ dependencies = [
  "enigo",
  "futures-util",
  "iii-console-ui",
+ "iii-front-window",
  "iii-native-ui",
  "iii-sdk",
  "iii-worker-paths",
  "image",
  "judge-contract",
- "objc2-core-foundation",
- "objc2-core-graphics",
  "opentelemetry",
  "schemars",
  "serde",
@@ -1543,6 +1542,16 @@ checksum = "5b604a16c2aae5f772ed729e20281a46da8ee837116e3ce0c3bdd35b47fee8c7"
 dependencies = [
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "iii-front-window"
+version = "0.1.0"
+dependencies = [
+ "image",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "xcap",
 ]
 
 [[package]]

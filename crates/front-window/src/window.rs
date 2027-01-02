@@ -2,10 +2,10 @@
 
 use std::io::Cursor;
 
+use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, ImageFormat, RgbaImage};
 
-use super::shelf::Picture;
-use crate::driver::encode_jpeg;
+use super::Picture;
 
 /// Largest picture; a larger window is scaled down.
 const MAX_WIDTH: u32 = 2560;
@@ -129,7 +129,11 @@ pub fn encode(image: RgbaImage) -> Result<Picture, String> {
         .map_err(|e| format!("png encode failed: {e}"))?;
     let mut mime = "image/png";
     if bytes.len() > MAX_PNG {
-        bytes = encode_jpeg(image, width, height, JPEG_QUALITY)?;
+        bytes = Vec::new();
+        // A JPEG has no transparency.
+        JpegEncoder::new_with_quality(&mut bytes, JPEG_QUALITY)
+            .encode_image(&image.into_rgb8())
+            .map_err(|e| format!("jpeg encode failed: {e}"))?;
         mime = "image/jpeg";
     }
     Ok(Picture { bytes, mime })

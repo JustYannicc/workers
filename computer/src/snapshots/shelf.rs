@@ -7,6 +7,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+pub use iii_front_window::Picture;
 use tokio::time::Instant;
 
 use crate::clock::now_ms;
@@ -19,12 +20,6 @@ const MAX_WAITING: usize = 10;
 const CHOOSING: Duration = Duration::from_millis(400);
 /// How long the chosen page has between two reads, and to say it is done.
 const CLAIMED: Duration = Duration::from_secs(60);
-
-#[derive(Debug, Clone)]
-pub struct Picture {
-    pub bytes: Vec<u8>,
-    pub mime: &'static str,
-}
 
 #[derive(Debug)]
 pub struct SnapShot {

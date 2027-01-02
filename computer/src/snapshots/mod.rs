@@ -9,11 +9,8 @@
 
 pub mod keys;
 #[cfg(target_os = "macos")]
-mod list;
-#[cfg(target_os = "macos")]
 mod mac;
 pub mod shelf;
-pub mod window;
 
 use std::sync::Arc;
 

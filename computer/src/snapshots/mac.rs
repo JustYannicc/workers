@@ -4,19 +4,16 @@
 //! listener needs the Input Monitoring permission, and this doesn't. It learns
 //! which modifiers are down and how many keys were typed, never which.
 
-use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+use iii_front_window::{Bounds, Look, No, in_front, look};
 use xa11y_core::Rect;
-use xcap::Window;
 
 use super::keys::Pair;
-use super::list::{Listed, windows_of};
 use super::shelf::{Shelf, SnapShot};
-use super::window::{Seen, app_of, encode, front, is_excluded};
 use crate::config::{SharedConfig, WorkerConfig};
 use crate::driver::native::preflight_screen_capture;
 use crate::semantic::{platform, window_text};
@@ -48,11 +45,6 @@ const KEY_DOWN: u32 = 10;
 unsafe extern "C" {
     fn CGEventSourceFlagsState(state: i32) -> u64;
     fn CGEventSourceCounterForEventType(state: i32, event: u32) -> u32;
-}
-
-unsafe extern "C" {
-    /// Of libproc, a part of libSystem.
-    fn proc_pidpath(pid: i32, buffer: *mut c_void, size: u32) -> i32;
 }
 
 pub fn listen(config: SharedConfig, shelf: Arc<Shelf>, tell: impl Fn(String) + Send + 'static) {
@@ -117,54 +109,43 @@ fn take(settings: &WorkerConfig) -> Result<SnapShot, String> {
     if settings.screen_capture_preflight && preflight_screen_capture().is_err() {
         return Err(NOT_ALLOWED.to_string());
     }
-    let no_window = |e: xcap::XCapError| {
-        tracing::warn!(error = %e, "SnapShots: xcap failed");
-        NO_WINDOW.to_string()
-    };
-    let all = Window::all().map_err(no_window)?;
-    let in_front = |w: &&Window| w.is_focused().unwrap_or(false);
-    let pid = all
-        .iter()
-        .find(in_front)
-        .and_then(|w| w.pid().ok())
-        .ok_or_else(|| NO_WINDOW.to_string())?;
-    let mut windows = windows_of(pid);
-    let seen: Vec<Seen> = windows.iter().map(|w| w.seen.clone()).collect();
-    let at = front(&seen)
-        .filter(|&at| seen[at].allowed)
-        .ok_or_else(|| NO_WINDOW.to_string())?;
-    let Listed {
-        id,
-        app,
-        bounds,
-        seen: Seen { title, .. },
-    } = windows.swap_remove(at);
-    let window = all
-        .into_iter()
-        .find(|w| w.id().is_ok_and(|its| its == id))
-        .ok_or_else(|| NO_WINDOW.to_string())?;
-    // An app that hides what it is may be one of those never captured.
-    let program = program_of(pid).ok_or_else(|| NO_WINDOW.to_string())?;
-    if is_excluded(&[&app, app_of(&program)], &settings.snapshots_never) {
-        return Err(format!(
-            "{app} is on the list of apps that are never captured."
-        ));
-    }
-    let picture = encode(window.capture_image().map_err(no_window)?).map_err(|e| {
-        tracing::warn!(error = %e, "SnapShots: no picture");
-        NO_WINDOW.to_string()
-    })?;
+    let never = &settings.snapshots_never;
+    let front = in_front(never).map_err(|no| told(&no))?;
+    let Look { window, picture } = look(front.id, never).map_err(|no| told(&no))?;
     let text = if settings.snapshots_text {
-        text_of(pid, title.clone(), bounds)
+        let Bounds {
+            x,
+            y,
+            width,
+            height,
+        } = window.bounds;
+        let bounds = Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        text_of(window.pid, window.title.clone(), bounds)
     } else {
         None
     };
     Ok(SnapShot {
-        app,
-        title,
+        app: window.app,
+        title: window.title,
         picture,
         text,
     })
+}
+
+fn told(no: &No) -> String {
+    match no {
+        No::Window => NO_WINDOW.to_string(),
+        No::Excluded(app) => format!("{app} is on the list of apps that are never captured."),
+        No::Failed(why) => {
+            tracing::warn!(why, "SnapShots: no picture");
+            NO_WINDOW.to_string()
+        }
+    }
 }
 
 /// What the window says, or `None`. An app that hangs keeps its own thread
@@ -192,23 +173,6 @@ fn text_of(pid: u32, title: String, bounds: Rect) -> Option<String> {
             None
         }
     }
-}
-
-/// The path of the program that runs as `pid`.
-fn program_of(pid: u32) -> Option<String> {
-    // PROC_PIDPATHINFO_MAXSIZE
-    let mut path = vec![0u8; 4096];
-    // SAFETY: it writes at most `size` bytes, and answers how many.
-    let length = unsafe {
-        proc_pidpath(
-            i32::try_from(pid).ok()?,
-            path.as_mut_ptr().cast(),
-            path.len() as u32,
-        )
-    };
-    let length = usize::try_from(length).ok().filter(|&n| n > 0)?;
-    path.truncate(length);
-    String::from_utf8(path).ok()
 }
 
 fn play(sound: &str) {

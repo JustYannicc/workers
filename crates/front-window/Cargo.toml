@@ -1,0 +1,22 @@
+[workspace]
+
+[package]
+name = "iii-front-window"
+version = "0.1.0"
+edition = "2024"
+description = "Which window is in front on a Mac, and a picture of one window by its number, never of a password manager"
+license = "Apache-2.0"
+repository = "https://github.com/iii-hq/workers"
+# Deliberately unpublished: workers in this repo link it by path, the same way
+# they link crates/console-ui.
+publish = false
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+xcap = "0.9"
+# The window list, with the versions and features xcap has, so no new crate
+# enters the graph.
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFArray", "CFCGTypes", "CFDictionary", "CFNumber", "CFString"] }
+objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["std", "CGGeometry", "CGWindow"] }
