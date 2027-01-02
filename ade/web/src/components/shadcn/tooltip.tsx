@@ -75,9 +75,11 @@ function TooltipContent({
   children,
   ...props
 }: StyledPart<typeof Primitive.TooltipContent>) {
+  const container = usePopupContainer()
+  if (container === null) return null
   return (
     <Primitive.TooltipContent
-      container={usePopupContainer()}
+      container={container}
       side={side}
       sideOffset={sideOffset}
       align={align}

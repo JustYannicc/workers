@@ -4,7 +4,7 @@ import * as React from 'react'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
 import { popupTrigger } from '@/lib/popup'
 import { keepFocus } from '@/lib/popup-focus'
-import { popupContainer, useExtensionScope, useInPopup } from '@/lib/ui-scope'
+import { usePopupContainer } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 
 /** An element's ref, or a function, or `false` to leave the focus where it is. */
@@ -98,12 +98,12 @@ function DropdownMenuContent({
 }) {
   // A worker's menu stays under its `[data-iii-ui]` CSS scope. In a dialog it is
   // drawn where it stands: a dialog hides everything beside itself.
-  const outside = popupContainer(useExtensionScope())
-  const container = useInPopup() ? undefined : outside
+  const container = usePopupContainer()
   const back = React.useContext(FocusBack)
   React.useLayoutEffect(() => {
     back.finalFocus = finalFocus
   }, [back, finalFocus])
+  if (container === null) return null
   return (
     <MenuPrimitive.MenuContent
       anchor={anchor}

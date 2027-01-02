@@ -1,4 +1,4 @@
-import { createContext, type ReactNode, useContext } from 'react'
+import { createContext, type ReactNode, useContext, useSyncExternalStore } from 'react'
 
 const ExtensionScopeContext = createContext<string | undefined>(undefined)
 
@@ -65,8 +65,16 @@ export function popupContainer(scope: string | undefined) {
   return container
 }
 
+// A DOM can exist while React renders to a string (including in jsdom).
+const subscribe = () => () => {}
+export function useClientRender() {
+  return useSyncExternalStore(subscribe, () => true, () => false)
+}
+
 /** Keep nested controls inside the popup that owns keyboard focus. */
 export function usePopupContainer() {
   const scope = useExtensionScope()
-  return useInPopup() ? undefined : popupContainer(scope)
+  const nested = useInPopup()
+  if (!useClientRender()) return null
+  return nested ? undefined : popupContainer(scope)
 }

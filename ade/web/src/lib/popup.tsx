@@ -1,7 +1,7 @@
 import { type RenderProp, renderElement } from '@ui-sdk/react/primitive'
 import type * as React from 'react'
 import { createPortal } from 'react-dom'
-import { PortalScope } from './ui-scope'
+import { PortalScope, useClientRender } from './ui-scope'
 
 export type StyledPart<T extends React.ElementType> = Omit<
   React.ComponentProps<T>,
@@ -49,7 +49,7 @@ export function PopupPortal({
     | null
   keepMounted?: boolean
 }) {
-  if (typeof document === 'undefined') return null
+  if (!useClientRender()) return null
   const host =
     container && 'current' in container ? container.current : container
   return createPortal(

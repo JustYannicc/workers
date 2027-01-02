@@ -110,9 +110,11 @@ function PopoverContent({
             anchor.current?.getBoundingClientRect() ?? new DOMRect(),
         }
       : anchor
+  const container = usePopupContainer()
+  if (container === null) return null
   return (
     <Primitive.PopoverContent
-      container={usePopupContainer()}
+      container={container}
       align={align}
       side={side}
       sideOffset={sideOffset}
