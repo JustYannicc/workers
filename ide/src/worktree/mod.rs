@@ -15,6 +15,7 @@ pub(crate) mod disk;
 mod elsewhere;
 mod fast_checkout;
 pub(crate) mod git;
+mod hooks;
 mod ignored;
 mod index_stat;
 mod kept;
@@ -35,6 +36,7 @@ mod sweep;
 #[cfg(test)]
 pub(crate) mod testing;
 mod title;
+mod unfinished;
 pub(crate) mod usage;
 
 pub use aside::bring_all_back;
