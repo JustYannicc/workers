@@ -1,9 +1,9 @@
-import * as Primitive from '@ui-sdk/react/select'
-import { Select as SelectRoot } from '@/components/shadcn/select'
 import { Check, type LucideProps } from '@iii-workers/icons'
+import * as Primitive from '@ui-sdk/react/select'
 import { type ComponentType, useCallback, useState } from 'react'
 import {
   SelectContent,
+  Select as SelectRoot,
   SelectTrigger,
   SelectValue,
 } from '@/components/shadcn/select'
@@ -52,6 +52,7 @@ function AgentItem({
   const Icon = agentIcon(icon ?? null)
   return (
     <Primitive.SelectItem
+      label={label}
       value={value}
       className={cn(
         'relative flex cursor-pointer items-start gap-2 rounded-md py-2 pr-8 pl-2 outline-none select-none',
@@ -128,6 +129,13 @@ export function AgentPicker({
 
   return (
     <SelectRoot
+      items={[
+        { value: 'default', label: 'Default' },
+        ...(entries ?? []).map((entry) => ({
+          value: `named:${AGENT_CHOICE_PREFIX}${entry.id}`,
+          label: entry.name || entry.id,
+        })),
+      ]}
       value={
         selectedId === null
           ? 'default'
