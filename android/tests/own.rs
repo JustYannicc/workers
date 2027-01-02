@@ -216,7 +216,7 @@ async fn a_device_is_its_chats_until_it_is_shut_down_or_opened_by_another() {
     w.is_refused("b", "android::key", NOT_YOURS).await;
     // A worker that starts again knows of no chat.
     w.is_fine(Some("b"), "android::open").await;
-    let again = w.sdk.over(&w.iii);
+    let again = w.sdk.restarted();
     again.adopt().await;
     let b = iii_device_control::Chat {
         id: "b".into(),
@@ -337,6 +337,14 @@ async fn a_person_who_is_asked_reads_what_the_yes_covers() {
         covers.contains("until it's closed") && covers.contains("60 min"),
         "{covers}"
     );
+    // The name is the device's own word: nothing in it hides or turns the rest.
+    w.sdk.write(
+        "avd/Pixel_7.avd/config.ini",
+        "image.sysdir.1=system-images/android-35/google_apis/arm64-v8a/\n\
+         avd.ini.displayname=M\u{fc}ller\u{202e}\u{200b}'s \u{2066}phone\u{7}\u{3164}\n",
+    );
+    let named = said(&mut w, json!(PHONE)).await;
+    assert!(named.contains("'Müller's phone'"), "{named:?}");
     for odd in [json!("Nexus"), json!("<redacted>"), json!(7), Value::Null] {
         assert!(said(&mut w, odd).await.contains("will be refused"));
     }

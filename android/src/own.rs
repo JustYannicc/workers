@@ -179,14 +179,25 @@ pub struct Said {
     pub summary: String,
 }
 
+/// A device's name as one short line, in letters, digits and plain signs: nothing
+/// that can't be seen or turns the direction of the words around it.
+fn shown(name: &str) -> String {
+    // Letters by their kind, and blank all the same.
+    const FILLERS: [char; 4] = ['\u{115f}', '\u{1160}', '\u{3164}', '\u{ffa0}'];
+    let is_seen = |c: &char| {
+        c.is_ascii_graphic() || c.is_whitespace() || c.is_alphanumeric() && !FILLERS.contains(c)
+    };
+    let seen: String = name.chars().filter(is_seen).collect();
+    let words: Vec<&str> = seen.split_whitespace().collect();
+    words.join(" ").chars().take(60).collect()
+}
+
 fn describe(e: &Emulators, held: &Held) -> String {
     let udid = held.arguments["udid"].as_str().unwrap_or_default();
     let Ok(device) = e.device(udid) else {
         return "Open an Android emulator that isn't there: this will be refused.".into();
     };
-    // One short line, whatever somebody called it.
-    let words: Vec<&str> = device.name.split_whitespace().collect();
-    let name: String = words.join(" ").chars().take(60).collect();
+    let name = shown(&device.name);
     if is_a_persons(e, udid) {
         return format!("'{name}' is a device no agent uses: this will be refused.");
     }

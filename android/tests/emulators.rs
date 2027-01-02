@@ -11,6 +11,7 @@ use iii_device_control::android::input;
 use iii_device_control::{Caller, Doing, Gesture, room};
 use serde_json::json;
 
+#[allow(dead_code)]
 #[path = "support/sdk.rs"]
 mod sdk;
 use sdk::{Sdk, act, act_of, screencap, until};
