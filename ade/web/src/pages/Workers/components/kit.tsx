@@ -136,7 +136,7 @@ export function Empty({
     return (
       <div
         className={cn(
-          'flex items-start gap-3 rounded-xl border border-border px-4 py-3.5 font-inter',
+          'flex items-start gap-3 rounded-xl border border-card-frame px-4 py-3.5 font-inter',
           className,
         )}
       >

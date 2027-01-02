@@ -124,8 +124,8 @@ function Section({
   children: React.ReactNode
 }) {
   return (
-    <section className="wk-card min-w-0 overflow-hidden rounded-xl border border-border font-inter">
-      <h3 className="flex items-center gap-2 border-b border-border px-4 py-3 text-body font-medium leading-5 text-foreground">
+    <section className="wk-card min-w-0 overflow-hidden rounded-xl border border-card-frame font-inter">
+      <h3 className="flex items-center gap-2 border-b border-row-line px-4 py-3 text-body font-medium leading-5 text-foreground">
         <span className="text-muted-foreground">{icon}</span>
         {title}
         <span className="ml-auto rounded-lg border border-border px-2 py-0.5 text-xs font-medium tabular-nums text-muted-foreground">
@@ -137,7 +137,7 @@ function Section({
           {empty}
         </p>
       ) : (
-        <div className="flex flex-col divide-y divide-border">{children}</div>
+        <div className="flex flex-col divide-y divide-row-line">{children}</div>
       )}
     </section>
   )
