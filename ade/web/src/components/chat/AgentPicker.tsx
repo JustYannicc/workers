@@ -1,4 +1,5 @@
-import { Select as SelectPrimitive } from '@base-ui/react/select'
+import * as Primitive from '@ui-sdk/react/select'
+import { Select as SelectRoot } from '@/components/shadcn/select'
 import { Check, type LucideProps } from '@iii-workers/icons'
 import { type ComponentType, useCallback, useState } from 'react'
 import {
@@ -50,7 +51,7 @@ function AgentItem({
 }) {
   const Icon = agentIcon(icon ?? null)
   return (
-    <SelectPrimitive.Item
+    <Primitive.SelectItem
       value={value}
       className={cn(
         'relative flex cursor-pointer items-start gap-2 rounded-md py-2 pr-8 pl-2 outline-none select-none',
@@ -60,21 +61,21 @@ function AgentItem({
     >
       <Icon size={16} className="mt-0.5 shrink-0 text-ink-faint" aria-hidden />
       <div className="min-w-0">
-        <SelectPrimitive.ItemText>{label}</SelectPrimitive.ItemText>
+        <Primitive.SelectItemText>{label}</Primitive.SelectItemText>
         {description ? (
           <div className="truncate text-xs leading-[1.5] text-ink-faint">
             {description}
           </div>
         ) : null}
       </div>
-      <SelectPrimitive.ItemIndicator
+      <Primitive.SelectItemIndicator
         render={
           <span className="pointer-events-none absolute top-2.5 right-2 flex size-4 items-center justify-center text-ink" />
         }
       >
         <Check size={16} aria-hidden />
-      </SelectPrimitive.ItemIndicator>
-    </SelectPrimitive.Item>
+      </Primitive.SelectItemIndicator>
+    </Primitive.SelectItem>
   )
 }
 
@@ -126,7 +127,7 @@ export function AgentPicker({
   const TriggerIconComp = agentIcon(selectedEntry?.icon ?? null)
 
   return (
-    <SelectPrimitive.Root
+    <SelectRoot
       value={
         selectedId === null
           ? 'default'
@@ -139,7 +140,7 @@ export function AgentPicker({
       <SelectTrigger
         aria-label="agent profile"
         className={cn(
-          'h-9 w-full justify-between px-3 font-inter hover:bg-surface-hover data-popup-open:bg-surface-selected',
+          'h-9 w-full justify-between px-3 font-inter hover:bg-surface-hover data-open:bg-surface-selected',
           disabled && 'pointer-events-none opacity-40',
           className,
         )}
@@ -168,6 +169,6 @@ export function AgentPicker({
           />
         ))}
       </SelectContent>
-    </SelectPrimitive.Root>
+    </SelectRoot>
   )
 }

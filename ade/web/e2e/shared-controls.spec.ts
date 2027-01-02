@@ -471,3 +471,16 @@ test('a tooltip stays in its dialog and leaves focus on the trigger', async ({ p
   await expect(dialog.getByRole('tooltip')).toHaveCount(0)
   await expect(dialog).toBeVisible()
 })
+
+test('a worker select keeps rich labels, open attributes and outside press focus', async ({ page }) => {
+  await open(page, 'labeledSelect')
+  const trigger = page.getByRole('combobox', { name: 'Letter' })
+  await expect(trigger.locator('strong')).toHaveText('Alpha')
+  await press(page, 'Tab', 'Enter')
+  await expect(page.getByRole('option', { name: 'Alpha' })).toBeFocused()
+  await expect(page.locator('[role="combobox"]')).toHaveAttribute('data-popup-open', '')
+  await page.mouse.click(800, 500)
+  await expect(page.getByRole('listbox')).toHaveCount(0)
+  await expect(trigger).toBeFocused()
+  await expect(trigger).not.toHaveAttribute('data-popup-open')
+})

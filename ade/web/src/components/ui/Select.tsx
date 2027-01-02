@@ -1,4 +1,5 @@
-import { Select as SelectPrimitive } from '@base-ui/react/select'
+import * as Primitive from '@ui-sdk/react/select'
+import { Select as SelectRoot, SelectButton } from '@/components/shadcn/select'
 import { Check, ChevronDown } from '@iii-workers/icons'
 import type * as React from 'react'
 import { useEffect, useId, useRef, useState } from 'react'
@@ -86,9 +87,9 @@ interface SelectProps<T extends string> {
   onClear?: () => void
   /**
    * Replace the default `<Label>` rendering for each group. The returned
-   * node is mounted inside `<SelectPrimitive.Group>` so labelling
+   * node is mounted inside `<Primitive.SelectGroup>` so labelling
    * semantics are preserved as long as the renderer includes a
-   * `SelectPrimitive.Label` (or another labelling element).
+   * `Primitive.SelectLabel` (or another labelling element).
    */
   renderGroupHeader?: (group: SelectGroup<T>) => React.ReactNode
   /**
@@ -374,14 +375,14 @@ export function Select<T extends string>({
           disabled={disabled}
         />
       ) : null}
-      <SelectPrimitive.Root
+      <SelectRoot
         value={rootValue}
         onValueChange={(next) => handleValueChange(next ?? '')}
         open={open}
         onOpenChange={handleOpenChange}
         disabled={disabled}
       >
-        <SelectPrimitive.Trigger
+        <SelectButton
           ref={triggerRef}
           id={id}
           data-field={dataField}
@@ -407,13 +408,11 @@ export function Select<T extends string>({
             data-slot="select-label"
             className="min-w-0 flex-1 truncate text-left"
           >
-            <SelectPrimitive.Value placeholder={placeholder}>
+            <Primitive.SelectValue placeholder={placeholder}>
               {selected?.label}
-            </SelectPrimitive.Value>
+            </Primitive.SelectValue>
           </span>
           {chevronVisible ? (
-            <SelectPrimitive.Icon
-              render={
                 <span
                   aria-hidden
                   data-slot="select-chevron"
@@ -421,17 +420,15 @@ export function Select<T extends string>({
                 >
                   <ChevronDown size={16} strokeWidth={1} />
                 </span>
-              }
-            />
           ) : (
             <span
               className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
               aria-hidden="true"
             />
           )}
-        </SelectPrimitive.Trigger>
+        </SelectButton>
 
-        {/* The shadcn (Base UI) list: portalled under the worker's scope,
+        {/* The shared list: portalled under the worker's scope,
  aligned to the trigger, with the scroll arrows built in. */}
         <SelectContent
           align="start"
@@ -447,13 +444,13 @@ export function Select<T extends string>({
           ) : null}
           {groups
             ? groups.map((g) => (
-                <SelectPrimitive.Group key={g.label}>
+                <Primitive.SelectGroup key={g.label}>
                   {renderGroupHeader ? (
                     renderGroupHeader(g)
                   ) : (
-                    <SelectPrimitive.GroupLabel className="px-2 pt-2 pb-1 text-xs font-medium text-ink-faint">
+                    <Primitive.SelectGroupLabel className="px-2 pt-2 pb-1 text-xs font-medium text-ink-faint">
                       {g.label}
-                    </SelectPrimitive.GroupLabel>
+                    </Primitive.SelectGroupLabel>
                   )}
                   {g.options.map((opt) => (
                     <SelectItem
@@ -465,7 +462,7 @@ export function Select<T extends string>({
                       disabled={opt.disabled}
                     />
                   ))}
-                </SelectPrimitive.Group>
+                </Primitive.SelectGroup>
               ))
             : (options ?? []).map((opt) => (
                 <SelectItem
@@ -478,7 +475,7 @@ export function Select<T extends string>({
                 />
               ))}
         </SelectContent>
-      </SelectPrimitive.Root>
+      </SelectRoot>
     </>
   )
 }
@@ -607,7 +604,7 @@ function SelectItem({
   disabled,
 }: SelectItemProps) {
   return (
-    <SelectPrimitive.Item
+    <Primitive.SelectItem
       value={value}
       title={title}
       disabled={disabled}
@@ -621,21 +618,21 @@ function SelectItem({
         'data-disabled:pointer-events-none data-disabled:opacity-40',
       )}
     >
-      <SelectPrimitive.ItemIndicator
+      <Primitive.SelectItemIndicator
         render={
           <span className="absolute right-2 top-1/2 -translate-y-1/2 text-ink" />
         }
       >
         <Check size={16} aria-hidden />
-      </SelectPrimitive.ItemIndicator>
+      </Primitive.SelectItemIndicator>
       <div className="min-w-0">
-        <SelectPrimitive.ItemText>{label}</SelectPrimitive.ItemText>
+        <Primitive.SelectItemText>{label}</Primitive.SelectItemText>
         {description ? (
           <div className="truncate text-xs leading-[1.5] text-ink-faint">
             {description}
           </div>
         ) : null}
       </div>
-    </SelectPrimitive.Item>
+    </Primitive.SelectItem>
   )
 }

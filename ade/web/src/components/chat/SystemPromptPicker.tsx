@@ -1,4 +1,5 @@
-import { Select as SelectPrimitive } from '@base-ui/react/select'
+import * as Primitive from '@ui-sdk/react/select'
+import { Select as SelectRoot, SelectButton } from '@/components/shadcn/select'
 import { Check, ChevronDown, ScrollText } from '@iii-workers/icons'
 import { useCallback, useEffect, useId, useState } from 'react'
 import { SelectContent, SelectTrigger } from '@/components/shadcn/select'
@@ -50,7 +51,7 @@ function PromptItem({
   description?: string
 }) {
   return (
-    <SelectPrimitive.Item
+    <Primitive.SelectItem
       value={value}
       className={cn(
         'relative flex cursor-pointer items-start gap-2 rounded-md py-2 pr-8 pl-2 outline-none select-none',
@@ -59,21 +60,21 @@ function PromptItem({
       )}
     >
       <div className="min-w-0">
-        <SelectPrimitive.ItemText>{label}</SelectPrimitive.ItemText>
+        <Primitive.SelectItemText>{label}</Primitive.SelectItemText>
         {description ? (
           <div className="truncate text-xs leading-[1.5] text-ink-faint">
             {description}
           </div>
         ) : null}
       </div>
-      <SelectPrimitive.ItemIndicator
+      <Primitive.SelectItemIndicator
         render={
           <span className="pointer-events-none absolute top-2.5 right-2 flex size-4 items-center justify-center text-ink" />
         }
       >
         <Check size={16} aria-hidden />
-      </SelectPrimitive.ItemIndicator>
-    </SelectPrimitive.Item>
+      </Primitive.SelectItemIndicator>
+    </Primitive.SelectItem>
   )
 }
 
@@ -295,7 +296,7 @@ export function SystemPromptPicker({
   )
 
   return (
-    <SelectPrimitive.Root
+    <SelectRoot
       value={choiceToValue(value.choice)}
       onValueChange={(next) => handleValueChange(next ?? 'default')}
       onOpenChange={handleOpenChange}
@@ -317,7 +318,7 @@ export function SystemPromptPicker({
           </span>
         </SelectTrigger>
       ) : (
-        <SelectPrimitive.Trigger
+        <SelectButton
           aria-label={`system prompt, current prompt: ${label}`}
           className={triggerClassName}
         >
@@ -326,7 +327,7 @@ export function SystemPromptPicker({
             className="pointer-events-none absolute top-1/2 left-1/2 size-[max(100%,3rem)] -translate-1/2 pointer-fine:hidden"
             aria-hidden="true"
           />
-        </SelectPrimitive.Trigger>
+        </SelectButton>
       )}
 
       <SelectContent align="start" alignItemWithTrigger={false}>
@@ -345,7 +346,7 @@ export function SystemPromptPicker({
         ))}
         {allowCustom ? <PromptItem value="custom" label="Custom" /> : null}
       </SelectContent>
-    </SelectPrimitive.Root>
+    </SelectRoot>
   )
 }
 
