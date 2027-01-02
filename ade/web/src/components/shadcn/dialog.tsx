@@ -1,5 +1,5 @@
-import * as Primitive from '@ui-sdk/react/dialog'
 import { XIcon } from '@iii-workers/icons'
+import * as Primitive from '@ui-sdk/react/dialog'
 import type * as React from 'react'
 import { Button } from '@/components/shadcn/button'
 import {
@@ -8,14 +8,32 @@ import {
   TooltipTrigger,
 } from '@/components/shadcn/tooltip'
 import { NEUTRAL_SURFACE } from '@/lib/neutral-surface'
-import { focusTarget, type FocusTarget, ModalChildren, PopupPortal, popupTrigger, type StyledPart } from '@/lib/popup'
+import {
+  type FocusTarget,
+  focusTarget,
+  PopupPortal,
+  popupTrigger,
+  type StyledPart,
+} from '@/lib/popup'
 import { cn } from '@/lib/utils'
 
-function Dialog({ disablePointerDismissal, ...props }: Primitive.DialogProps & { disablePointerDismissal?: boolean }) {
-  return <Primitive.Dialog closeOnOutsidePress={!disablePointerDismissal} {...props} />
+function Dialog({
+  disablePointerDismissal,
+  ...props
+}: Primitive.DialogProps & { disablePointerDismissal?: boolean }) {
+  return (
+    <Primitive.Dialog
+      closeOnOutsidePress={!disablePointerDismissal}
+      {...props}
+    />
+  )
 }
 
-function DialogTrigger({ render, nativeButton: _nativeButton, ...props }: React.ComponentProps<typeof Primitive.DialogTrigger> & {
+function DialogTrigger({
+  render,
+  nativeButton: _nativeButton,
+  ...props
+}: React.ComponentProps<typeof Primitive.DialogTrigger> & {
   /** The rendered element determines button semantics. */
   nativeButton?: boolean
 }) {
@@ -84,9 +102,14 @@ function DialogContent({
   children,
   showCloseButton = true,
   variant = 'default',
-  initialFocus, finalFocus, role,
+  initialFocus,
+  finalFocus,
+  role,
   ...props
-}: Omit<StyledPart<typeof Primitive.DialogContent>, 'initialFocus' | 'finalFocus'> & {
+}: Omit<
+  StyledPart<typeof Primitive.DialogContent>,
+  'initialFocus' | 'finalFocus'
+> & {
   showCloseButton?: boolean
   initialFocus?: FocusTarget
   finalFocus?: FocusTarget
@@ -94,45 +117,43 @@ function DialogContent({
 }) {
   return (
     <DialogPortal>
-        <DialogOverlay />
-        <Primitive.DialogContent
-          initialFocus={focusTarget(initialFocus)}
-          finalFocus={focusTarget(finalFocus)}
-          render={role ? <div role={role} /> : undefined}
-          className={cn(
-            NEUTRAL_SURFACE,
-            'fixed inset-0 z-50 m-auto grid h-fit w-full max-w-[calc(100%-2rem)] grid-cols-[minmax(0,1fr)] gap-4 rounded-xl bg-dialog-surface p-4 font-inter text-sm text-popover-foreground ring-1 ring-dialog-edge shadow-floating duration-100 outline-none sm:max-w-[var(--dialog-max-width,24rem)] data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
-            DIALOG_VARIANT[variant],
-            className,
-          )}
-          {...props}
-        >
-          <ModalChildren>
-          {children}
-          {showCloseButton && (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <Primitive.DialogClose
-                    data-slot="dialog-close"
-                    render={
-                      <Button
-                        variant="ghost"
-                        className="absolute top-2 right-2 text-muted-foreground hover:text-foreground"
-                        size="icon-sm"
-                      />
-                    }
-                  />
-                }
-              >
-                <XIcon />
-                <span className="sr-only">Close</span>
-              </TooltipTrigger>
-              <TooltipContent side="bottom">Close</TooltipContent>
-            </Tooltip>
-          )}
-          </ModalChildren>
-        </Primitive.DialogContent>
+      <DialogOverlay />
+      <Primitive.DialogContent
+        initialFocus={focusTarget(initialFocus)}
+        finalFocus={focusTarget(finalFocus)}
+        render={role ? <div role={role} /> : undefined}
+        className={cn(
+          NEUTRAL_SURFACE,
+          'fixed inset-0 z-50 m-auto grid h-fit w-full max-w-[calc(100%-2rem)] grid-cols-[minmax(0,1fr)] gap-4 rounded-xl bg-dialog-surface p-4 font-inter text-sm text-popover-foreground ring-1 ring-dialog-edge shadow-floating duration-100 outline-none sm:max-w-[var(--dialog-max-width,24rem)] data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95',
+          DIALOG_VARIANT[variant],
+          className,
+        )}
+        {...props}
+      >
+        {children}
+        {showCloseButton && (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Primitive.DialogClose
+                  data-slot="dialog-close"
+                  render={
+                    <Button
+                      variant="ghost"
+                      className="absolute top-2 right-2 text-muted-foreground hover:text-foreground"
+                      size="icon-sm"
+                    />
+                  }
+                />
+              }
+            >
+              <XIcon />
+              <span className="sr-only">Close</span>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">Close</TooltipContent>
+          </Tooltip>
+        )}
+      </Primitive.DialogContent>
     </DialogPortal>
   )
 }
@@ -174,7 +195,10 @@ function DialogFooter({
   )
 }
 
-function DialogTitle({ className, ...props }: StyledPart<typeof Primitive.DialogTitle>) {
+function DialogTitle({
+  className,
+  ...props
+}: StyledPart<typeof Primitive.DialogTitle>) {
   return (
     <Primitive.DialogTitle
       data-slot="dialog-title"

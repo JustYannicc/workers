@@ -1,7 +1,13 @@
 import * as Primitive from '@ui-sdk/react/alert-dialog'
-import { focusTarget, type FocusTarget, ModalChildren, PopupPortal, popupTrigger, type StyledPart } from '@/lib/popup'
 import type * as React from 'react'
 import { Button } from '@/components/shadcn/button'
+import {
+  type FocusTarget,
+  focusTarget,
+  PopupPortal,
+  popupTrigger,
+  type StyledPart,
+} from '@/lib/popup'
 import { cn } from '@/lib/utils'
 
 const AlertDialog = Primitive.AlertDialog
@@ -10,8 +16,12 @@ function AlertDialogTrigger({
   render,
   nativeButton: _nativeButton, // The rendered element determines button semantics.
   ...props
-}: React.ComponentProps<typeof Primitive.AlertDialogTrigger> & { nativeButton?: boolean }) {
-  return <Primitive.AlertDialogTrigger render={popupTrigger(render)} {...props} />
+}: React.ComponentProps<typeof Primitive.AlertDialogTrigger> & {
+  nativeButton?: boolean
+}) {
+  return (
+    <Primitive.AlertDialogTrigger render={popupTrigger(render)} {...props} />
+  )
 }
 
 function AlertDialogPortal(props: React.ComponentProps<typeof PopupPortal>) {
@@ -37,9 +47,14 @@ function AlertDialogOverlay({
 function AlertDialogContent({
   className,
   size = 'default',
-  children, initialFocus, finalFocus,
+  children,
+  initialFocus,
+  finalFocus,
   ...props
-}: Omit<StyledPart<typeof Primitive.AlertDialogContent>, 'initialFocus' | 'finalFocus'> & {
+}: Omit<
+  StyledPart<typeof Primitive.AlertDialogContent>,
+  'initialFocus' | 'finalFocus'
+> & {
   initialFocus?: FocusTarget
   finalFocus?: FocusTarget
   size?: 'default' | 'sm'
@@ -57,7 +72,7 @@ function AlertDialogContent({
         )}
         {...props}
       >
-        <ModalChildren>{children}</ModalChildren>
+        {children}
       </Primitive.AlertDialogContent>
     </AlertDialogPortal>
   )

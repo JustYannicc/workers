@@ -1,7 +1,7 @@
-import * as Primitive from '@ui-sdk/react/dialog'
 import { ImageOff, Maximize, X, ZoomIn, ZoomOut } from '@iii-workers/icons'
+import * as Primitive from '@ui-sdk/react/dialog'
 import * as React from 'react'
-import { ModalChildren, PopupPortal } from '@/lib/popup'
+import { PopupPortal } from '@/lib/popup'
 import { cn } from '@/lib/utils'
 import { IconButton } from './IconButton'
 import {
@@ -104,37 +104,32 @@ export function ImageViewer({
   actions,
 }: ImageViewerProps) {
   return (
-    <Primitive.Dialog
-      open={open}
-      onOpenChange={(next) => onOpenChange(next)}
-    >
+    <Primitive.Dialog open={open} onOpenChange={(next) => onOpenChange(next)}>
       <PopupPortal>
-          <Primitive.DialogBackdrop className="iii-ui-motion-overlay fixed inset-0 z-50 bg-scrim-strong" />
-          <Primitive.DialogContent
-            className="iii-ui-motion-panel fixed inset-0 z-50 flex flex-col font-sans text-ink focus-visible:outline-none"
-            // The stage, not the first button, takes focus as the viewer opens;
-            // the control that opened it gets focus back when it closes.
-            initialFocus="[data-image-viewer-root]"
-          >
-            <ModalChildren>
-            <Primitive.DialogTitle className="sr-only">
-              {title ? `Image viewer: ${title}` : 'Image viewer'}
-            </Primitive.DialogTitle>
-            <Primitive.DialogDescription className="sr-only">
-              {alt}
-            </Primitive.DialogDescription>
-            <Stage
-              src={src ?? null}
-              alt={alt}
-              title={title}
-              description={description}
-              unavailableReason={unavailableReason}
-              actions={actions}
-              onClose={() => onOpenChange(false)}
-            />
-            </ModalChildren>
-          </Primitive.DialogContent>
-        </PopupPortal>
+        <Primitive.DialogBackdrop className="iii-ui-motion-overlay fixed inset-0 z-50 bg-scrim-strong" />
+        <Primitive.DialogContent
+          className="iii-ui-motion-panel fixed inset-0 z-50 flex flex-col font-sans text-ink focus-visible:outline-none"
+          // The stage, not the first button, takes focus as the viewer opens;
+          // the control that opened it gets focus back when it closes.
+          initialFocus="[data-image-viewer-root]"
+        >
+          <Primitive.DialogTitle className="sr-only">
+            {title ? `Image viewer: ${title}` : 'Image viewer'}
+          </Primitive.DialogTitle>
+          <Primitive.DialogDescription className="sr-only">
+            {alt}
+          </Primitive.DialogDescription>
+          <Stage
+            src={src ?? null}
+            alt={alt}
+            title={title}
+            description={description}
+            unavailableReason={unavailableReason}
+            actions={actions}
+            onClose={() => onOpenChange(false)}
+          />
+        </Primitive.DialogContent>
+      </PopupPortal>
     </Primitive.Dialog>
   )
 }

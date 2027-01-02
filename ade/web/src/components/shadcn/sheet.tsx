@@ -1,14 +1,23 @@
 'use client'
 
+import { XIcon } from '@iii-workers/icons'
 import * as Primitive from '@ui-sdk/react/dialog'
 import { mergeProps } from '@ui-sdk/react/primitive'
-import { Dialog as Sheet, DialogClose as SheetClose, DialogTrigger as SheetTrigger } from './dialog'
-import { useVisualViewportFit } from '@/hooks/use-visual-viewport-fit'
-import { focusTarget, type FocusTarget, ModalChildren, PopupPortal, type StyledPart } from '@/lib/popup'
-import { XIcon } from '@iii-workers/icons'
 import * as React from 'react'
 import { Button } from '@/components/shadcn/button'
+import { useVisualViewportFit } from '@/hooks/use-visual-viewport-fit'
+import {
+  type FocusTarget,
+  focusTarget,
+  PopupPortal,
+  type StyledPart,
+} from '@/lib/popup'
 import { cn } from '@/lib/utils'
+import {
+  Dialog as Sheet,
+  DialogClose as SheetClose,
+  DialogTrigger as SheetTrigger,
+} from './dialog'
 
 function SheetPortal(props: React.ComponentProps<typeof PopupPortal>) {
   return <PopupPortal data-slot="sheet-portal" {...props} />
@@ -21,7 +30,16 @@ function PhonePanel(props: React.ComponentProps<'div'>) {
   return <div {...mergeProps(props, { ref })} />
 }
 
-function SheetPopup({ children, fitViewport, initialFocus, finalFocus, ...props }: Omit<StyledPart<typeof Primitive.DialogContent>, 'initialFocus' | 'finalFocus'> & {
+function SheetPopup({
+  children,
+  fitViewport,
+  initialFocus,
+  finalFocus,
+  ...props
+}: Omit<
+  StyledPart<typeof Primitive.DialogContent>,
+  'initialFocus' | 'finalFocus'
+> & {
   fitViewport?: boolean
   initialFocus?: FocusTarget
   finalFocus?: FocusTarget
@@ -33,12 +51,15 @@ function SheetPopup({ children, fitViewport, initialFocus, finalFocus, ...props 
       finalFocus={focusTarget(finalFocus)}
       {...props}
     >
-      <ModalChildren>{children}</ModalChildren>
+      {children}
     </Primitive.DialogContent>
   )
 }
 
-function SheetOverlay({ className, ...props }: StyledPart<typeof Primitive.DialogBackdrop>) {
+function SheetOverlay({
+  className,
+  ...props
+}: StyledPart<typeof Primitive.DialogBackdrop>) {
   return (
     <Primitive.DialogBackdrop
       data-slot="sheet-overlay"
@@ -114,7 +135,10 @@ function SheetFooter({ className, ...props }: React.ComponentProps<'div'>) {
   )
 }
 
-function SheetTitle({ className, ...props }: StyledPart<typeof Primitive.DialogTitle>) {
+function SheetTitle({
+  className,
+  ...props
+}: StyledPart<typeof Primitive.DialogTitle>) {
   return (
     <Primitive.DialogTitle
       data-slot="sheet-title"

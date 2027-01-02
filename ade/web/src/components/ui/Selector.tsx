@@ -1,9 +1,9 @@
-import { Popover as PopoverPrimitive } from '@base-ui/react/popover'
 import uiClasses from '@iii-dev/console-ui/ui-classes'
 import { Check, ChevronDown, LoaderCircle, Search } from '@iii-workers/icons'
+import { PopoverContent } from '@ui-sdk/react/popover'
 import * as React from 'react'
-import { useModalHost } from '@/lib/popup'
-import { PortalScope } from '@/lib/ui-scope'
+import { Popover, PopoverTrigger } from '@/components/shadcn/popover'
+import { InPopup, usePopupContainer } from '@/lib/ui-scope'
 import { cn } from '@/lib/utils'
 
 // viewport: phone chrome — the sm and md utilities here are the console's
@@ -153,7 +153,7 @@ export function Selector<T extends string>({
   'aria-invalid': ariaInvalid,
   'aria-describedby': ariaDescribedBy,
 }: SelectorProps<T>) {
-  const modalHost = useModalHost()
+  const container = usePopupContainer()
   const [internalOpen, setInternalOpen] = React.useState(false)
   const [internalQuery, setInternalQuery] = React.useState('')
   const [activeIndex, setActiveIndex] = React.useState<number | null>(null)
@@ -318,16 +318,8 @@ export function Selector<T extends string>({
           disabled={disabled}
         />
       ) : null}
-      {/* Modal, like Radix's own Select and DropdownMenu. A modal Dialog
- locks scrolling to its content, and this list is portalled outside
- it: without a lock of its own on top, every wheel and touch scroll
- over the list is cancelled and a long catalog cannot be reached. */}
-      <PopoverPrimitive.Root
-        open={open}
-        onOpenChange={(next) => setOpen(next)}
-        modal
-      >
-        <PopoverPrimitive.Trigger
+      <Popover open={open} onOpenChange={(next) => setOpen(next)} modal>
+        <PopoverTrigger
           render={
             <button
               id={id}
@@ -370,206 +362,196 @@ export function Selector<T extends string>({
           }
         />
 
-        <PopoverPrimitive.Portal container={modalHost}>
-          <PortalScope>
-            <PopoverPrimitive.Positioner
-              align="start"
-              sideOffset={4}
-              collisionPadding={8}
-              className="isolate z-50"
+        <PopoverContent
+          container={container}
+          align="start"
+          sideOffset={4}
+          collisionPadding={8}
+          aria-label={ariaLabel}
+          // The filter field, not the list, takes focus as the list opens.
+          initialFocus={() => inputRef.current}
+          className={cn(
+            uiClasses.panel,
+            'iii-ui-motion-dropdown z-50 flex max-h-[min(28rem,calc(100dvh-1rem))] w-(--anchor-width) max-w-[calc(100vw-1rem)] min-w-[min(18rem,calc(100vw-1rem))] flex-col bg-popover font-inter shadow-floating ring-1 ring-popover-edge',
+            contentClassName,
+          )}
+        >
+          <InPopup.Provider value={true}>
+            <div className="relative shrink-0 p-2">
+              <Search
+                className="pointer-events-none absolute left-5 top-1/2 size-4 -translate-y-1/2 text-ink-faint"
+                aria-hidden
+              />
+              <input
+                ref={inputRef}
+                role="combobox"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={handleSearchKeyDown}
+                placeholder={searchPlaceholder}
+                aria-label={searchPlaceholder}
+                aria-autocomplete="list"
+                aria-expanded="true"
+                aria-controls={listboxId}
+                aria-activedescendant={
+                  activeIndex === null
+                    ? undefined
+                    : `${listboxId}-option-${activeIndex}`
+                }
+                aria-describedby={statusId}
+                className="iii-ui-selector-search w-full rounded-md border border-transparent bg-surface py-2 pr-3 pl-10 text-ink outline-none placeholder:text-ink focus:border-ring"
+              />
+            </div>
+
+            <div
+              id={listboxId}
+              role="listbox"
+              aria-label={ariaLabel}
+              aria-busy={loading || undefined}
+              className={cn(uiClasses.list, 'min-h-0 overflow-y-auto p-1')}
             >
-              <PopoverPrimitive.Popup
-                // The filter field, not the list, takes focus as the list opens.
-                initialFocus={() => inputRef.current}
-                className={cn(
-                  uiClasses.panel,
-                  'iii-ui-motion-dropdown z-50 flex max-h-[min(28rem,calc(100dvh-1rem))] w-(--anchor-width) max-w-[calc(100vw-1rem)] min-w-[min(18rem,calc(100vw-1rem))] flex-col bg-popover font-inter shadow-floating ring-1 ring-popover-edge',
-                  contentClassName,
-                )}
-              >
-                <div className="relative shrink-0 p-2">
-                  <Search
-                    className="pointer-events-none absolute left-5 top-1/2 size-4 -translate-y-1/2 text-ink-faint"
-                    aria-hidden
-                  />
-                  <input
-                    ref={inputRef}
-                    role="combobox"
-                    value={query}
-                    onChange={(event) => setQuery(event.target.value)}
-                    onKeyDown={handleSearchKeyDown}
-                    placeholder={searchPlaceholder}
-                    aria-label={searchPlaceholder}
-                    aria-autocomplete="list"
-                    aria-expanded="true"
-                    aria-controls={listboxId}
-                    aria-activedescendant={
-                      activeIndex === null
-                        ? undefined
-                        : `${listboxId}-option-${activeIndex}`
-                    }
-                    aria-describedby={statusId}
-                    className="iii-ui-selector-search w-full rounded-md border border-transparent bg-surface py-2 pr-3 pl-10 text-ink outline-none placeholder:text-ink focus:border-ring"
-                  />
-                </div>
-
+              {allowEmpty ? (
                 <div
-                  id={listboxId}
-                  role="listbox"
-                  aria-label={ariaLabel}
-                  aria-busy={loading || undefined}
-                  className={cn(uiClasses.list, 'min-h-0 overflow-y-auto p-1')}
+                  id={`${listboxId}-option--1`}
+                  role="option"
+                  tabIndex={-1}
+                  aria-selected={value === undefined}
+                  data-selected={value === undefined ? true : undefined}
+                  data-highlighted={activeIndex === -1 || undefined}
+                  className={cn(uiClasses.listItem, 'cursor-pointer')}
+                  onPointerDown={(event) => event.preventDefault()}
+                  onPointerMove={() => setActiveIndex(-1)}
+                  onKeyDown={(event) => {
+                    if (event.key !== 'Enter' && event.key !== ' ') return
+                    event.preventDefault()
+                    onClear?.()
+                    setOpen(false)
+                  }}
+                  onClick={() => {
+                    onClear?.()
+                    setOpen(false)
+                  }}
                 >
-                  {allowEmpty ? (
-                    <div
-                      id={`${listboxId}-option--1`}
-                      role="option"
-                      tabIndex={-1}
-                      aria-selected={value === undefined}
-                      data-selected={value === undefined ? true : undefined}
-                      data-highlighted={activeIndex === -1 || undefined}
-                      className={cn(uiClasses.listItem, 'cursor-pointer')}
-                      onPointerDown={(event) => event.preventDefault()}
-                      onPointerMove={() => setActiveIndex(-1)}
-                      onKeyDown={(event) => {
-                        if (event.key !== 'Enter' && event.key !== ' ') return
-                        event.preventDefault()
-                        onClear?.()
-                        setOpen(false)
-                      }}
-                      onClick={() => {
-                        onClear?.()
-                        setOpen(false)
-                      }}
-                    >
-                      <span className={uiClasses.listItemContent}>
-                        <span className={uiClasses.listItemTitle}>
-                          {emptyLabel}
-                        </span>
-                      </span>
-                      {value === undefined ? (
-                        <Check className="size-4 text-ink" aria-hidden />
-                      ) : null}
-                    </div>
-                  ) : null}
-
-                  {filteredGroups.map((group) => (
-                    // biome-ignore lint/a11y/useSemanticElements: ARIA listbox groups are not form fieldsets
-                    <div
-                      key={group.label ?? '__ungrouped'}
-                      role="group"
-                      aria-label={group.label}
-                      className={uiClasses.listGroup}
-                    >
-                      {group.label ? (
-                        <div className={uiClasses.listGroupLabel}>
-                          {group.label}
-                        </div>
-                      ) : null}
-                      {group.options.map(({ option, index }) => {
-                        const optionSelected = option.value === value
-                        const highlighted = index === activeIndex
-                        return (
-                          <div
-                            key={option.value}
-                            id={`${listboxId}-option-${index}`}
-                            role="option"
-                            tabIndex={-1}
-                            aria-selected={optionSelected}
-                            aria-disabled={option.disabled || undefined}
-                            data-selected={optionSelected || undefined}
-                            data-highlighted={highlighted || undefined}
-                            className={cn(
-                              uiClasses.listItem,
-                              !option.disabled && 'cursor-pointer',
-                            )}
-                            onPointerDown={(event) => event.preventDefault()}
-                            onPointerMove={() => {
-                              if (!option.disabled) setActiveIndex(index)
-                            }}
-                            onKeyDown={(event) => {
-                              if (event.key !== 'Enter' && event.key !== ' ')
-                                return
-                              event.preventDefault()
-                              commit(option)
-                            }}
-                            onClick={() => commit(option)}
-                          >
-                            <span className={uiClasses.listItemContent}>
-                              <span className={uiClasses.listItemTitle}>
-                                {option.label}
-                              </span>
-                              {option.description ? (
-                                <span className={uiClasses.listItemDescription}>
-                                  {option.description}
-                                </span>
-                              ) : null}
-                            </span>
-                            {optionSelected ? (
-                              <Check
-                                className="size-4 shrink-0 text-ink"
-                                aria-hidden
-                              />
-                            ) : null}
-                          </div>
-                        )
-                      })}
-                    </div>
-                  ))}
-
-                  {canCreate ? (
-                    <div
-                      id={`${listboxId}-option--2`}
-                      role="option"
-                      tabIndex={-1}
-                      aria-selected="false"
-                      data-highlighted={activeIndex === -2 || undefined}
-                      className={cn(uiClasses.listItem, 'cursor-pointer')}
-                      onPointerDown={(event) => event.preventDefault()}
-                      onPointerMove={() => setActiveIndex(-2)}
-                      onKeyDown={(event) => {
-                        if (event.key !== 'Enter' && event.key !== ' ') return
-                        event.preventDefault()
-                        commitCreate()
-                      }}
-                      onClick={commitCreate}
-                    >
-                      <span className={uiClasses.listItemContent}>
-                        <span className={uiClasses.listItemTitle}>
-                          {createOptionLabel?.(trimmedQuery) ??
-                            `use “${trimmedQuery}”`}
-                        </span>
-                      </span>
-                    </div>
-                  ) : null}
-
-                  {loading ? (
-                    <SelectorStatus id={statusId}>
-                      <LoaderCircle
-                        className="size-4 animate-spin"
-                        aria-hidden
-                      />
-                      {loadingMessage}
-                    </SelectorStatus>
-                  ) : error ? (
-                    <SelectorStatus id={statusId} tone="danger" alert>
-                      {error}
-                    </SelectorStatus>
-                  ) : visibleOptions.length === 0 && !canCreate ? (
-                    <SelectorStatus id={statusId}>
-                      {emptyMessage}
-                    </SelectorStatus>
-                  ) : (
-                    <span id={statusId} className="sr-only" role="status">
-                      {optionCount} option{optionCount === 1 ? '' : 's'}
+                  <span className={uiClasses.listItemContent}>
+                    <span className={uiClasses.listItemTitle}>
+                      {emptyLabel}
                     </span>
-                  )}
+                  </span>
+                  {value === undefined ? (
+                    <Check className="size-4 text-ink" aria-hidden />
+                  ) : null}
                 </div>
-              </PopoverPrimitive.Popup>
-            </PopoverPrimitive.Positioner>
-          </PortalScope>
-        </PopoverPrimitive.Portal>
-      </PopoverPrimitive.Root>
+              ) : null}
+
+              {filteredGroups.map((group) => (
+                // biome-ignore lint/a11y/useSemanticElements: ARIA listbox groups are not form fieldsets
+                <div
+                  key={group.label ?? '__ungrouped'}
+                  role="group"
+                  aria-label={group.label}
+                  className={uiClasses.listGroup}
+                >
+                  {group.label ? (
+                    <div className={uiClasses.listGroupLabel}>
+                      {group.label}
+                    </div>
+                  ) : null}
+                  {group.options.map(({ option, index }) => {
+                    const optionSelected = option.value === value
+                    const highlighted = index === activeIndex
+                    return (
+                      <div
+                        key={option.value}
+                        id={`${listboxId}-option-${index}`}
+                        role="option"
+                        tabIndex={-1}
+                        aria-selected={optionSelected}
+                        aria-disabled={option.disabled || undefined}
+                        data-selected={optionSelected || undefined}
+                        data-highlighted={highlighted || undefined}
+                        className={cn(
+                          uiClasses.listItem,
+                          !option.disabled && 'cursor-pointer',
+                        )}
+                        onPointerDown={(event) => event.preventDefault()}
+                        onPointerMove={() => {
+                          if (!option.disabled) setActiveIndex(index)
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key !== 'Enter' && event.key !== ' ') return
+                          event.preventDefault()
+                          commit(option)
+                        }}
+                        onClick={() => commit(option)}
+                      >
+                        <span className={uiClasses.listItemContent}>
+                          <span className={uiClasses.listItemTitle}>
+                            {option.label}
+                          </span>
+                          {option.description ? (
+                            <span className={uiClasses.listItemDescription}>
+                              {option.description}
+                            </span>
+                          ) : null}
+                        </span>
+                        {optionSelected ? (
+                          <Check
+                            className="size-4 shrink-0 text-ink"
+                            aria-hidden
+                          />
+                        ) : null}
+                      </div>
+                    )
+                  })}
+                </div>
+              ))}
+
+              {canCreate ? (
+                <div
+                  id={`${listboxId}-option--2`}
+                  role="option"
+                  tabIndex={-1}
+                  aria-selected="false"
+                  data-highlighted={activeIndex === -2 || undefined}
+                  className={cn(uiClasses.listItem, 'cursor-pointer')}
+                  onPointerDown={(event) => event.preventDefault()}
+                  onPointerMove={() => setActiveIndex(-2)}
+                  onKeyDown={(event) => {
+                    if (event.key !== 'Enter' && event.key !== ' ') return
+                    event.preventDefault()
+                    commitCreate()
+                  }}
+                  onClick={commitCreate}
+                >
+                  <span className={uiClasses.listItemContent}>
+                    <span className={uiClasses.listItemTitle}>
+                      {createOptionLabel?.(trimmedQuery) ??
+                        `use “${trimmedQuery}”`}
+                    </span>
+                  </span>
+                </div>
+              ) : null}
+
+              {loading ? (
+                <SelectorStatus id={statusId}>
+                  <LoaderCircle className="size-4 animate-spin" aria-hidden />
+                  {loadingMessage}
+                </SelectorStatus>
+              ) : error ? (
+                <SelectorStatus id={statusId} tone="danger" alert>
+                  {error}
+                </SelectorStatus>
+              ) : visibleOptions.length === 0 && !canCreate ? (
+                <SelectorStatus id={statusId}>{emptyMessage}</SelectorStatus>
+              ) : (
+                <span id={statusId} className="sr-only" role="status">
+                  {optionCount} option{optionCount === 1 ? '' : 's'}
+                </span>
+              )}
+            </div>
+          </InPopup.Provider>
+        </PopoverContent>
+      </Popover>
       {validationMessage ? (
         <p id={validationId} className={uiClasses.fieldError}>
           {validationMessage}

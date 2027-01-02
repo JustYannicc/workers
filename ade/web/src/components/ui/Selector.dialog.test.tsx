@@ -22,7 +22,7 @@ afterEach(() => {
   for (const unmount of mounted.splice(0)) unmount()
 })
 
-/** Base UI lands a popup's initial focus a frame after it opens. */
+/** Wait for the popup to place focus. */
 const nextFrames = () =>
   act(
     () =>
@@ -102,8 +102,8 @@ describe('Selector inside a modal Dialog', () => {
       cancelable: true,
     })
     list.dispatchEvent(wheel)
-    // The list is portalled outside the dialog; without a scroll lock of its
-    // own the dialog's lock cancelled every wheel over it.
+    expect(list.closest('[data-slot="dialog-content"]')).not.toBeNull()
+    // The outer scroll lock must allow the nested list to scroll.
     expect(wheel.defaultPrevented).toBe(false)
   })
 })

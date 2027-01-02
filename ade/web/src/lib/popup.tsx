@@ -1,5 +1,5 @@
 import { renderElement, type RenderProp } from '@ui-sdk/react/primitive'
-import * as React from 'react'
+import type * as React from 'react'
 import { createPortal } from 'react-dom'
 import { PortalScope } from './ui-scope'
 
@@ -44,19 +44,5 @@ export function PopupPortal({
       <PortalScope>{children}</PortalScope>
     </div>,
     host ?? document.body,
-  )
-}
-
-// Base UI portals must stay within the modal until their controls migrate.
-const ModalHost = React.createContext<React.RefObject<HTMLDivElement | null> | undefined>(undefined)
-export const useModalHost = () => React.useContext(ModalHost)
-
-export function ModalChildren({ children }: { children: React.ReactNode }) {
-  const host = React.useRef<HTMLDivElement>(null)
-  return (
-    <ModalHost.Provider value={host}>
-      {children}
-      <div className="contents" ref={host} />
-    </ModalHost.Provider>
   )
 }
