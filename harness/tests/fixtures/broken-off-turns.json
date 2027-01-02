@@ -1,0 +1,21 @@
+[
+  {
+    "agent": "acp-codex",
+    "report": {
+      "kind": "completed",
+      "status": "failed",
+      "error_kind": "agent_exited",
+      "reason": "Fake exited (code 1): boom"
+    }
+  },
+  {
+    "agent": "claude-code",
+    "report": {
+      "kind": "completed",
+      "status": "failed",
+      "error_kind": "agent_exited",
+      "reason": "Claude Code exited.",
+      "result_error": "Claude Code exited."
+    }
+  }
+]

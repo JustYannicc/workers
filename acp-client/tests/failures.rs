@@ -75,6 +75,7 @@ async fn an_agent_that_exits_mid_prompt_fails_with_its_stderr() {
     assert_eq!(completed["status"], "failed");
     assert_eq!(completed["error_kind"], "agent_exited");
     assert_eq!(completed["reason"], "Fake exited (code 1): boom");
+    support::reports_as_written_down("acp-codex", &completed);
     let assistant = entry(&s, "s1", "e_t1_1_assistant").unwrap();
     assert_eq!(assistant["message"]["stop_reason"], "error");
     assert_eq!(

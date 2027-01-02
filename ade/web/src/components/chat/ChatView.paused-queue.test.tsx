@@ -59,6 +59,7 @@ type Row = {
   text: string
   held?: true
   unconfirmed?: boolean
+  afterFailure?: boolean
   plain?: boolean
   canHold?: boolean
   channel?: string
@@ -140,7 +141,7 @@ const pass = (ms = 0) =>
   })
 
 async function show(
-  status: 'idle' | 'working',
+  status: 'idle' | 'working' | 'error',
   more: Partial<Conversation> = {},
 ) {
   await act(async () =>
@@ -926,6 +927,19 @@ describe('with a harness that goes on with a stopped chat', () => {
     expect(strip()).toBeNull()
     expect(sendButton('send message')).not.toBeNull()
     expect(said).toEqual([])
+  })
+
+  // Prevents: a message that waits because the answer before it failed taken for sent.
+  it('a message behind a failed answer is shown as waiting, not as sent', async () => {
+    const row = await queueDraft('And the plums')
+    queue = [{ ...row, held: true, afterFailure: true }]
+    await show('error')
+    await pass(60_000)
+    expect(rows()).toEqual(['And the plums'])
+    expect(strip()?.textContent).toContain('Paused, the last answer failed')
+    expect(words('user')).toEqual([])
+    await click(sendButton('resume'))
+    expect(resumeTurn).toHaveBeenCalledOnce()
   })
 
   it('there is one Resume at a time, and always one', async () => {

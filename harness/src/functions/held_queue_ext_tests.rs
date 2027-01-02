@@ -641,12 +641,19 @@ async fn a_workers_restart_holds_what_waits() {
     assert_eq!(given(&stack).last().unwrap(), "e_idem_k1");
 }
 
+/// What the workers of Claude Code and of an ACP agent report when their agent breaks off in
+/// the middle of an answer. Their own tests hold their reports to the same file.
+const BROKEN_OFF: &str = include_str!("../../tests/fixtures/broken-off-turns.json");
+
 // Prevents: an answer that Claude Code, Codex or another agent broke off with an error
 // sending what the person queued for after it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agents_failed_answer_holds_what_waits() {
-    let lost = json!({ "status": "failed", "reason": "the connection was lost" });
-    for by_message in [false, true] {
+    let reports: Vec<Value> = serde_json::from_str(BROKEN_OFF).unwrap();
+    assert_eq!(reports.len(), 2);
+    let mut lost: Vec<Value> = reports.iter().map(|of| of["report"].clone()).collect();
+    lost.push(json!({ "status": "failed", "reason": "the connection was lost" }));
+    for (lost, by_message) in lost.iter().flat_map(|lost| [(lost, false), (lost, true)]) {
         let stack = person_stack().await;
         write(&stack, "running", "k0").await;
         write(&stack, "first", "k1").await;

@@ -874,3 +874,17 @@ pub fn path_folder(with_iii: bool) -> tempfile::TempDir {
     }
     dir
 }
+
+/// The harness's tests take `report` from this file as what this worker sends when its agent
+/// breaks off in the middle of an answer: what waits behind it is held then.
+#[allow(dead_code)]
+pub fn reports_as_written_down(agent: &str, report: &serde_json::Value) {
+    let known = include_str!("../../../harness/tests/fixtures/broken-off-turns.json");
+    let known: Vec<serde_json::Value> = serde_json::from_str(known).unwrap();
+    let known = known.iter().find(|of| of["agent"] == agent).unwrap();
+    let mut report = report.clone();
+    for id in ["session_id", "turn_id"] {
+        report.as_object_mut().unwrap().remove(id);
+    }
+    assert_eq!(report, known["report"], "{agent}");
+}

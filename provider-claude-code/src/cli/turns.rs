@@ -5036,6 +5036,20 @@ esac
                 .unwrap();
             assert_eq!(report["status"], status);
             assert_eq!(report["result_error"].as_str(), says.map(|(_, why)| why));
+            if report["reason"] == "Claude Code exited." {
+                // The harness's tests take it from this file: what waits behind it is held.
+                let known = include_str!("../../../harness/tests/fixtures/broken-off-turns.json");
+                let known: Vec<Value> = serde_json::from_str(known).unwrap();
+                let known = known
+                    .iter()
+                    .find(|of| of["agent"] == "claude-code")
+                    .unwrap();
+                let mut sent = report.clone();
+                for id in ["session_id", "turn_id"] {
+                    sent.as_object_mut().unwrap().remove(id);
+                }
+                assert_eq!(sent, known["report"]);
+            }
         }
     }
 
