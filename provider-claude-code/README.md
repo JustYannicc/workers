@@ -350,7 +350,8 @@ What the Chat gets:
   (`claude-code::harness::steer`, chat-harnesses H24). The Chat transcript has
   it once, where it was sent. When Claude Code finishes before it takes it,
   it runs the message as its next prompt and the turn goes on until that one
-  ends; after a Stop it runs it after the interruption, in a turn of its own.
+  ends. Stop takes back unread messages and marks them unconfirmed in the
+  Chat. Resume sends them again in order. A new message goes alone.
   While a card waits for its answer, while Claude Code starts or shows a
   dialog, before the turn's own message has reached it and during a slash
   command, the message waits in the harness's queue for the turn to end

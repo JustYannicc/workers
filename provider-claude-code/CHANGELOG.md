@@ -214,6 +214,9 @@
 
 ### Fixed
 
+- **Stop takes back unread messages.** Claude Code could start them just
+  after the interruption. Resume sends them again in order.
+
 - **The Enter of a message never chooses in a dialog of Claude Code's.** It comes a
   moment after the text. When a dialog, such as a permission's, has the keys by then,
   the Enter now waits until the person answered it, and what they write in the prompt

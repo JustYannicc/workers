@@ -453,6 +453,8 @@ pub struct Sess {
     /// Messages sent into the running turn that Claude Code has not shown
     /// in its transcript yet, oldest first.
     pub steers: Vec<Steer>,
+    /// A Chat Stop can outlive its turn while Claude Code drains the queue.
+    pub(crate) steer_stop: Option<crate::cli::steer::Stop>,
     /// Types them one after another, in the order they were taken: two
     /// typed at once would mix, and Claude Code reads them in typing order.
     pub typing: Chain,
@@ -705,6 +707,7 @@ impl Sess {
             launching: Default::default(),
             retrying: Default::default(),
             steers: Vec::new(),
+            steer_stop: None,
             typing: Chain::new(),
             naming: Chain::new(),
             external: VecDeque::new(),

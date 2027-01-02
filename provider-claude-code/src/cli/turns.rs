@@ -3142,15 +3142,27 @@ impl Worker {
             Some(t) if t.id == turn_id => {
                 t.stopping = true;
                 s.stopped_ms = now_ms();
-                true
+                s.steer_stop = (!t.switched && s.steers.iter().any(|p| p.turn_id == turn_id))
+                    .then(|| crate::cli::steer::Stop::new(&turn_id));
+                let untyped: Vec<_> = s
+                    .steers
+                    .extract_if(.., |p| {
+                        !t.switched && p.turn_id == turn_id && p.text.is_none()
+                    })
+                    .collect();
+                Some(untyped)
             }
-            _ => false,
+            _ => None,
         });
-        if stopping != Some(true) {
+        let Some(mut lost) = stopping.flatten() else {
             return json!({ "cancelling": false });
+        };
+        let pane = self.pane(&id);
+        if let Some(pane) = &pane {
+            lost.extend(self.recall_steers(&id, &turn_id, pane).await);
         }
         // Never into a held message's dialog, which it would decline.
-        let pressed = match self.pane(&id).map(|pane| pane.escape()) {
+        let pressed = match pane.map(|pane| pane.escape()) {
             Some(Ok(pressed)) => pressed,
             // No terminal to press it in.
             _ => {
@@ -3168,6 +3180,7 @@ impl Worker {
                 crate::cli::put_back::stopped(s);
             }
         });
+        self.lost_on_stop(&id, &lost);
         self.save_state();
         let me = self.clone();
         if self.pane(&id).is_none() && self.followed_in_terminal(&id).is_some() {
@@ -3182,7 +3195,12 @@ impl Worker {
         tokio::spawn(async move {
             // Put back in the prompt: Claude Code stopped, and says no more.
             let until = now_ms() + CANCEL_GRACE_MS;
-            while me.turn_is(&id, &turn_id) && now_ms() < until {
+            // The interruption can end the turn before the queue comes back.
+            let waiting = |s: &mut Sess| match &s.turn {
+                Some(t) => t.id == turn_id,
+                None => s.steer_stop.as_ref().is_some_and(|stop| stop.recent(&turn_id)),
+            };
+            while me.with(&id, waiting) == Some(true) && now_ms() < until {
                 sleep_ms(100).await;
                 if let Some(pane) = me.pane(&id)
                     && me.take_back(&id, &pane, true).await

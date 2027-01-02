@@ -1090,10 +1090,9 @@ mod tests {
         assert_eq!(w.with("s1", |s| s.steers.len()), Some(0));
     }
 
-    // Prevents: the message of a stopped turn, which Claude Code runs right
-    // after the interruption, made into a prompt typed in the terminal.
+    // Escape in the terminal leaves Claude Code in charge of its queue.
     #[tokio::test]
-    async fn a_stopped_turn_s_message_that_claude_code_runs_after_is_still_taken() {
+    async fn a_terminal_escape_still_follows_the_queue() {
         use crate::cli::worker::tests_support::{calls, record_calls, worker};
         let dir = tempfile::tempdir().unwrap();
         let w = worker(dir.path());

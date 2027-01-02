@@ -14,9 +14,8 @@
 //! - Claude Code's turn ended first: it runs the message as its next prompt
 //!   (a user entry), and the Chat turn, held open by its `turn_duration`
 //!   ([`idle`]), goes on until that one ends;
-//! - the turn was stopped first: Claude Code runs it right after the
-//!   interruption, as it runs what was queued after an Esc, and a turn opens
-//!   to follow it.
+//! - Stop in the Chat recalls unread messages before interrupting. A
+//!   terminal Escape leaves Claude Code in charge of its own queue.
 //!
 //! One that cannot reach Claude Code any more (its typing failed, Claude
 //! Code started again, the worker restarted before typing it) is said in
@@ -44,9 +43,11 @@ use crate::cli::sess::{Due, Sess, Steer};
 use crate::cli::turns::THEIR_WORDS;
 use crate::cli::worker::Worker;
 
-/// What the Chat says when Claude Code runs a message sent into a turn that
-/// was stopped before Claude Code took it.
-pub const AFTER_STOP: &str = "Claude Code goes on with the message you sent while it worked.";
+mod stop;
+pub(crate) use stop::{STOPPED, Stop};
+
+/// Claude Code ran the queue itself, for example after a terminal Escape.
+const CONTINUED: &str = "Claude Code goes on with the message you sent while it worked.";
 
 /// What the Chat says when a message taken into a turn never reached
 /// Claude Code's model.
@@ -158,15 +159,18 @@ impl Worker {
         free: fn(&str) -> bool,
         waited: bool,
     ) {
-        // One with files is not on its way before they are saved: until then
-        // a Stop drops it, as one that waits for a question (`behind.rs`).
+        // Stop also counts while waiting for earlier messages to be typed.
         let files = crate::cli::attachments::attaches(message);
         let before = self.with(id, |s| s.stopped_ms).unwrap_or(0);
         let given_up = || {
-            let on_its_way = |s: &mut Sess| s.steers.iter().any(|p| p.entry_id == entry_id);
-            self.with(id, on_its_way) != Some(true) || files && self.stopped_since(id, before)
+            self.with(id, |s| {
+                s.steers
+                    .iter()
+                    .any(|p| p.entry_id == entry_id && !stop::stopped(s, p))
+            }) != Some(true)
         };
-        let said = crate::cli::turns::unless(given_up, self.prompt_for(id, message)).await;
+        let preparing = || given_up() || files && self.stopped_since(id, before);
+        let said = crate::cli::turns::unless(preparing, self.prompt_for(id, message)).await;
         let Some(said) = said else {
             self.drop_stopped(id, entry_id).await;
             return;
@@ -190,21 +194,18 @@ impl Worker {
         // Saved before it is typed: a worker that restarts in between knows
         // Claude Code's copy of it.
         self.save_state();
-        // Typed even when the turn is being stopped: Claude Code then runs it
-        // after the interruption, as the terminal does with a queued message.
-        // Not while a dialog has the keys: the Stop ends its wait, as that of
-        // a message not typed yet (`behind.rs`).
-        let given_up = || {
-            self.with(id, |s| {
-                !s.steers.iter().any(|p| p.entry_id == entry_id)
-                    || s.stop_owed.is_some() && s.turn.as_ref().is_none_or(|t| t.stopping)
-            }) != Some(false)
+        let cancelled = || {
+            given_up()
+                || self.with(id, |s| {
+                    s.stop_owed.is_some() && s.turn.as_ref().is_none_or(|t| t.stopping)
+                }) == Some(true)
         };
         let typed = match self.pane(id).filter(|p| p.alive()) {
             Some(p) if !free(&p.screen()) => Err("Claude Code shows a dialog".to_string()),
             Some(p) => {
-                let entered = if self.clear_prompt(id, &p, waited, given_up).await {
-                    p.paste_and_enter(&text, given_up).await
+                let entered = if self.clear_prompt(id, &p, waited, cancelled).await && !cancelled()
+                {
+                    p.paste_and_enter(&text, cancelled).await
                 } else {
                     Ok(false)
                 };
@@ -238,7 +239,13 @@ impl Worker {
                 let lost = s.steers.remove(at);
                 // Sent again, it would be kept from them again.
                 let kept = s.kept.load(Ordering::SeqCst);
-                let said = if kept { THEIR_WORDS } else { LOST };
+                let said = if stop::stopped(s, &lost) {
+                    STOPPED
+                } else if kept {
+                    THEIR_WORDS
+                } else {
+                    LOST
+                };
                 let end = s.steers.is_empty() && s.turn.as_ref().is_some_and(|t| t.held);
                 Some((lost, end, said))
             })
@@ -257,8 +264,7 @@ impl Worker {
         }
     }
 
-    /// Drops the message `entry_id`, whose files were still coming when its
-    /// turn was stopped, and says so. One given up before is said already.
+    /// A Stop before typing, including while the files were still coming.
     async fn drop_stopped(self: &Arc<Self>, id: &str, entry_id: &str) {
         let dropped = self
             .with(id, |s| {
@@ -271,9 +277,9 @@ impl Worker {
             .unwrap_or_default();
         if !dropped.is_empty() {
             self.tell(id, "lost", &dropped);
-            tracing::info!(session = %id, entry = %entry_id, "stopped before the files of a message sent into the turn were saved");
+            tracing::info!(session = %id, entry = %entry_id, "stopped before typing a message sent into the turn");
             self.save_state();
-            self.notice(id, crate::cli::behind::STOPPED).await;
+            self.notice(id, STOPPED).await;
         }
     }
 
@@ -327,6 +333,7 @@ impl Worker {
     /// the caller to make a prompt of (typed in the terminal): None when all
     /// of it was such messages.
     pub async fn on_steered_prompt(self: &Arc<Self>, id: &str, text: &str) -> Option<String> {
+        let pane = self.pane(id);
         let found = self
             .with(id, |s| {
                 let (taken, rest) = take_matching(&mut s.steers, text);
@@ -340,12 +347,17 @@ impl Worker {
                     }
                     None => false,
                 };
-                Some((running, rest, taken))
+                let stopped = rest.is_empty() && stop::interrupt(s, pane.as_deref(), &taken);
+                Some((running, rest, taken, stopped))
             })
             .flatten();
-        let Some((running, rest, taken)) = found else {
+        let Some((running, rest, taken, stopped)) = found else {
             return Some(text.to_string());
         };
+        if stopped {
+            self.lost_on_stop(id, &taken);
+            return None;
+        }
         self.save_state();
         self.tell(id, "read", &taken);
         if !rest.is_empty() {
@@ -357,8 +369,8 @@ impl Worker {
         if running {
             tracing::info!(session = %id, "Claude Code runs the message sent into the turn as its next prompt; the turn goes on");
         } else {
-            tracing::info!(session = %id, "Claude Code runs the message sent into a stopped turn; opening a turn to follow it");
-            self.wake(id, AFTER_STOP).await;
+            tracing::info!(session = %id, "following a queued prompt Claude Code started on its own");
+            self.wake(id, CONTINUED).await;
         }
         None
     }
@@ -455,10 +467,8 @@ fn take_shown(steers: &mut Vec<Steer>, entry: &Value) -> Vec<Steer> {
     take_matching(steers, &prompt).0
 }
 
-/// Claude Code's turn was interrupted (a Stop), or ended while the worker
-/// was away: what it had queued runs right after, or never. The messages
-/// still on their way hold no later turn end ([`idle`] gives them up at the
-/// next), and are still matched when Claude Code runs them.
+/// After an interruption or a turn ending while the worker was away,
+/// still match late transcript lines without holding the next turn open.
 pub(crate) fn turn_ended(s: &mut Sess) {
     for steer in &mut s.steers {
         steer.held = true;

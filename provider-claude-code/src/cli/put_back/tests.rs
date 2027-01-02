@@ -9,6 +9,8 @@ use crate::cli::owner::tests::fake_worker_with;
 use crate::cli::sess::Steer;
 use crate::cli::worker::tests_support::{calls, record_calls, reply};
 
+mod stop;
+
 /// Claude Code's prompt (2.1.358), as a terminal of 200 columns drew it.
 fn shown(name: &str) -> vt100::Parser {
     let screens = include_str!("../../../tests/fixtures/put_back/claude-2.1.358.txt");
@@ -356,6 +358,9 @@ attach)
   }}
   printf '\033[?2004h'; draw
   while true; do
+    if [ -e screen ]; then
+      printf '\033[2J\033[H'; cat screen; rm screen
+    fi
     key 0.1
     case "$k" in
     '')
@@ -368,8 +373,15 @@ attach)
       [ ! -e slow ] || {{ printf '%s' "$box" > box.new; mv box.new box; continue; }} ;;
     $'\r') if asks; then answer yes; elif [ -n "$box" ]; then last=$box; box=; draw; printf '%s\n' "${{last//$'\n'/ / }}" >> sent; fi ;;
     $'\033')
-      key 0.5
+      if [ -e keys ]; then key 0.05; else key 0.5; fi
       if [ "$k" = '[' ]; then
+        key 5
+        if [ "$k" = A ]; then
+          echo up >> keys
+          box=$(cat up)
+          draw
+          continue
+        fi
         while [ "$k" != '~' ]; do key 5; done
         IFS= read -r -d $'\033' paste || exit 0
         ends=${{paste//[!$'\n']/}}
@@ -377,6 +389,9 @@ attach)
         box=$box$paste
         k=; while [ "$k" != '~' ]; do key 5; done
         [ ! -e next ] || mv next dialog
+      elif [ -e keys ]; then
+        echo escape >> keys
+        if [ -e back ]; then box=$(cat back); rm back; fi
       elif asks; then answer no
       elif [ -z "$box" ] && [ ! -e keeps ]; then
         case "$last" in '[Pasted'*) n=$((n+1)); last="[Pasted text #$n +${{last#*+}}" ;; esac
@@ -786,7 +801,12 @@ async fn a_long_message_goes_as_the_paste_it_is() {
     rig.until("not written", |rig| rig.read("box") == "mine: ")
         .await;
     let pane = rig.w.pane("c1").unwrap();
-    assert!(!pane.paste_and_enter(long, || true).await.unwrap());
+    assert!(
+        !pane
+            .paste_and_enter(long, || rig.read("box").ends_with("lines]"))
+            .await
+            .unwrap()
+    );
     // Its number is taken all the same.
     let mut number = None;
     pane.note_paste(long, &mut number);
@@ -814,7 +834,9 @@ async fn a_command_stopped_before_its_enter_goes_with_its_name() {
             rig.until("not written", |rig| rig.read("box") == theirs)
                 .await;
         }
-        let entered = pane.paste_command_and_enter(&command, || true).await;
+        let entered = pane
+            .paste_command_and_enter(&command, || rig.read("box").ends_with("lines]"))
+            .await;
         assert_eq!(entered.unwrap(), crate::cli::pane::Entered::Stopped);
         rig.until("not erased", |rig| rig.read("box") == theirs)
             .await;

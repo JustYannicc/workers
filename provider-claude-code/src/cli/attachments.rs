@@ -790,24 +790,30 @@ esac
         let steer = async move { me.type_steer("c1", "e2", &message, |_| true, false).await };
         stopped_halfway(&w, false, steer).await;
         // The Chat shows the message, and Claude Code never gets it.
-        assert_eq!(tests_support::notices(&w), [crate::cli::behind::STOPPED]);
+        for _ in 0..100 {
+            if !tests_support::notices(&w).is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(tests_support::notices(&w), [crate::cli::steer::STOPPED]);
         assert_eq!(w.with("c1", |s| s.steers.len()), Some(0));
     }
 
     // Prevents: the Chat saying that a message was stopped when nobody stopped
     // it, or when its words could still be typed.
     #[tokio::test]
-    async fn only_a_stop_drops_a_message_and_only_one_with_files() {
+    async fn a_stop_drops_a_message_with_or_without_files() {
         let words = json!({ "type": "text", "text": "go on" });
         let mut stopping = Turn::new("t1", now_ms());
         stopping.stopping = true;
         // Typed, but for the terminal, which there is not.
         let typed = crate::cli::steer::LOST;
         for (block, turn, said) in [
-            (words, Some(stopping.clone()), typed),
+            (words, Some(stopping.clone()), crate::cli::steer::STOPPED),
             // Its turn ended for a card.
             (sent("a1"), None, typed),
-            (sent("a1"), Some(stopping), crate::cli::behind::STOPPED),
+            (sent("a1"), Some(stopping), crate::cli::steer::STOPPED),
         ] {
             let dir = tempfile::tempdir().unwrap();
             let w = tests_support::worker(dir.path());

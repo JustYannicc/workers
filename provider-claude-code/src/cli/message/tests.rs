@@ -1264,7 +1264,8 @@ async fn a_stop_ends_what_waits_under_the_dialog() {
     }
     // With the person's words behind it, it stays.
     std::fs::write(root.join("under"), " five\n").unwrap();
-    assert!(!pane.paste_and_enter("mind", || true).await.unwrap());
+    let stopped = || pane.screen().contains("esc to cancel");
+    assert!(!pane.paste_and_enter("mind", stopped).await.unwrap());
     std::fs::remove_file(root.join("msgs/1")).unwrap();
     until("❯ mind").await;
     pane.write(b" me").unwrap();

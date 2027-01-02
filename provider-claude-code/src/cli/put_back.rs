@@ -15,8 +15,8 @@
 //!   `[Request interrupted by user]`.
 //! - What the person was writing there, alone: the message stays in the
 //!   conversation, and the transcript says so in the same way.
-//! - Messages sent into the turn run next, and a second Escape puts them back
-//!   together, a line each.
+//! - Up at the queue hint puts unread messages back together, a line each.
+//!   If Escape beat Up and started them, another Escape can put them back.
 //!
 //! One paste of four lines or more, or of 800 characters, is back as
 //! `[Pasted text #2 +5 lines]`, with the number after the last one's. A `/name`
@@ -55,6 +55,11 @@ pub struct Typed {
     pub id: String,
     /// One, or the messages sent into a turn that Claude Code ran after it.
     pub texts: Vec<String>,
+    /// Before the first word, Escape may also return the turn's own
+    /// message. Include it only if the prompt shows it with the queue.
+    /// None for an ordinary paste, Some(empty) for the queue alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before_queue: Option<Vec<String>>,
     /// The transcript has it: what is written next there is about it.
     #[serde(default)]
     pub read: bool,
@@ -71,6 +76,7 @@ impl Typed {
         Typed {
             id: uuid::Uuid::new_v4().to_string(),
             texts: vec![text.to_string()],
+            before_queue: None,
             read: false,
             stopped: None,
             entry: None,
@@ -307,6 +313,25 @@ pub(crate) fn prompt_rows(rows: &[&str]) -> Option<Range<usize>> {
     (top + 1..bottom).all(typed).then_some(top + 1..bottom)
 }
 
+/// The hint is grey, except for its first letter under the cursor. A
+/// transcript line or the same words typed by the person do not count.
+pub(crate) fn offers_queue(screen: &vt100::Screen) -> bool {
+    let rows: Vec<_> = screen.rows(0, screen.size().1).collect();
+    let lines: Vec<_> = rows.iter().map(String::as_str).collect();
+    let Some(prompt) = prompt_rows(&lines) else {
+        return false;
+    };
+    if prompt.len() != 1 || MORE.is_match(lines[prompt.start - 1]) {
+        return false;
+    }
+    let row = Row::read(screen, prompt.start as u16);
+    row.typed.trim().is_empty()
+        && row
+            .drawn
+            .strip_prefix('❯')
+            .is_some_and(|text| text.trim() == "Press up to edit queued messages")
+}
+
 impl Draft {
     /// Reads the prompt, where [`prompt_rows`] finds it.
     pub(crate) fn read(screen: &vt100::Screen) -> Option<Draft> {
@@ -391,6 +416,11 @@ impl Draft {
     /// Whether `text` is at its end, as its paste or written out.
     pub(crate) fn ends_in(&self, text: &str) -> bool {
         self.number_of(text).is_some() || self.text.ends_with(&drawn(text))
+    }
+
+    /// A cancelled paste must still be at the cursor when we erase it.
+    pub(crate) fn can_erase_suffix(&self, text: &str) -> bool {
+        !self.moved && self.ends_in(text)
     }
 
     /// The Backspaces that erase `text`, just pasted at its end: one for a
@@ -495,10 +525,16 @@ impl Worker {
         let back = |s: &Sess| {
             let typed = s.typed.as_ref();
             let due = typed.filter(|typed| typed.stopped.is_some() || !stopped)?;
-            let found = pane.find(&due.texts, s.pasted)?;
-            (found.sure || due.just_stopped()).then(|| (due.id.clone(), found.keys))
+            if let Some(found) = pane.find(&due.texts, s.pasted) {
+                return (found.sure || due.before_queue.is_none() && due.just_stopped())
+                    .then(|| (due.id.clone(), found.keys, false));
+            }
+            let first = due.before_queue.as_ref().filter(|first| !first.is_empty())?;
+            let all = [first.as_slice(), due.texts.as_slice()].concat();
+            let found = pane.find(&all, s.pasted)?;
+            found.sure.then(|| (due.id.clone(), found.keys, true))
         };
-        let Some((message, _)) = self.with(id, |s| back(s)).flatten() else {
+        let Some((message, _, _)) = self.with(id, |s| back(s)).flatten() else {
             return false;
         };
         // Kept after all: what stands there only reads like it.
@@ -507,8 +543,15 @@ impl Worker {
         let mut taken = None;
         let erased = pane.erase(|| {
             self.with(id, |s| {
-                let (_, keys) = back(s).filter(|(now, _)| *now == message)?;
+                let (_, keys, first) = back(s).filter(|(now, _, _)| *now == message)?;
                 taken = s.typed.take();
+                if first
+                    && let Some(typed) = &mut taken
+                    && let Some(mut all) = typed.before_queue.take()
+                {
+                    all.append(&mut typed.texts);
+                    typed.texts = all;
+                }
                 Some(keys)
             })
             .flatten()

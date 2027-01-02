@@ -17,7 +17,7 @@ use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_s
 use serde_json::Value;
 
 use crate::cli::config::{Config, clean_env, home_dir};
-use crate::cli::put_back::{Draft, backspaces, prompt_rows};
+use crate::cli::put_back::{Draft, prompt_rows};
 use crate::cli::util::now_ms;
 
 /// The size the daemon gives a background session's terminal.
@@ -217,6 +217,9 @@ impl Pane {
         if self.keeps_words(waited)? {
             return Ok(Entered::Untyped);
         }
+        if stopped() {
+            return Ok(Entered::Stopped);
+        }
         let before = self.draft();
         let pastes = pastes.iter().filter(|paste| !paste.is_empty());
         let pastes: String = pastes
@@ -258,8 +261,14 @@ impl Pane {
             // prompt would be typed after it.
             // One Backspace takes a long paste, and what the person wrote before
             // it stays.
-            let keys = draft.map(|draft| draft.keys_behind(&text));
-            self.write(&vec![0x7f; keys.unwrap_or_else(|| backspaces(&text))])?;
+            match draft {
+                Some(draft) if draft.can_erase_suffix(&text) => {
+                    self.write(&vec![0x7f; draft.keys_behind(&text)])?;
+                }
+                Some(draft) if !draft.is_empty() => self.kept.store(true, Ordering::SeqCst),
+                None => self.leave(text),
+                _ => {}
+            }
             return Ok(Entered::Stopped);
         }
         self.write(b"\r")?;
@@ -375,6 +384,19 @@ impl Pane {
             }
             None => Ok(false),
         }
+    }
+
+    /// Up at any other prompt recalls history or moves the person's cursor.
+    pub(crate) fn recall_queue(&self) -> bool {
+        let Ok(_typing) = self.typing.try_lock() else {
+            return false;
+        };
+        self.with_screen(|screen| {
+            screen.bracketed_paste()
+                && crate::cli::put_back::offers_queue(screen)
+                && !dialog_has_keys(screen)
+                && self.write(b"\x1b[A").is_ok()
+        }) == Some(true)
     }
 
     /// Presses Escape, unless Claude Code asks about a held message, which
