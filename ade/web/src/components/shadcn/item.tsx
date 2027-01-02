@@ -1,5 +1,4 @@
-import { mergeProps } from '@base-ui/react/merge-props'
-import { useRender } from '@base-ui/react/use-render'
+import { type RenderProp, renderElement } from '@ui-sdk/react/primitive'
 import { cva, type VariantProps } from 'class-variance-authority'
 import type * as React from 'react'
 import { Separator } from '@/components/shadcn/separator'
@@ -7,6 +6,7 @@ import { cn } from '@/lib/utils'
 
 function ItemGroup({ className, ...props }: React.ComponentProps<'div'>) {
   return (
+    // biome-ignore lint/a11y/useSemanticElements: Items can render as links or divs, which are not valid children of a ul.
     <div
       role="list"
       data-slot="item-group"
@@ -61,22 +61,25 @@ function Item({
   size = 'default',
   render,
   ...props
-}: useRender.ComponentProps<'div'> & VariantProps<typeof itemVariants>) {
-  return useRender({
-    defaultTagName: 'div',
-    props: mergeProps<'div'>(
-      {
-        className: cn(itemVariants({ variant, size, className })),
-      },
-      props,
-    ),
-    render,
-    state: {
-      slot: 'item',
-      variant,
-      size,
+}: React.ComponentProps<'div'> & {
+  render?: RenderProp<{
+    slot: string
+    variant: VariantProps<typeof itemVariants>['variant']
+    size: VariantProps<typeof itemVariants>['size']
+  }>
+} & VariantProps<typeof itemVariants>) {
+  return renderElement(
+    'div',
+    {
+      'data-slot': 'item',
+      'data-variant': variant,
+      'data-size': size,
+      className: cn(itemVariants({ variant, size, className })),
+      ...props,
     },
-  })
+    render,
+    { slot: 'item', variant, size },
+  )
 }
 
 const itemMediaVariants = cva(

@@ -1,5 +1,4 @@
-import { mergeProps } from '@base-ui/react/merge-props'
-import { useRender } from '@base-ui/react/use-render'
+import { mergeProps, renderElement } from '@ui-sdk/react/primitive'
 import * as React from 'react'
 import { buttonVariants as shadcnButtonVariants } from '@/components/shadcn/button'
 import { cn } from '@/lib/utils'
@@ -9,7 +8,7 @@ import { cn } from '@/lib/utils'
  * `size`) because console-ui hands it to the worker UIs. It owns no look of
  * its own: every variant paints with the shadcn `buttonVariants`, so a
  * console-ui `Button` and a shadcn `Button` are the same button. `asChild`
- * renders the single child element through Base UI's `useRender`, the way
+ * renders the single child element through UI SDK's `renderElement`, the way
  * the shadcn parts take a `render` element.
  */
 
@@ -95,19 +94,15 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
       asChild && React.isValidElement(children)
         ? (children as React.ReactElement<Record<string, unknown>>)
         : undefined
-    return useRender({
-      defaultTagName: 'button',
-      ref,
+    return renderElement(
+      'button',
+      mergeProps(render ? {} : { type: 'button', children }, props, {
+        ref,
+        className: cn(buttonVariants({ variant, size }), className),
+        'data-slot': 'button',
+      }),
       render,
-      props: mergeProps<'button'>(
-        { className: cn(buttonVariants({ variant, size }), className) },
-        props,
-        {
-          ...(render ? {} : { children }),
-          'data-slot': 'button',
-        } as React.ComponentProps<'button'>,
-      ),
-    })
+    )
   },
 )
 Button.displayName = 'Button'

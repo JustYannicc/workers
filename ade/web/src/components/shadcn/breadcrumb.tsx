@@ -1,6 +1,5 @@
-import { mergeProps } from '@base-ui/react/merge-props'
-import { useRender } from '@base-ui/react/use-render'
 import { ChevronRightIcon, MoreHorizontalIcon } from '@iii-workers/icons'
+import { type RenderProp, renderElement } from '@ui-sdk/react/primitive'
 import type * as React from 'react'
 import { cn } from '@/lib/utils'
 
@@ -42,24 +41,22 @@ function BreadcrumbLink({
   className,
   render,
   ...props
-}: useRender.ComponentProps<'a'>) {
-  return useRender({
-    defaultTagName: 'a',
-    props: mergeProps<'a'>(
-      {
-        className: cn('transition-colors hover:text-foreground', className),
-      },
-      props,
-    ),
-    render,
-    state: {
-      slot: 'breadcrumb-link',
+}: React.ComponentProps<'a'> & { render?: RenderProp<{ slot: string }> }) {
+  return renderElement(
+    'a',
+    {
+      'data-slot': 'breadcrumb-link',
+      className: cn('transition-colors hover:text-foreground', className),
+      ...props,
     },
-  })
+    render,
+    { slot: 'breadcrumb-link' },
+  )
 }
 
 function BreadcrumbPage({ className, ...props }: React.ComponentProps<'span'>) {
   return (
+    // biome-ignore lint/a11y/useSemanticElements lint/a11y/useFocusableInteractive: The current page is an inactive link outside the tab order.
     <span
       data-slot="breadcrumb-page"
       role="link"

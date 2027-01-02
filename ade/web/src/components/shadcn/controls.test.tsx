@@ -3,6 +3,10 @@
 import { act, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, expect, it, vi } from 'vitest'
+import { Button as ConsoleButton } from '../ui/Button'
+import { Badge } from './badge'
+import { BreadcrumbLink } from './breadcrumb'
+import { Item } from './item'
 import { Button } from './button'
 import { Input } from './input'
 import { Separator } from './separator'
@@ -63,4 +67,25 @@ it('preserves native numeric input values and composed input slots', () => {
   )
   expect(container.querySelector('input')?.dataset.slot).toBe('input-group-control')
   expect(new FormData(container.querySelector('form')!).get('limit')).toBe('0')
+})
+
+it('passes slot and variant state to custom renders and composes child handlers', () => {
+  const parent = vi.fn()
+  const child = vi.fn()
+  const container = mount(
+    <>
+      <Badge variant="outline" render={(attrs, state) => <span {...attrs}>{state.variant}</span>} />
+      <Item size="xs" render={(attrs, state) => <div {...attrs}>{state.size}</div>} />
+      <BreadcrumbLink render={<a href="/home">Home</a>} />
+      <ConsoleButton asChild onClick={parent}>
+        <a href="#child" onClick={child}>Link</a>
+      </ConsoleButton>
+    </>,
+  )
+  expect(container.querySelector('[data-slot="badge"]')?.textContent).toBe('outline')
+  expect(container.querySelector('[data-slot="item"][data-size="xs"]')?.textContent).toBe('xs')
+  expect(container.querySelector('a[data-slot="breadcrumb-link"]')?.textContent).toBe('Home')
+  act(() => container.querySelector<HTMLElement>('a[data-slot="button"]')!.click())
+  expect(child).toHaveBeenCalledOnce()
+  expect(parent).toHaveBeenCalledOnce()
 })
