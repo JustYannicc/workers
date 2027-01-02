@@ -25,7 +25,7 @@ impl Kind {
 
     pub(super) fn single_at_launch(&self) -> bool {
         self.pin()
-            .is_some_and(|p| p.by_mode || p.headless.is_some())
+            .is_some_and(|p| p.by_mode || self.headless.is_some())
     }
 
     // A missing default can prevent an ordinary ACP startup. The card
@@ -41,16 +41,16 @@ pub(crate) struct Pinned {
     pub(crate) kind: &'static Kind,
     pub(crate) args: fn(&str, &str) -> Vec<String>,
     pub(crate) by_mode: bool,
-    pub(crate) headless: Option<Headless>,
 }
 
 /// Some profiles must verify the executable before it receives a relay word,
 /// then authenticate the ACP process before it can open a session.
 pub(crate) struct Headless {
-    pub(crate) prefix: &'static [&'static str],
+    pub(crate) args: fn(&[String], &Env) -> Vec<String>,
     pub(crate) version_env: &'static [&'static str],
-    pub(crate) accepts: fn(&str) -> bool,
+    pub(crate) accepts: Option<fn(&str) -> bool>,
     pub(crate) method: &'static str,
+    pub(crate) headless_meta: bool,
 }
 
 impl Headless {
@@ -58,18 +58,13 @@ impl Headless {
         if !env.contains_key(WORD) || env.get(WORD) == entry.env.get(WORD) {
             return None;
         }
-        Kind::of(entry)?.pin()?.headless.as_ref()
-    }
-
-    pub(crate) fn args(&self, args: &[String]) -> Vec<String> {
-        self.prefix
-            .iter()
-            .map(|s| s.to_string())
-            .chain(args.iter().cloned())
-            .collect()
+        Kind::of(entry)?.headless.as_ref()
     }
 
     pub(crate) async fn check_version(&self, spec: &SpawnSpec<'_>) -> Result<(), String> {
+        let Some(accepts) = self.accepts else {
+            return Ok(());
+        };
         let (mut env, _) = process::env_of(spec);
         env.retain(|(key, _)| {
             process::BASE_ENV.contains(&key.as_str()) || self.version_env.contains(&key.as_str())
@@ -83,7 +78,7 @@ impl Headless {
             Duration::from_secs(10),
         )
         .await?;
-        if !(self.accepts)(&version) {
+        if !accepts(&version) {
             return Err(format!(
                 "{} reported an unsupported version for gateway models.",
                 spec.command
@@ -93,17 +88,23 @@ impl Headless {
     }
 
     pub(crate) fn auth(&self, cache: &AgentCache) -> Result<Value, String> {
-        if !cache
-            .auth_methods
-            .iter()
-            .any(|method| method["id"] == self.method)
-        {
+        if !cache.auth_methods.iter().any(|method| {
+            method
+                .get("methodId")
+                .or_else(|| method.get("id"))
+                .and_then(Value::as_str)
+                == Some(self.method)
+        }) {
             return Err(format!(
                 "The agent did not offer {} authentication.",
                 self.method
             ));
         }
-        Ok(json!({"methodId":self.method,"_meta":{"headless":true}}))
+        let mut params = json!({"methodId":self.method});
+        if self.headless_meta {
+            params["_meta"] = json!({"headless":true});
+        }
+        Ok(params)
     }
 }
 

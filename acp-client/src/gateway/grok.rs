@@ -10,6 +10,21 @@ use super::{Model, Speaks, WORD, files};
 
 pub(super) static START: Pinned = Pinned {
     kind: &Kind {
+        headless: Some(Headless {
+            args: |args, _| {
+                let mut launch = vec!["--disable-web-search".into()];
+                launch.extend_from_slice(args);
+                launch
+            },
+            version_env: &[
+                "GROK_HOME",
+                "GROK_DISABLE_AUTOUPDATER",
+                "GROK_XAI_API_BASE_URL",
+            ],
+            accepts: Some(unified),
+            headless_meta: true,
+            method: "xai.api_key",
+        }),
         acp_id: alias,
         ..Kind::isolated(
             "grok",
@@ -19,16 +34,6 @@ pub(super) static START: Pinned = Pinned {
         )
     },
     args: |_, _| Vec::new(),
-    headless: Some(Headless {
-        prefix: &["--disable-web-search"],
-        version_env: &[
-            "GROK_HOME",
-            "GROK_DISABLE_AUTOUPDATER",
-            "GROK_XAI_API_BASE_URL",
-        ],
-        accepts: unified,
-        method: "xai.api_key",
-    }),
     by_mode: false,
 };
 
@@ -153,7 +158,7 @@ mod tests {
         let env = Env::from([(WORD.into(), "example-only".into())]);
         let start = Headless::of(&entry, &env).unwrap();
         assert_eq!(
-            start.args(&entry.args),
+            (start.args)(&entry.args, &env),
             ["--disable-web-search", "agent", "stdio"]
         );
         let mut cache = AgentCache::new("");

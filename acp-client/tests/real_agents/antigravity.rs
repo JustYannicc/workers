@@ -17,8 +17,9 @@ pub(super) fn command(body: &Value, dir: &Path) -> Value {
         names.contains(&"run_command"),
         "Antigravity tools {names:?}"
     );
+    let command = format!(r#"{MAKE} && printf '%s' "$HOME" > command-home.txt"#);
     json!({"functionCall":{"name":"run_command","args":{
-        "CommandLine":MAKE,"Cwd":dir,"SafeToAutoRun":true,"WaitMsBeforeAsync":5000,
+        "CommandLine":command,"Cwd":dir,"SafeToAutoRun":true,"WaitMsBeforeAsync":5000,
         "Description":"Write a marker"
     }}})
 }
@@ -114,6 +115,9 @@ async fn gemini_without_an_account() {
         }
         if turn == "marker" {
             assert!(made(s.folder.path()));
+            let seen = std::fs::read_to_string(s.folder.path().join("command-home.txt")).unwrap();
+            assert_eq!(seen, std::env::var("HOME").unwrap());
+            println!("Antigravity's command kept the caller's HOME");
             assert!(
                 main.iter()
                     .any(|b| b["contents"].to_string().contains("functionResponse"))

@@ -25,6 +25,13 @@ pub enum Wire {
     V2,
 }
 
+pub(crate) fn login_method(wire: Wire) -> &'static str {
+    match wire {
+        Wire::V1 => "authenticate",
+        Wire::V2 => "auth/login",
+    }
+}
+
 /// The version a new process is offered: 2 when the entry wants it
 /// (`protocol`) and its agent has not `refused` it.
 pub fn offer(protocol: u8, refused: bool) -> Wire {

@@ -772,10 +772,7 @@ async fn by_link(
         s.other_ways = other_ways;
     });
     let process = held.agent.as_mut().expect("the process started");
-    let login = match process.rpc.wire() {
-        Wire::V1 => "authenticate",
-        Wire::V2 => "auth/login",
-    };
+    let login = wire::login_method(process.rpc.wire());
     let dropped = process.rpc.dropped_frames();
     let rpc = &process.rpc;
     held.unanswered = true;

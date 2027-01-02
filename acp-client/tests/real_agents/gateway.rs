@@ -146,7 +146,13 @@ async fn serve(listener: TcpListener, state: Shared) {
 
 async fn boot(agent: &str, url: String, idle: Option<Duration>) -> Real {
     let folders = tempfile::tempdir().unwrap();
-    let entry = if let Some(profile) = profiles::entry(agent) {
+    let entry = if let Some(mut profile) = profiles::entry(agent) {
+        if agent == "antigravity" {
+            // The ordinary sign-in probe has its own empty directory. Only
+            // the gateway processes are under test for access to ~/.gemini.
+            profile["env"] = json!({"GEMINI_HOME":folders.path().join("ordinary"),
+                "AGY_CLI_DISABLE_AUTO_UPDATE":"true","BROWSER":"false"});
+        }
         profile
     } else if agent == "kilo" {
         kilo_entry()

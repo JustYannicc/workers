@@ -986,8 +986,10 @@ impl Turn {
             self.save().await;
         }
         let headless = Headless::of(&self.entry, &env);
-        let mut args =
-            headless.map_or_else(|| self.entry.args.clone(), |s| s.args(&self.entry.args));
+        let mut args = headless.map_or_else(
+            || self.entry.args.clone(),
+            |s| (s.args)(&self.entry.args, &env),
+        );
         if let Some(ask) = self.asking_now() {
             args.extend(ask.args.iter().map(|s| s.to_string()));
             if let Some(variable) = ask.variable {
@@ -1219,14 +1221,8 @@ impl Turn {
         values.absorb_initialize(&init);
         if let Some(start) = headless {
             let params = start.auth(&values).map_err(Failure::Other)?;
-            self.call(process, "authenticate", params).await?;
-        } else if self.profile_model.is_some()
-            && let Some(profile) = Profile::of(&self.entry)
-            && let Some((method, params)) = profile
-                .login(&values, process.rpc.wire())
-                .map_err(Failure::Other)?
-        {
-            self.call(process, method, params).await?;
+            self.call(process, wire::login_method(process.rpc.wire()), params)
+                .await?;
         }
         let v2 = process.rpc.wire() == Wire::V2;
         if !direct || self.manager.app_server_of(&self.entry).is_some() {

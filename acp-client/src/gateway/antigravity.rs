@@ -1,18 +1,36 @@
 //! Antigravity selects from its own catalog. A gateway cannot add names to it.
 use std::path::Path;
 
-use serde_json::{Value, json};
+use serde_json::json;
 
-use super::profile::{Env, Kind, program};
+use super::profile::{Catalog, Env, Headless, Kind, program};
 use super::{Model, WORD, files};
-use crate::cache::AgentCache;
-use crate::wire::Wire;
 
 /// Antigravity 1.6.7 uses this model for a separate request alongside a turn.
 pub(super) const SIDE: &str = "gemini-3.1-flash-lite";
 
 pub(super) static PROFILE: Kind = Kind {
     gemini: true,
+    catalog: Some(Catalog {
+        side: SIDE,
+        distinct: distinct_models,
+    }),
+    headless: Some(Headless {
+        args: |args, env| {
+            let mut launch = args.to_vec();
+            launch.extend([
+                "--gemini-dir".into(),
+                env["GEMINI_HOME"].clone(),
+                "--app-data-dir".into(),
+                "antigravity-cli".into(),
+            ]);
+            launch
+        },
+        version_env: &[],
+        accepts: None,
+        method: "gemini-api-key",
+        headless_meta: false,
+    }),
     ..Kind::isolated(
         "antigravity",
         |entry| program(entry, "agy") && entry.args == ["acp"],
@@ -20,32 +38,6 @@ pub(super) static PROFILE: Kind = Kind {
         launch,
     )
 };
-
-impl Kind {
-    pub(crate) fn antigravity(&self) -> bool {
-        self.name == PROFILE.name
-    }
-}
-
-/// Only for the disposable probe and the gateway session. Never fall back
-/// to an account login when the installed agent lacks key authentication.
-pub(super) fn login(cache: &AgentCache, wire: Wire) -> Result<(&'static str, Value), String> {
-    const KEY: &str = "gemini-api-key";
-    let offered = cache.auth_methods.iter().any(|m| {
-        m.get("methodId")
-            .or_else(|| m.get("id"))
-            .and_then(Value::as_str)
-            == Some(KEY)
-    });
-    if !offered {
-        return Err("Antigravity did not offer Gemini API key authentication.".into());
-    }
-    let method = match wire {
-        Wire::V1 => "authenticate",
-        Wire::V2 => "auth/login",
-    };
-    Ok((method, json!({"methodId":KEY})))
-}
 
 fn prepare(home: &Path, env: &Env, _: &str, models: &[Model]) -> Result<Vec<Model>, String> {
     let models: Vec<_> = models
@@ -80,17 +72,7 @@ fn launch(env: &mut Env, root: String, _: &Model, url: &str) {
             .iter()
             .any(|prefix| name.starts_with(prefix))
     });
-    env.insert("HOME".into(), root.clone());
-    env.insert("USERPROFILE".into(), root.clone());
-    for (key, folder) in [
-        ("GEMINI_HOME", ".gemini"),
-        ("XDG_CONFIG_HOME", ".config"),
-        ("XDG_CACHE_HOME", ".cache"),
-        ("XDG_STATE_HOME", ".local/state"),
-        ("XDG_DATA_HOME", ".local/share"),
-    ] {
-        env.insert(key.into(), format!("{root}/{folder}"));
-    }
+    env.insert("GEMINI_HOME".into(), format!("{root}/.gemini"));
     env.insert("GEMINI_API_KEY".into(), word);
     env.insert("GOOGLE_GEMINI_BASE_URL".into(), url.into());
     env.insert("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "true".into());
@@ -103,7 +85,7 @@ fn launch(env: &mut Env, root: String, _: &Model, url: &str) {
 
 /// Older ACP lists also encode effort in model IDs. Collapse an alias only
 /// when both sides explicitly offer that level on the base model.
-pub(super) fn distinct_models(list: &mut Vec<Model>) {
+fn distinct_models(list: &mut Vec<Model>) {
     let aliases: std::collections::HashSet<_> = list
         .iter()
         .flat_map(|m| {

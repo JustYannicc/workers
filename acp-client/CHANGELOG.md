@@ -13,7 +13,7 @@ Chat harness of the [provider-claude-code](https://github.com/iii-hq/workers/tre
 - **Kimi Code can use gateway models** in chats on Full.
 - **Mistral Vibe can use gateway models** on Manual, Auto and Full.
 - **Gemini CLI can use gateway models** in chats on Full.
-- **Antigravity can use Gemini models from a gateway** on Full without a Google account, when both list the same model ID.
+- **Antigravity can use Gemini models from a gateway** on Full without a Google account, when both list the same model ID. Commands keep your home directory.
 - **Deleting a chat removes its gateway folders** after the agent stops. Shared profiles stay in place.
 - **Cline can use gateway models** on Manual, Auto and Full, in a separate profile.
 - **Qwen Code, Mistral Vibe and Cline follow Manual and Auto** with their own models too. Each must confirm its asking mode before every message. Cline also keeps a picked `plan`.

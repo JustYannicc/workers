@@ -25,6 +25,8 @@ pub(super) static PROFILE: super::profile::Kind = super::profile::Kind {
     access: super::profile::Access::Any,
     per_chat: false,
     gemini: false,
+    headless: None,
+    catalog: None,
 };
 
 fn provider(speaks: Speaks) -> &'static str {

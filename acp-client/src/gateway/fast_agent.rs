@@ -20,6 +20,8 @@ pub(super) static START: Pinned = Pinned {
         access: Access::Full,
         per_chat: true,
         gemini: false,
+        headless: None,
+        catalog: None,
         acp_id: alias,
     },
     args: |home, id| {
@@ -34,7 +36,6 @@ pub(super) static START: Pinned = Pinned {
             id.into(),
         ]
     },
-    headless: None,
     by_mode: true,
 };
 

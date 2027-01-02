@@ -668,7 +668,7 @@ impl Manager {
             && (matches!(cache.status, ProbeStatus::Ready | ProbeStatus::SignIn)
                 || kind.temporary_probe && cache.protocol_version.is_some()
                 || kind.supplies_card()
-                || kind.antigravity() && cache.status != ProbeStatus::Install)
+                || kind.catalog.is_some() && cache.status != ProbeStatus::Install)
             && let Some(offer) = self.offer(&entry, true).await
         {
             profile_models = offer

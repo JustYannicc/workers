@@ -59,6 +59,12 @@ pub(crate) fn program(entry: &AgentEntry, name: &str) -> bool {
         == name
 }
 
+/// A profile that can select only from its own ACP list after opening a session.
+pub(crate) struct Catalog {
+    pub(super) side: &'static str,
+    pub(super) distinct: fn(&mut Vec<Model>),
+}
+
 pub(crate) struct Kind {
     pub(crate) name: &'static str,
     pub(super) matches: fn(&AgentEntry) -> bool,
@@ -76,6 +82,8 @@ pub(crate) struct Kind {
     /// Start a new process with this chat's settings on a model change.
     pub(super) per_chat: bool,
     pub(super) gemini: bool,
+    pub(super) headless: Option<Headless>,
+    pub(crate) catalog: Option<Catalog>,
 }
 
 const PROFILES: &[&Kind] = &[
@@ -122,6 +130,8 @@ impl Kind {
             access: Access::Full,
             per_chat: true,
             gemini: false,
+            headless: None,
+            catalog: None,
         }
     }
 
@@ -136,18 +146,8 @@ impl Kind {
         }
     }
 
-    pub(crate) fn login(
-        &self,
-        cache: &AgentCache,
-        wire: crate::wire::Wire,
-    ) -> Result<Option<(&'static str, serde_json::Value)>, String> {
-        self.antigravity()
-            .then(|| super::antigravity::login(cache, wire))
-            .transpose()
-    }
-
     pub(crate) fn confirm_effort(&self) -> bool {
-        self.name == goose::PROFILE.name || self.pin().is_some() || self.antigravity()
+        self.name == goose::PROFILE.name || self.pin().is_some() || self.catalog.is_some()
     }
 
     fn root(&self, options: &ManagerOptions) -> PathBuf {
@@ -273,11 +273,14 @@ impl Offer {
             return Ok(None);
         };
         let pass = if kind.gemini {
-            let side = super::antigravity::SIDE;
-            let needs_side = kind.antigravity() && models.iter().any(|m| m.id == side);
+            let side = kind
+                .catalog
+                .as_ref()
+                .map(|c| c.side)
+                .filter(|side| models.iter().any(|m| m.id == *side));
             self.relay.issue(Some(super::relay::Gemini {
                 model: Arc::from(model.id.as_str()),
-                side: needs_side.then_some(side),
+                side,
             }))?
         } else {
             self.relay.pass()?
@@ -388,7 +391,7 @@ impl Offer {
                 .expect("the selected provider has a model");
             // Antigravity starts on its own default. The turn sets the
             // selected model and checks it again before the prompt.
-            let connected = kind.antigravity()
+            let connected = kind.catalog.is_some()
                 || handed.fixed.as_ref().map_or_else(
                     || selected(&cache, kind.provider(first.speaks), &(kind.acp_id)(first)),
                     |fixed| fixed.confirmed(&cache),
@@ -423,10 +426,9 @@ impl Offer {
                     omitted += 1;
                 }
             }
-            if kind.antigravity() {
-                super::antigravity::distinct_models(&mut listed);
-            }
-            if omitted > 0 && !kind.antigravity() {
+            if let Some(catalog) = &kind.catalog {
+                (catalog.distinct)(&mut listed);
+            } else if omitted > 0 {
                 tracing::warn!(
                     omitted,
                     ?speaks,
@@ -435,5 +437,39 @@ impl Offer {
             }
         }
         listed
+    }
+}
+
+// Commands run by any of these agents must still find the person's settings.
+#[test]
+fn gateway_launchers_leave_the_callers_home_and_caches_alone() {
+    let names = [
+        "HOME",
+        "USERPROFILE",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_STATE_HOME",
+        "XDG_RUNTIME_DIR",
+    ];
+    for kind in profiles() {
+        for populated in [false, true] {
+            let mut env = Env::from([(WORD.into(), "fixture-only".into())]);
+            if populated {
+                for key in names {
+                    env.insert(key.into(), format!("original-{key}"));
+                }
+            }
+            let before = env.clone();
+            (kind.launch)(
+                &mut env,
+                "chat-folder".into(),
+                &example(),
+                "http://127.0.0.1:9",
+            );
+            for key in names {
+                assert_eq!(env.get(key), before.get(key), "{} changed {key}", kind.name);
+            }
+        }
     }
 }

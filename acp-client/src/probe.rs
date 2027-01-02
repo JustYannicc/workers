@@ -135,7 +135,7 @@ async fn run(
     cache: &mut AgentCache,
 ) -> (ProbeStatus, Option<String>) {
     let start = Headless::of(entry, env);
-    let args = start.map(|s| s.args(&entry.args));
+    let args = start.map(|s| (s.args)(&entry.args, env));
     let spec = SpawnSpec {
         command: &entry.command,
         args: args.as_deref().unwrap_or(&entry.args),
@@ -254,13 +254,13 @@ async fn talk(
     let profile = crate::gateway::profile::Kind::of(entry).filter(|_| gateway_profile);
     if let Some(start) = Headless::of(entry, spec.env) {
         let params = start.auth(cache).map_err(Failure::Other)?;
-        call(agent, "authenticate", params, timings.auth_status).await?;
-    } else if let Some(kind) = profile
-        && let Some((method, params)) = kind
-            .login(cache, agent.rpc.wire())
-            .map_err(Failure::Other)?
-    {
-        call(agent, method, params, timings.auth_status).await?;
+        call(
+            agent,
+            wire::login_method(agent.rpc.wire()),
+            params,
+            timings.auth_status,
+        )
+        .await?;
     }
     let asked = cache.caps.auth_status;
     if asked {
@@ -330,7 +330,7 @@ async fn talk(
         cache,
         session_id,
         timings.close,
-        goose_profile || separate || profile.is_some_and(|p| p.antigravity()),
+        goose_profile || separate || profile.is_some_and(|p| p.catalog.is_some()),
     )
     .await;
 

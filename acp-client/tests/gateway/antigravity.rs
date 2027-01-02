@@ -21,13 +21,18 @@ fn session(current: &str) -> Value {
 async fn start_agy(key: bool) -> (tempfile::TempDir, Started) {
     let (folder, mut entry) = as_program("agy");
     entry["args"] = json!(["acp"]);
-    entry["env"] = json!({"GEMINI_HOME":folder.path(),"AGY_LLM_GATEWAY_URL":"ordinary"});
+    entry["env"] = json!({
+        "HOME":folder.path(),"USERPROFILE":folder.path(),"GEMINI_HOME":folder.path(),
+        "XDG_CONFIG_HOME":"original-config","XDG_CACHE_HOME":"original-cache",
+        "XDG_STATE_HOME":"original-state","XDG_DATA_HOME":"original-data",
+        "AGY_LLM_GATEWAY_URL":"ordinary"
+    });
     let methods = if key {
         json!([{"id":"gemini-api-key"}])
     } else {
         json!([{"id":"oauth-personal"}])
     };
-    let script = json!({"answers":{
+    let script = json!({"log_args":true,"answers":{
         "initialize":{"result":{"protocolVersion":1,"agentCapabilities":{},"authMethods":methods,
             "agentInfo":{"name":"agy","version":"1.6.7"}}},
         "authenticate":{"result":{}},
@@ -47,7 +52,26 @@ async fn start_agy(key: bool) -> (tempfile::TempDir, Started) {
 
 #[tokio::test]
 async fn only_exact_gemini_names_and_reported_efforts_reach_the_picker() {
-    let (_dir, s) = start_agy(true).await;
+    let (dir, s) = start_agy(true).await;
+    let launches: Vec<_> = s
+        .agent
+        .log()
+        .into_iter()
+        .filter_map(|f| f.get("args").cloned())
+        .collect();
+    assert_eq!(launches[0], json!(["acp"]));
+    let envs = s.agent.envs();
+    let probe = &envs[1]["GEMINI_HOME"];
+    assert_eq!(
+        launches[1],
+        json!([
+            "acp",
+            "--gemini-dir",
+            probe,
+            "--app-data-dir",
+            "antigravity-cli"
+        ])
+    );
     let list = s.manager.models("fake").await.unwrap();
     let rows: Vec<_> = list["models"]
         .as_array()
@@ -86,6 +110,28 @@ async fn only_exact_gemini_names_and_reported_efforts_reach_the_picker() {
         let env = s.agent.envs().pop().unwrap();
         let home = Path::new(env["GEMINI_HOME"].as_str().unwrap());
         assert!(home.starts_with(s.uploads.path()));
+        assert_eq!(env["HOME"], json!(dir.path()));
+        assert_eq!(env["USERPROFILE"], json!(dir.path()));
+        assert_eq!(env["XDG_CONFIG_HOME"], "original-config");
+        assert_eq!(env["XDG_CACHE_HOME"], "original-cache");
+        assert_eq!(env["XDG_STATE_HOME"], "original-state");
+        assert_eq!(env["XDG_DATA_HOME"], "original-data");
+        let args = s
+            .log()
+            .into_iter()
+            .rev()
+            .find_map(|f| f.get("args").cloned())
+            .unwrap();
+        assert_eq!(
+            args,
+            json!([
+                "acp",
+                "--gemini-dir",
+                home,
+                "--app-data-dir",
+                "antigravity-cli"
+            ])
+        );
         assert!(env.get("AGY_LLM_GATEWAY_URL").is_none());
         assert_eq!(env["AGY_CLI_DISABLE_AUTO_UPDATE"], "true");
         assert_eq!(env["OTEL_SDK_DISABLED"], "true");
@@ -109,7 +155,7 @@ async fn only_exact_gemini_names_and_reported_efforts_reach_the_picker() {
     assert!(
         login
             .iter()
-            .all(|f| f["params"]["methodId"] == "gemini-api-key")
+            .all(|f| f["params"] == json!({"methodId":"gemini-api-key"}))
     );
     assert_eq!(
         log.iter()
