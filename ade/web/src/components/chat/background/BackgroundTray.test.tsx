@@ -98,6 +98,24 @@ describe('BackgroundTray', () => {
     )
   })
 
+  it('focuses the first item when the tray starts open', async () => {
+    await act(async () =>
+      root.render(
+        <BackgroundTray
+          defaultOpen
+          items={[item(), monitor]}
+          now={NOW}
+          onOpen={vi.fn()}
+          onStop={vi.fn()}
+          stopError={none}
+        />,
+      ),
+    )
+    expect(document.activeElement).toBe(
+      document.querySelector('[data-background-row="b1"] button'),
+    )
+  })
+
   it('opens the list above it, and a row opens its output', async () => {
     const onOpen = vi.fn()
     await act(() =>

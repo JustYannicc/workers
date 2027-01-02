@@ -1,5 +1,5 @@
 import { ChevronUp, LoaderCircle, Square } from '@iii-workers/icons'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   Popover,
   PopoverContent,
@@ -82,6 +82,15 @@ export function BackgroundTray({
 }: BackgroundTrayProps) {
   const [open, setOpen] = useState(defaultOpen)
   const phone = useMediaQuery(MOBILE_LAYOUT_QUERY)
+  const panel = useRef<HTMLDivElement>(null)
+  // A popover already open on mount skips UI SDK's trigger focus pass.
+  useEffect(() => {
+    if (defaultOpen) {
+      panel.current
+        ?.querySelector<HTMLButtonElement>('[data-background-row] button')
+        ?.focus({ preventScroll: true })
+    }
+  }, [defaultOpen])
   const running = items.some(isLive)
   if (!running && !open) return null
 
@@ -167,6 +176,7 @@ export function BackgroundTray({
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger render={row} />
         <PopoverContent
+          ref={panel}
           side="top"
           align="start"
           sideOffset={6}
