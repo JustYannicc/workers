@@ -135,9 +135,12 @@ async fn recording_upstream(
     let addr = listener.local_addr().unwrap();
     let bodies = Arc::new(std::sync::Mutex::new(Vec::new()));
     let seen = bodies.clone();
+    let generations = Arc::new(AtomicUsize::new(0));
+    let counted = generations.clone();
     let handle = tokio::spawn(async move {
         while let Ok((mut sock, _)) = listener.accept().await {
             let seen = seen.clone();
+            let counted = counted.clone();
             tokio::spawn(async move {
                 let mut raw = Vec::new();
                 let mut chunk = [0u8; 8192];
@@ -169,6 +172,7 @@ async fn recording_upstream(
                         json!({ "data": rows })
                     )
                 } else {
+                    counted.fetch_add(1, Ordering::SeqCst);
                     seen.lock()
                         .unwrap()
                         .push(serde_json::from_str(&body).expect("a JSON body"));
@@ -180,7 +184,12 @@ async fn recording_upstream(
         }
     });
     let url = format!("http://{addr}{endpoint}");
-    (StubUpstream { url, handle }, bodies)
+    let stub = StubUpstream {
+        url,
+        generations,
+        handle,
+    };
+    (stub, bodies)
 }
 
 // ── boot + config ───────────────────────────────────────────────────────────
