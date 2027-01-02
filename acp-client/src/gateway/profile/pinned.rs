@@ -1,7 +1,11 @@
-use super::{AgentCache, Kind, PINNED};
+use super::{AgentCache, AgentEntry, Env, Kind, PINNED, WORD};
 #[cfg(test)]
 use super::{Model, Speaks};
+use crate::process::{self, SpawnSpec};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::path::Path;
+use std::time::Duration;
 
 impl Kind {
     pub(super) fn pin(&self) -> Option<&'static Pinned> {
@@ -20,7 +24,8 @@ impl Kind {
     }
 
     pub(super) fn single_at_launch(&self) -> bool {
-        self.supplies_card() || self.name == super::super::grok::START.kind.name
+        self.pin()
+            .is_some_and(|p| p.by_mode || p.headless.is_some())
     }
 
     // A missing default can prevent an ordinary ACP startup. The card
@@ -36,6 +41,70 @@ pub(crate) struct Pinned {
     pub(crate) kind: &'static Kind,
     pub(crate) args: fn(&str, &str) -> Vec<String>,
     pub(crate) by_mode: bool,
+    pub(crate) headless: Option<Headless>,
+}
+
+/// Some profiles must verify the executable before it receives a relay word,
+/// then authenticate the ACP process before it can open a session.
+pub(crate) struct Headless {
+    pub(crate) prefix: &'static [&'static str],
+    pub(crate) version_env: &'static [&'static str],
+    pub(crate) accepts: fn(&str) -> bool,
+    pub(crate) method: &'static str,
+}
+
+impl Headless {
+    pub(crate) fn of(entry: &AgentEntry, env: &Env) -> Option<&'static Self> {
+        if !env.contains_key(WORD) || env.get(WORD) == entry.env.get(WORD) {
+            return None;
+        }
+        Kind::of(entry)?.pin()?.headless.as_ref()
+    }
+
+    pub(crate) fn args(&self, args: &[String]) -> Vec<String> {
+        self.prefix
+            .iter()
+            .map(|s| s.to_string())
+            .chain(args.iter().cloned())
+            .collect()
+    }
+
+    pub(crate) async fn check_version(&self, spec: &SpawnSpec<'_>) -> Result<(), String> {
+        let (mut env, _) = process::env_of(spec);
+        env.retain(|(key, _)| {
+            process::BASE_ENV.contains(&key.as_str()) || self.version_env.contains(&key.as_str())
+        });
+        let version = process::read_whole(
+            Path::new(spec.command),
+            &["--version"],
+            &env,
+            spec.cwd,
+            4096,
+            Duration::from_secs(10),
+        )
+        .await?;
+        if !(self.accepts)(&version) {
+            return Err(format!(
+                "{} reported an unsupported version for gateway models.",
+                spec.command
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn auth(&self, cache: &AgentCache) -> Result<Value, String> {
+        if !cache
+            .auth_methods
+            .iter()
+            .any(|method| method["id"] == self.method)
+        {
+            return Err(format!(
+                "The agent did not offer {} authentication.",
+                self.method
+            ));
+        }
+        Ok(json!({"methodId":self.method,"_meta":{"headless":true}}))
+    }
 }
 
 pub(crate) struct Fixed {
@@ -76,7 +145,6 @@ pub(crate) fn example() -> Model {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn a_fallback_and_an_unlisted_model_are_not_confirmation() {

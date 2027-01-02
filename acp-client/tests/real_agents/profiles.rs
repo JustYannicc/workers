@@ -1,5 +1,8 @@
 //! Real agents in their own gateway homes. Run only the selected profile.
+#[path = "picture.rs"]
+mod picture;
 use super::*;
+use picture::user_picture;
 
 const PIXEL: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
@@ -182,7 +185,17 @@ async fn gateway_profile() {
                 (requested && streams::has_tools(b)).then_some(b)
             })
             .unwrap_or_else(|| panic!("{agent} did not ask {id} at {path} on {turn}"));
-        if picture {
+        if picture && agent == "grok" {
+            let sent = posts
+                .iter()
+                .filter(|(at, b)| at == path && b["model"] == id)
+                .any(|(_, b)| user_picture(b) && (id == "chat" || streams::has_tools(b)));
+            eprintln!(
+                "Grok {turn} user image={sent}, original bytes={}",
+                body.to_string().contains(PIXEL)
+            );
+            assert_eq!(sent, vision && id == "pictures/one", "{agent} {id} {turn}");
+        } else if picture {
             // omp enlarges a picture this small, so its data is another one.
             let sent = if agent == "omp" { "data:image/" } else { PIXEL };
             assert_eq!(

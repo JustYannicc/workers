@@ -25,6 +25,7 @@ static PROFILE: Kind = Kind {
 pub(super) static START: Pinned = Pinned {
     kind: &PROFILE,
     args: |_, id| vec!["--model".into(), id.into()],
+    headless: None,
     by_mode: false,
 };
 

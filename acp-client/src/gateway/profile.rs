@@ -9,10 +9,10 @@ pub(crate) use cleanup::forget;
 mod picker;
 mod pinned;
 pub(crate) use picker::append;
-pub(crate) use pinned::Fixed;
 pub(super) use pinned::Pinned;
 #[cfg(test)]
 pub(super) use pinned::example;
+pub(crate) use pinned::{Fixed, Headless};
 use sha2::{Digest, Sha256};
 
 use super::{Handed, Model, Offer, PROVIDER, Speaks, WORD, copilot, fast_agent, fx, goose, omp};
@@ -358,9 +358,6 @@ impl Offer {
                     }
                 };
             let mut launch = entry.clone();
-            if super::grok::matches(entry) {
-                super::grok::disable_search(&mut launch.args);
-            }
             if let Some(fixed) = &handed.fixed {
                 launch.args.extend_from_slice(&fixed.args);
             }

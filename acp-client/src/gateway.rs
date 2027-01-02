@@ -32,7 +32,7 @@ pub mod fixture;
 pub(crate) mod fx;
 mod gemini;
 mod goose;
-pub(crate) mod grok;
+mod grok;
 mod kilo;
 mod kimi;
 mod omp;

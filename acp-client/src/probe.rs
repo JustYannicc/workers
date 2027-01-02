@@ -17,7 +17,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 use crate::cache::{AgentCache, ProbeStatus};
 use crate::config::AgentEntry;
 use crate::elicitation;
-use crate::gateway::grok;
+use crate::gateway::profile::Headless;
 use crate::model_lists::open_models;
 use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
 use crate::route::Route;
@@ -134,9 +134,11 @@ async fn run(
     cwd: &Path,
     cache: &mut AgentCache,
 ) -> (ProbeStatus, Option<String>) {
+    let start = Headless::of(entry, env);
+    let args = start.map(|s| s.args(&entry.args));
     let spec = SpawnSpec {
         command: &entry.command,
-        args: &entry.args,
+        args: args.as_deref().unwrap_or(&entry.args),
         env,
         engine_url,
         iii_env,
@@ -150,8 +152,8 @@ async fn run(
     if let Some(missing) = route.blocked() {
         return install(missing);
     }
-    if grok::probing(entry, &spec)
-        && let Err(why) = grok::check_version(&spec).await
+    if let Some(start) = start
+        && let Err(why) = start.check_version(&spec).await
     {
         return install(&why);
     }
@@ -247,8 +249,8 @@ async fn talk(
     let params = wire::initialize_params(offer);
     let init = call(agent, "initialize", params, timings.initialize).await?;
     cache.absorb_initialize(&init);
-    if grok::probing(entry, spec) {
-        let params = grok::auth(cache).map_err(Failure::Other)?;
+    if let Some(start) = Headless::of(entry, spec.env) {
+        let params = start.auth(cache).map_err(Failure::Other)?;
         call(agent, "authenticate", params, timings.auth_status).await?;
     }
     let asked = cache.caps.auth_status;

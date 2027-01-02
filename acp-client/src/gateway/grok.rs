@@ -1,40 +1,36 @@
 //! Grok Build's unified CLI reads custom models from GROK_HOME. Its headless
 //! authentication uses a process variable even with a custom inference URL.
 use std::path::Path;
-use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use super::profile::{Env, Kind, Pinned, program};
+use super::profile::{Env, Headless, Kind, Pinned, program};
 use super::{Model, Speaks, WORD, files};
-use crate::cache::AgentCache;
-use crate::config::AgentEntry;
-use crate::process::{self, SpawnSpec};
 
 pub(super) static START: Pinned = Pinned {
     kind: &Kind {
         acp_id: alias,
-        ..Kind::isolated("grok", matches, prepare, launch)
+        ..Kind::isolated(
+            "grok",
+            |entry| program(entry, "grok") && entry.args == ["agent", "stdio"],
+            prepare,
+            launch,
+        )
     },
     args: |_, _| Vec::new(),
+    headless: Some(Headless {
+        prefix: &["--disable-web-search"],
+        version_env: &[
+            "GROK_HOME",
+            "GROK_DISABLE_AUTOUPDATER",
+            "GROK_XAI_API_BASE_URL",
+        ],
+        accepts: unified,
+        method: "xai.api_key",
+    }),
     by_mode: false,
 };
-
-pub(crate) fn matches(entry: &AgentEntry) -> bool {
-    program(entry, "grok") && entry.args == ["agent", "stdio"]
-}
-
-// This is a global option, before the ACP subcommands.
-pub(crate) fn disable_search(args: &mut Vec<String>) {
-    args.insert(0, "--disable-web-search".into());
-}
-
-pub(crate) fn probing(entry: &AgentEntry, spec: &SpawnSpec<'_>) -> bool {
-    program(entry, "grok")
-        && spec.env.contains_key(WORD)
-        && spec.env.get(WORD) != entry.env.get(WORD)
-}
 
 fn unified(output: &str) -> bool {
     let mut fields = output.split_whitespace();
@@ -49,34 +45,6 @@ fn unified(output: &str) -> bool {
         && parts.next().is_some_and(|v| v.parse::<u32>().is_ok())
         && parts.next().is_some_and(|v| v.parse::<u32>().is_ok())
         && parts.next().is_none()
-}
-
-/// Check the same command in the same directory on the same PATH before
-/// handing it either variable containing the word. A replacement after a
-/// successful probe must pass the check again at chat startup.
-pub(crate) async fn check_version(spec: &SpawnSpec<'_>) -> Result<(), String> {
-    let (mut env, _) = process::env_of(spec);
-    env.retain(|(name, _)| process::BASE_ENV.contains(&name.as_str()) || name.starts_with("GROK_"));
-    let output = process::read_whole(
-        Path::new(spec.command),
-        &["--version"],
-        &env,
-        spec.cwd,
-        4096,
-        Duration::from_secs(10),
-    )
-    .await?;
-    if !unified(&output) {
-        return Err("Gateway models require Grok Build 2.x.".into());
-    }
-    Ok(())
-}
-
-pub(crate) fn auth(cache: &AgentCache) -> Result<Value, String> {
-    if !cache.auth_methods.iter().any(|m| m["id"] == "xai.api_key") {
-        return Err("Grok Build did not offer headless API key authentication.".into());
-    }
-    Ok(json!({"methodId":"xai.api_key","_meta":{"headless":true}}))
 }
 
 // allowed_models accepts globs. Keep arbitrary gateway IDs out of those
@@ -100,6 +68,8 @@ fn launch(env: &mut Env, home: String, model: &Model, url: &str) {
         "GROK_MEMORY",
         "GROK_SUBAGENTS",
         "GROK_PROMPT_SUGGESTIONS",
+        "GROK_TURN_SUMMARY",
+        "GROK_TITLE_REFRESH",
     ] {
         env.insert(key.into(), "0".into());
     }
@@ -129,7 +99,7 @@ fn prepare(home: &Path, env: &Env, url: &str, models: &[Model]) -> Result<Vec<Mo
         definitions[&id] = json!({
             "model": model.id, "name": model.name, "env_key": WORD,
             "api_backend": api, "base_url": format!("{url}/v1"),
-            "context_window": model.window, "max_completion_tokens": room,
+            "context_window": model.window, "max_completion_tokens": room, "vision": model.sees,
             "supports_backend_search": false, "supports_reasoning_effort": false,
             "max_retries": 0
         });
@@ -160,6 +130,8 @@ fn prepare(home: &Path, env: &Env, url: &str, models: &[Model]) -> Result<Vec<Mo
 mod tests {
     use super::super::profile::example;
     use super::*;
+    use crate::cache::AgentCache;
+    use serde_json::Value;
 
     #[test]
     fn only_the_unified_cli_can_use_the_gateway() {
@@ -174,11 +146,21 @@ mod tests {
         ] {
             assert!(!unified(version));
         }
+        let entry =
+            crate::config::check_agent("grok", &json!({"command":"grok","args":["agent","stdio"]}))
+                .unwrap();
+        assert!(Headless::of(&entry, &entry.env).is_none());
+        let env = Env::from([(WORD.into(), "example-only".into())]);
+        let start = Headless::of(&entry, &env).unwrap();
+        assert_eq!(
+            start.args(&entry.args),
+            ["--disable-web-search", "agent", "stdio"]
+        );
         let mut cache = AgentCache::new("");
-        assert!(auth(&cache).is_err());
+        assert!(start.auth(&cache).is_err());
         cache.auth_methods.push(json!({"id":"xai.api_key"}));
         assert_eq!(
-            auth(&cache).unwrap(),
+            start.auth(&cache).unwrap(),
             json!({"methodId":"xai.api_key","_meta":{"headless":true}})
         );
     }
@@ -194,6 +176,7 @@ mod tests {
         let input = [Speaks::Responses, Speaks::Messages, Speaks::Chat].map(|speaks| Model {
             id: format!("maker/{speaks:?}.*"),
             speaks,
+            sees: speaks == Speaks::Chat,
             ..example()
         });
         let rows = prepare(home.path(), &env, url, &input).unwrap();
@@ -201,6 +184,8 @@ mod tests {
         launch(&mut env, home.path().display().to_string(), &rows[0], url);
         assert_eq!(env["XAI_API_KEY"], env[WORD]);
         assert_eq!(env["GROK_DEFAULT_MODEL"], first);
+        assert_eq!(env["GROK_TITLE_REFRESH"], "0");
+        assert_eq!(env["GROK_TURN_SUMMARY"], "0");
         assert!(!env.contains_key("GROK_MODELS_BASE_URL"));
         let raw = std::fs::read_to_string(home.path().join("config.toml")).unwrap();
         assert!(!raw.contains("only-in-memory"));
@@ -221,6 +206,7 @@ mod tests {
             assert_eq!(m["base_url"], "http://127.0.0.1:9/v1");
             assert_eq!(m["context_window"], 128000);
             assert_eq!(m["max_completion_tokens"], 8000);
+            assert_eq!(m["vision"], input[i].sees);
             assert_eq!(m["supports_backend_search"], false);
             assert!(rows[i].efforts.is_empty());
         }

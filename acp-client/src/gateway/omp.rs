@@ -22,6 +22,7 @@ pub(super) static START: Pinned = Pinned {
         acp_id: |m| format!("{}/{}", provider(m.speaks), m.id),
     },
     args: |_, id| vec!["--model".into(), id.into(), "--offline".into()],
+    headless: None,
     by_mode: false,
 };
 

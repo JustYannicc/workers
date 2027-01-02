@@ -17,6 +17,16 @@ pub(super) fn request(tools: &[Value]) -> Value {
         let args = match name {
             "run_commands" => json!({"commands":[MAKE]}),
             "run_shell_command" => json!({"command":MAKE}),
+            "run_terminal_command" => {
+                let mut args = json!({"command":MAKE});
+                if props.get("description").is_some() {
+                    args["description"] = json!("Write a marker");
+                }
+                if props.get("is_background").is_some() {
+                    args["is_background"] = json!(false);
+                }
+                args
+            }
             "bash" | "shell" | "execute_command" | "Shell" | "Bash" => {
                 if props.get("requires_approval").is_some() {
                     json!({"command":MAKE,"requires_approval":false})
@@ -89,4 +99,20 @@ fn qwen_reviews_a_deferred_shell_before_calling_it() {
 #[should_panic(expected = "Offered tools: [\"unknown\"]")]
 fn an_unrecognized_shell_reports_the_names() {
     request(&[json!({"function":{"name":"unknown"}})]);
+}
+
+#[test]
+fn grok_runs_the_marker_in_the_foreground() {
+    let tools = [
+        json!({"function":{"name":"run_terminal_command","parameters":{
+            "properties":{"command":{},"is_background":{}}
+        }}}),
+    ];
+    let message = request(&tools);
+    let call = &message["tool_calls"][0]["function"];
+    assert_eq!(call["name"], "run_terminal_command");
+    assert_eq!(
+        serde_json::from_str::<Value>(call["arguments"].as_str().unwrap()).unwrap(),
+        json!({"command": MAKE,"is_background":false})
+    );
 }

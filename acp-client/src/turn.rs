@@ -21,8 +21,7 @@ use crate::cache::{AgentCache, OptionKind, ProbeStatus, SelectOption};
 use crate::config::{AgentEntry, AutoAllow};
 use crate::descriptors::EFFORT;
 use crate::elicitation::{self, Form, MAX_NOTICE_MESSAGE_CHARS};
-use crate::gateway::grok;
-use crate::gateway::profile::{Access, Kind as Profile, Selection};
+use crate::gateway::profile::{Access, Headless, Kind as Profile, Selection};
 use crate::habits::{self, AsksBy, Begun, Habits, Modes};
 use crate::handoff::{self, Handoff, Omitted, Rendered, range_hint};
 use crate::launch::TurnEnd;
@@ -986,7 +985,9 @@ impl Turn {
             self.row.asks_from_start = asks;
             self.save().await;
         }
-        let mut args = self.entry.args.clone();
+        let headless = Headless::of(&self.entry, &env);
+        let mut args =
+            headless.map_or_else(|| self.entry.args.clone(), |s| s.args(&self.entry.args));
         if let Some(ask) = self.asking_now() {
             args.extend(ask.args.iter().map(|s| s.to_string()));
             if let Some(variable) = ask.variable {
@@ -994,9 +995,6 @@ impl Turn {
                 env.insert(variable.into(), ask.mode.into());
             }
             once_only = true;
-        }
-        if self.profile_model.is_some() && grok::matches(&self.entry) {
-            grok::disable_search(&mut args);
         }
         if let Some(fixed) = gateway.as_ref().and_then(|g| g.fixed.as_ref()) {
             args.extend_from_slice(&fixed.args);
@@ -1035,8 +1033,8 @@ impl Turn {
                 cwd: start,
                 also: &[],
             };
-            if self.profile_model.is_some() && grok::matches(entry) {
-                grok::check_version(&spec).await.map_err(Failure::Other)?;
+            if let Some(start) = headless {
+                start.check_version(&spec).await.map_err(Failure::Other)?;
             }
             let resume = self.row.acp_session_id.as_deref().filter(|_| {
                 self.row.fingerprint == entry.fingerprint()
@@ -1063,7 +1061,7 @@ impl Turn {
             let opened = tokio::select! {
                 opened = async {
                     let limit = self.timings().rpc;
-                    let opened = self.open(&process, &mut inbound, cwd, offered, direct).await?;
+                    let opened = self.open(&process, &mut inbound, cwd, offered, direct, headless).await?;
                     match &pi_asks {
                         Some(asks) if !asks.loaded(limit).await => {
                             Err(self.asks_nobody("it did not load the extension that asks"))
@@ -1211,6 +1209,7 @@ impl Turn {
         cwd: &str,
         offer: Wire,
         direct: bool,
+        headless: Option<&Headless>,
     ) -> Result<(String, AgentCache, bool), Failure> {
         let key = self.entry.key.clone();
         let fingerprint = self.launch();
@@ -1218,8 +1217,8 @@ impl Turn {
         let params = wire::initialize_params(offer);
         let init = self.call(process, "initialize", params).await?;
         values.absorb_initialize(&init);
-        if self.profile_model.is_some() && grok::matches(&self.entry) {
-            let params = grok::auth(&values).map_err(Failure::Other)?;
+        if let Some(start) = headless {
+            let params = start.auth(&values).map_err(Failure::Other)?;
             self.call(process, "authenticate", params).await?;
         }
         let v2 = process.rpc.wire() == Wire::V2;
