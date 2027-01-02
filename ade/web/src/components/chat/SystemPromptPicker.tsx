@@ -225,8 +225,8 @@ export function SystemPromptPicker({
 
   const triggerClassName = cn(
     appearance === 'inline'
-      ? 'relative inline-flex min-h-5.5 min-w-0 items-center border-dashed border-b border-ink-faint/50 px-0.5 font-inter text-base font-medium text-ink hover:border-input focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-[state=open]:border-input sm:text-sm'
-      : 'inline-flex h-9 w-full items-center justify-between gap-x-2 rounded-sm px-3 font-inter text-sm text-ink transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 data-[state=open]:bg-surface-selected',
+      ? 'relative inline-flex min-h-5.5 min-w-0 items-center border-dashed border-b border-ink-faint/50 px-0.5 font-inter text-base font-medium text-ink hover:border-input focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 aria-expanded:border-input sm:text-sm'
+      : 'inline-flex h-9 w-full items-center justify-between gap-x-2 rounded-sm px-3 font-inter text-sm text-ink transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-3 focus-visible:ring-ring/50 aria-expanded:bg-surface-selected',
     disabled && 'pointer-events-none opacity-40',
     className,
   )
@@ -333,7 +333,7 @@ export function SystemPromptPicker({
       ) : (
         <SelectButton
           aria-label={`system prompt, current prompt: ${label}`}
-          className={triggerClassName}
+          render={<Pressable className={triggerClassName} />}
         >
           <span className="inline-flex min-w-0 items-center">{labelText}</span>
           <span
