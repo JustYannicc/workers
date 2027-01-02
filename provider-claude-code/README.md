@@ -881,9 +881,9 @@ Code too, whichever way the conversation runs; the description declares
   next message that finds it idle, in the same conversation, as another model
   does.
 - **Capitals don't count for you, but they do for Claude Code**, and it calls a
-  skill by its folder. The worker looks names up in your skills and the
-  project's, in `.mcp.json` and in your `.claude.json`. One it doesn't find goes
-  as it was written and in small letters.
+  skill by its folder. The worker looks names up in your skills, those
+  of your other agents (`agents_skills`) and the project's, in `.mcp.json` and in your
+  `.claude.json`. One it doesn't find goes as it was written and in small letters.
 - **A plugin's skill** (`plugin:name`) is refused when Claude calls it, but Claude
   still sees its name.
 - **A plugin's MCP server and a claude.ai connector** go off only by the full name
@@ -1775,6 +1775,7 @@ harness:
   proxy_port: 47392
   compact: true            # false: the harness refuses the Chat's /compact (/claude-compact still works)
   iii_cli: true            # false: sessions get no III_URL and no note on calling iii functions (iii functions, above)
+  agents_skills: false     # true: Claude Code gets the skills of ~/.agents/skills too (over the stream, below)
   permissions:
     others_content_patterns: [comment, message, mail, inbox, chat, issue, ticket, thread, channel, review]
                            # MCP tool name parts that read other people's words (others_content)
@@ -1787,6 +1788,17 @@ of its own, with what to keep after the command. `compact: false` takes the
 capability away, and the harness then refuses `/compact` with
 `unsupported_by_harness`. `/claude-compact` reaches Claude Code's `/compact`
 either way.
+
+`agents_skills: true` (off by default) gives Claude Code the skills you keep for your
+other coding agents in `~/.agents/skills`, which it doesn't read itself. Look through
+them first: Claude Code runs the `hooks:` and the `!` commands of a skill, which other
+agents pass over. With
+`connection: stream` each session starts with one more folder (`--add-dir`), in
+the worker's `state_dir`, that has a link to every such skill `~/.claude/skills`
+lacks, and nothing else. They keep their names, and nothing is written into your
+own folders. A new skill is there from the next start of a chat's Claude Code. A
+conversation an agent started, or one with limits, doesn't get the folder, nor
+does a background session: that refuses a folder you haven't said you trust.
 
 The harness leaves the person's Claude Code settings untouched: each
 background session starts with `--settings <state_dir>/claude-settings/<session id>.json`,

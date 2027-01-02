@@ -35,26 +35,33 @@ pub fn named(about: &Value) -> Vec<Named> {
     own.collect()
 }
 
-/// Where Claude Code looks: the account's folder, and the project's.
+/// Where Claude Code looks: the account's folder, the project's, and the one
+/// with the skills of the person's other agents (`more_skills.rs`), which it
+/// calls the project's too.
 pub struct Places {
     pub account: PathBuf,
     pub project: PathBuf,
+    pub more: Option<PathBuf>,
 }
 
 /// Every copy of each skill, whole. One whose own copy cannot be read, or whose
 /// name a command of the person's has too, is left out: it goes as text.
 fn known(named: &[Named], places: &Places) -> Vec<Known> {
-    let folders = [&places.account, &places.project];
+    let projects = || std::iter::once(&places.project).chain(&places.more);
+    let folders = || std::iter::once(&places.account).chain(projects());
     let file = |folder: &Path, name: &str| read(&folder.join("skills").join(name).join("SKILL.md"));
     let mut known = Vec::new();
     for Named { name, of_project } in named {
         let command = format!("{name}.md");
-        let is_command = |folder: &&PathBuf| folder.join("commands").join(&command).exists();
-        if folders.iter().any(is_command) || file(folders[usize::from(*of_project)], name).is_none()
-        {
+        let is_command = |folder: &PathBuf| folder.join("commands").join(&command).exists();
+        let is_there = match of_project {
+            true => projects().any(|folder| file(folder, name).is_some()),
+            false => file(&places.account, name).is_some(),
+        };
+        if !is_there || folders().any(is_command) {
             continue;
         }
-        let copies = folders.iter().filter_map(|folder| file(folder, name));
+        let copies = folders().filter_map(|folder| file(folder, name));
         known.extend(copies.map(|file| Known {
             name: name.clone(),
             file,
@@ -102,6 +109,7 @@ mod tests {
         Places {
             account: root.join("account"),
             project: root.join("project/.claude"),
+            more: Some(root.join("more/.claude")),
         }
     }
 
@@ -146,6 +154,9 @@ mod tests {
         assert_eq!(mixed[3]["text"], "/rye two loaves");
         // Claude Code says it is another one's, which is not there.
         assert_eq!(send(&handshake("project")), None);
+        // One of the person's other agents: Claude Code calls it the project's.
+        write(places.more.as_ref().unwrap(), "skills/rye/SKILL.md", FILE);
+        assert!(send(&handshake("project")).is_some());
         assert_eq!(send(&[]), None);
         let plain = ["/rye".to_string()];
         assert!(brings_one(&message()) && !brings_one(&plain));

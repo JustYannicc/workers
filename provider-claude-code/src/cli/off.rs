@@ -40,6 +40,8 @@ pub(crate) struct Places {
     pub state: PathBuf,
     /// The servers there, when the start has read them already.
     pub servers: Option<BTreeSet<String>>,
+    /// Where the skills of the person's other agents are (`more_skills.rs`).
+    pub agents: Option<PathBuf>,
 }
 
 /// As the harness compares names.
@@ -158,10 +160,12 @@ fn spelled(names: &[String], known: impl FnOnce() -> Vec<(String, String)>) -> B
     spelled
 }
 
-/// The account's skills and the project's: from the chat's folder up to the
-/// top of its repository, as Claude Code looks for them.
+/// The account's skills, those of the person's other agents, and the project's:
+/// from the chat's folder up to the top of its repository, as Claude Code looks
+/// for them.
 fn skills(places: &Places) -> Vec<(String, String)> {
     let mut skills = skill_names(&places.account);
+    skills.extend(places.agents.iter().flat_map(|agents| skill_names(agents)));
     for dir in places.folder.ancestors() {
         skills.extend(skill_names(&dir.join(".claude")));
         if dir.join(".git").exists() {
@@ -191,6 +195,7 @@ mod tests {
             account: root.join("slot"),
             state: root.join("slot/.claude.json"),
             servers: None,
+            agents: Some(root.join(".agents")),
         }
     }
 
@@ -211,16 +216,17 @@ mod tests {
         write(root, "slot/skills/Review/SKILL.md", &named("Review"));
         write(root, "slot/skills/bread/SKILL.md", &named("bake"));
         write(root, "slot/skills/reviewer/SKILL.md", &named("reviewer"));
+        write(root, ".agents/skills/Tidy/SKILL.md", &named("clean-up"));
         write(root, "app/.git/HEAD", "");
         write(root, "app/.claude/skills/Ship/SKILL.md", "Ship it.");
         // Not a skill, and one above the repository, which nobody loads.
         write(root, "app/.claude/skills/SHIP/notes.md", "");
         write(root, ".claude/skills/SHIP/SKILL.md", "");
         let mut settings = json!({});
-        off(&[" REVIEW", "Bake", "ship"], &[]).turn_off(&mut settings, &places(root));
+        off(&[" REVIEW", "Bake", "ship", "Clean-Up"], &[]).turn_off(&mut settings, &places(root));
         assert_eq!(
             settings,
-            json!({ "skillOverrides": { "Review": "off", "bread": "off", "Ship": "off" } })
+            json!({ "skillOverrides": { "Review": "off", "bread": "off", "Ship": "off", "Tidy": "off" } })
         );
     }
 

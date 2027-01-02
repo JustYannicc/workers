@@ -279,6 +279,11 @@ impl Worker {
             let places = off::Places {
                 folder,
                 state: config.claude_state(),
+                agents: config
+                    .agents_skills
+                    .as_deref()
+                    .and_then(Path::parent)
+                    .map(Path::to_path_buf),
                 account: config.config_dir,
                 servers: checked.map(|scan| scan.known.clone()),
             };
@@ -608,6 +613,7 @@ esac
             compact: false,
             debug: false,
             others_content: Vec::new(),
+            agents_skills: None,
             engine_url: None,
             connection: Default::default(),
         };
