@@ -268,10 +268,9 @@ iii call harness::harnesses::list
 `state` is `install` when the `claude` binary is missing or too old to have
 background sessions; `detail` says which.
 
-The conversation takes the name Claude Code gives its session, and Claude
-Code's one-line summary of the work as its description
-(`harness::agent-named`), as they change. A name or a description the person
-typed stays, and so does a sub-agent's name.
+The name Claude Code gives its session is passed on (`harness::agent-named`).
+The harness takes the first one, and only while nobody has named the
+conversation.
 
 ```bash
 # A conversation in a project folder.
@@ -360,19 +359,33 @@ What the Chat gets:
   their way are saved with the conversation, so a restart of the worker does
   not show them twice; one that cannot reach Claude Code any more (it started
   again, the worker stopped before typing it) is said in the Chat.
+- **The Enter of a message never chooses in a dialog.** The worker pastes a
+  message, then presses Enter. When a dialog, such as a permission's, has the
+  keys by then, because somebody at the terminal sent the text or cleared it,
+  the Enter waits until the person answered the dialog. What they write in the
+  prompt meanwhile is theirs to send. When they cleared the message for it, and
+  it was no command, the Chat says that it did not reach Claude Code. A message
+  that waits for a dialog before it is pasted is not typed behind what stands in
+  the prompt once the dialog is gone: its turn fails and says why, and so does a
+  later one's, or a retry's, while those words stand there. For one sent into a
+  turn, the Chat says why. With no such message before it, one that waited only
+  in the harness's queue is typed behind a draft of theirs.
 - **Stop** presses Escape. A message stopped before Claude answered anything
   is put back in the prompt by Claude Code, and so is a `!` command that was not
   over. The Chat keeps it as sent, so the worker erases it there, and the next
   message goes alone; the turn ends as it does. It goes only when it is all that
   stands in the prompt: with the person's words beside it, or once they moved the
   cursor in it, it stays, and the next message is typed behind it, as behind any
-  draft of theirs. A long one is there as `[Pasted text #2 +5 lines]`, and is told
-  from a paste of theirs by its number. An Escape pressed in the terminal leaves
-  the message for whoever pressed it, until the Chat sends another; one taller
-  than the prompt, which shows only its end, stays then too. A message typed in
-  the terminal is never erased.
+  draft of theirs, unless a message waited for a dialog, as above. A long one is
+  there as `[Pasted text #2 +5 lines]`, and is told from a paste of theirs by its
+  number. An Escape pressed in the terminal leaves the message for whoever
+  pressed it, until the Chat sends another; one taller than the prompt, which
+  shows only its end, stays then too. A message typed in the terminal is never
+  erased.
 - **Slash commands** Claude Code runs from a prompt work from the Chat; a command
-  that only opens a screen (such as `/status`) comes back as that screen's text.
+  that only opens a screen (such as `/status`) comes back as that screen's text,
+  unless somebody at the terminal sent it or cleared it before the worker's Enter
+  and wrote on.
 - **A message that starts with `!`** runs in the shell, with no question asked,
   and what it printed comes before Claude's reply, in a block of code. It comes
   once the command is over, errors with the rest, with colours left out. A very
@@ -442,7 +455,9 @@ The ADE's **Import conversations** continues a Claude Code session in the Chat
 (internal). The conversation opens with the session's earlier messages, drawn
 as the Chat draws its own: the replies, the calls with their results, and what
 was typed in the terminal, with the time of each; its sub-agents open as child
-conversations. What `/rewind` took back is left out, and so are pictures.
+conversations. What `/rewind` took back is left out, and so are pictures in
+prompts. Pictures in results are saved as attachments, or shown as `[image]`
+when they cannot be saved.
 
 ```json
 {"session_id": "s_…", "agent_session_id": "<Claude Code's session id>", "cwd": "/home/me/projects/app", "history": true}
@@ -513,10 +528,12 @@ tool. The worker gives it three things:
   the worker may have another conversation's; see below.
 - **A short note**, added to the system prompt with `--append-system-prompt`:
   how to call and find iii functions, how to link another chat in a reply
-  (`@session(id="…")`, which the console draws as its title), what not to
-  run, and to link each file a reply names by its absolute path, which the
-  console opens on a click. It is sent only when `iii` is on the PATH the
-  worker gives `claude`. Your own
+  (`@session(id="…")`, which the console draws as its title), when to show
+  screens on a canvas (the [`canvas`](../canvas/) worker), where its guide is
+  and that every `canvas::` call gives the session id, what not to run, and to
+  link each file a reply names by its absolute path, which the console opens
+  on a click. It is sent only when `iii` is on the PATH the worker gives
+  `claude`. Your own
   `--append-system-prompt` in `claude_args` keeps its text and the note
   follows it. With `--append-system-prompt-file` there, no note is sent.
 
@@ -636,6 +653,10 @@ git's force push, hard reset and forced clean, and output sent over a file
 wget, ssh, scp, rsync to a host, nc and git clone get `network`, and code
 piped from the internet to a shell or an interpreter (through `env`, `sudo`
 and the like too) gets `network` "Runs code downloaded from the internet.".
+A Monitor that runs a command is asked about as `Bash` is ("Watch tail -f
+deploy.log in acme-web"), with the same marks and the same Always choices; one
+that opens a WebSocket is asked about by its address, with `network`. What
+else the Monitor was given is in the details' `input`.
 An MCP tool whose name starts with a read verb (`read_comment`,
 `get_release`) does not count words such as comment or release as writes.
 Every text the card shows from the tool's input or the terminal (and every
@@ -715,7 +736,8 @@ else the folder's or the account's `defaultMode` (`default` is passed as
 the PreToolUse gate every tool call passes (`hook --gate`) answers
 `permissionDecision: "ask"` for a call the removed rule would still allow
 (for a removed "accept edits", every edit and every shell command: the mode
-also approves common file commands), so Claude Code asks again; any other
+also approves common file commands; a removed `Bash` rule counts for a
+Monitor's command too), so Claude Code asks again; any other
 call gets an empty answer (about 1.5 ms with the release build). While the
 worker does not answer within 3 s (a restart), or does not know the Claude
 session, the gate asks the same from the removed rules the worker keeps
@@ -790,21 +812,33 @@ off unless you set it.
   this way. A no in the folder (`disabledMcpjsonServers`) does.
 - **If a file cannot be checked, Claude Code does not start.** The Chat names
   the file to fix. Each `.mcp.json` from this folder up, this folder's
-  `.claude/settings.json` and `.claude/settings.local.json`, and your account's
-  `settings.json` must be readable JSON files of at most 1 MiB when present.
+  `.claude/settings.json` and `.claude/settings.local.json`, any inherited
+  `.claude/settings.local.json` (in a worktree, the main checkout's), and your
+  account's `settings.json` must be readable JSON files of at most 1 MiB when present.
   Your account's `.claude.json` can be up to 64 MiB. A project file may link
-  only inside its folder. Account files may link elsewhere.
+  only inside its folder. Account files may link elsewhere. If a file becomes
+  unreadable, the folder or its trust changes, or the list of servers to keep
+  off changes during startup, the Chat asks you to send the message again.
 - **Cards, rules and accounts** work as with a background session.
 - **Another model or effort** counts from the next message on, in the same
-  process: background commands and sub-agents go on.
+  process, so background commands and sub-agents go on unless Claude Code
+  refuses the change, in which case a new process starts and they end.
 - **A message sent into a running turn** goes to Claude at its next step. When a
   single command holds it back for more than 3 seconds, that command moves to the
   background and goes on there.
+- **Pictures in a message**, also one sent into a running turn, go to Claude
+  with the text. The paths stay there too, for editing. PNG, JPEG, GIF and
+  WebP, up to 2 MiB each and 3 MiB in all before base64, at most 20. Other
+  files and copies that changed or cannot be read go by path alone, as do
+  files in delegated conversations and conversations with limits.
 - **A restart of the worker** ends the process, and the turn goes on by itself:
   with the message when Claude Code never got it, else with `continue`; a command
   that was cut is not run again by itself. Once for each turn, and not for a
   slash command. It goes on without skipped permission prompts, so it may stop at
-  a card. A turn that goes on after a card's answer ends with the worker.
+  a card, whatever was set when the message was sent. No answer outlives the
+  restart: a call Claude makes again asks again. When the transcript doesn't show
+  how a call you answered a card about ended, the turn does not go on, and the
+  Chat says so.
 - **A process nobody uses** for 15 minutes ends, unless a command, a sub-agent or
   a timer of Claude's still needs it. The next message starts another in the
   same session.

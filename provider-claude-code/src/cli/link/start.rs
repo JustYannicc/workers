@@ -264,10 +264,11 @@ impl Worker {
             return Err(EnsureError::Failed(why));
         }
         let state = target.claude_state();
+        let settings = target.config_dir.join("settings.json");
         let checked = {
             let folder = cwd.clone();
             let account = state.clone();
-            let settings = target.config_dir.join("settings.json");
+            let settings = settings.clone();
             tokio::task::spawn_blocking(move || servers::scan(&folder, &account, &settings))
                 .await
                 .map_err(|_| {
@@ -356,7 +357,11 @@ impl Worker {
         };
         let launched_at = SystemTime::now();
         let (running, stopped) = self
-            .watching_stop(id, start.asking, process::start_checked(&program, &checked))
+            .watching_stop(
+                id,
+                start.asking,
+                process::start_checked(&program, &checked, settings),
+            )
             .await;
         if stopped {
             // What started is dropped, and ends with that.
@@ -429,27 +434,29 @@ impl Worker {
     /// starts no command, nor in a conversation with limits: as a command it
     /// brings its own `allowed-tools`.
     pub(crate) async fn content_for(
-        &self,
+        self: &Arc<Self>,
         id: &str,
         open: &Open,
-        said: MessageText,
+        said: &MessageText,
         prompt: String,
     ) -> Value {
         let place = self.with(id, |s| (s.delegated || s.limited, PathBuf::from(&s.cwd)));
         let Some((false, cwd)) = place else {
             return prompt.into();
         };
+        let pictures = self.pictures(id, &said.files).await;
         if open.skills.is_empty() || !brings_one(&said.texts) {
-            return prompt.into();
+            return super::pictures::with_text(pictures, prompt, None);
         }
         let places = Places {
             account: self.claude_config(id).config_dir,
             project: cwd.join(".claude"),
         };
         let skills = open.skills.clone();
-        let blocks = move || content(&said.texts, &said.attached, &skills, &places);
+        let (texts, attached) = (said.texts.clone(), said.attached.clone());
+        let blocks = move || content(&texts, &attached, &skills, &places);
         let blocks = tokio::task::spawn_blocking(blocks).await.ok().flatten();
-        blocks.map_or_else(|| prompt.into(), Value::from)
+        super::pictures::with_text(pictures, prompt, blocks)
     }
 
     /// Follows `running` for the conversation. False when the worker stops: it
@@ -521,6 +528,7 @@ impl Worker {
                 };
                 format!("{what}; run `claude` in this folder to see why")
             }
+            NotStarted::SetupChanged => "The project's setup changed while Claude Code was starting. Send the message again.".into(),
             NotStarted::NoProgram(error) => format!("the program could not be run ({error})"),
             NotStarted::InBackground => {
                 "the conversation is still open as a background session of Claude Code".into()

@@ -196,12 +196,14 @@ impl Worker {
         self.world().deleted = saved.deleted;
         *self.terminals() = saved.terminals;
         let mut restored = 0;
-        for saved in saved.sessions {
+        for mut saved in saved.sessions {
+            self.restore_inline(&mut saved).await;
             let mut s = Sess::new(&saved.session_id, &saved.cwd);
             s.bg = saved.bg;
             s.claude_session_id = saved.claude_session_id;
             s.way = saved.way;
             s.began = saved.began.map(|mut began| {
+                began.want.after_restart();
                 for uuid in &began.lines {
                     self.links.said.note(uuid, &began.turn);
                 }
@@ -238,12 +240,16 @@ impl Worker {
             s.in_use = saved.in_use;
             s.switch_to = saved.switch_to;
             s.behind = saved.behind;
+            if s.way == crate::cli::link::way::Way::Stream {
+                s.behind.iter_mut().for_each(|b| b.want.after_restart());
+            }
             s.held = saved.held;
             s.let_through = saved.let_through;
             s.prompt = saved.prompt;
             let command = saved.shell.as_deref().map(crate::cli::put_back::Typed::new);
             s.typed = saved.typed.or(command);
             s.pasted = saved.pasted;
+            s.kept = Arc::new(saved.kept.into());
             s.stop_owed = saved.stop_owed;
             s.due = saved.due;
             s.away = saved.away;
@@ -468,6 +474,7 @@ impl Worker {
                 typed: s.typed.clone(),
                 shell: None,
                 pasted: s.pasted,
+                kept: s.kept.load(Ordering::SeqCst),
                 stop_owed: s.stop_owed.clone(),
                 due: s.due.clone(),
                 away: s.away.clone(),
@@ -476,9 +483,14 @@ impl Worker {
                 outside: s.outside,
             });
         }
+        let deleted = w.deleted.clone();
+        drop(w);
+        for session in &mut sessions {
+            self.keep_inline(session);
+        }
         SavedState {
             sessions,
-            deleted: w.deleted.clone(),
+            deleted,
             terminals,
         }
     }

@@ -31,6 +31,7 @@
 //! message waits until Claude Code ends that turn.
 
 use std::borrow::Cow;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, LazyLock};
 
 use regex::Regex;
@@ -40,6 +41,7 @@ use unicode_normalization::UnicodeNormalization;
 use crate::cli::chat::user_text;
 use crate::cli::pane;
 use crate::cli::sess::{Sess, Steer};
+use crate::cli::turns::THEIR_WORDS;
 use crate::cli::worker::Worker;
 
 /// What the Chat says when Claude Code runs a message sent into a turn that
@@ -130,8 +132,8 @@ impl Worker {
             });
             let (id, entry_id) = (id.clone(), entry_id.clone());
             s.typing.push(Box::pin(async move {
-                me.type_steer(&id, &entry_id, &message, |s| !pane::shows_dialog(s))
-                    .await;
+                let free = |s: &str| !pane::shows_dialog(s);
+                me.type_steer(&id, &entry_id, &message, free, false).await;
             }));
             Ok(())
         });
@@ -147,13 +149,15 @@ impl Worker {
 
     /// Types a message taken into the turn, its attachments saved first.
     /// One that cannot be typed is said in the Chat, which shows it already.
-    /// `free`: whether the screen takes it.
+    /// `free`: whether the screen takes it. `waited`: for a question of Claude
+    /// Code's (`behind.rs`).
     pub(crate) async fn type_steer(
         self: &Arc<Self>,
         id: &str,
         entry_id: &str,
         message: &Value,
         free: fn(&str) -> bool,
+        waited: bool,
     ) {
         // One with files is not on its way before they are saved: until then
         // a Stop drops it, as one that waits for a question (`behind.rs`).
@@ -163,12 +167,22 @@ impl Worker {
             let on_its_way = |s: &mut Sess| s.steers.iter().any(|p| p.entry_id == entry_id);
             self.with(id, on_its_way) != Some(true) || files && self.stopped_since(id, before)
         };
-        let said = crate::cli::turns::unless(given_up, self.prompt_for(id, message)).await;
+        let said = crate::cli::turns::unless(given_up, self.message_text(id, message)).await;
         let Some(said) = said else {
             self.drop_stopped(id, entry_id).await;
             return;
         };
-        let text = pane::typed_text(&said);
+        let text = pane::typed_text(&said.prompt);
+        let pictures = if self.links.get(id).is_some() {
+            let pictures = self.pictures(id, &said.files).await;
+            if given_up() {
+                self.drop_stopped(id, entry_id).await;
+                return;
+            }
+            pictures
+        } else {
+            Vec::new()
+        };
         let ready = self.with(id, |s| {
             match s.steers.iter_mut().find(|p| p.entry_id == entry_id) {
                 Some(p) => {
@@ -189,8 +203,8 @@ impl Worker {
         self.save_state();
         // Typed even when the turn is being stopped: Claude Code then runs it
         // after the interruption, as the terminal does with a queued message.
-        // Not while a held message's dialog is over the prompt: the Stop
-        // ends its wait, as that of a message not typed yet (`behind.rs`).
+        // Not while a dialog has the keys: the Stop ends its wait, as that of
+        // a message not typed yet (`behind.rs`).
         let given_up = || {
             self.with(id, |s| {
                 !s.steers.iter().any(|p| p.entry_id == entry_id)
@@ -199,7 +213,8 @@ impl Worker {
         };
         let typed = match (self.links.get(id), self.pane(id).filter(|p| p.alive())) {
             (Some(open), _) => {
-                let said = self.say_steer(id, &open, entry_id, &text);
+                let content = crate::cli::link::pictures::with_text(pictures, text, None);
+                let said = self.say_steer(id, &open, entry_id, content);
                 match said {
                     Ok(false) => return, // Already reported lost.
                     Ok(true) => self.make_room(id, &open),
@@ -209,8 +224,11 @@ impl Worker {
             }
             (None, Some(p)) if !free(&p.screen()) => Err("Claude Code shows a dialog".to_string()),
             (None, Some(p)) => {
-                self.clear_prompt(id, &p, given_up).await;
-                let entered = p.paste_and_enter(&text, given_up).await;
+                let entered = if self.clear_prompt(id, &p, waited, given_up).await {
+                    p.paste_and_enter(&text, given_up).await
+                } else {
+                    Ok(false)
+                };
                 self.with(id, |s| p.note_paste(&text, &mut s.pasted));
                 self.save_state();
                 entered.map_err(|e| e.to_string())
@@ -222,18 +240,30 @@ impl Worker {
                 tracing::info!(session = %id, entry = %entry_id, "the message is typed into Claude Code");
                 return;
             }
-            Ok(false) => "it was stopped under a held message's dialog".to_string(),
+            Ok(false) => {
+                "it was stopped under a dialog, or the person's words stand there since".to_string()
+            }
             Err(error) => error,
         };
-        tracing::warn!(session = %id, entry = %entry_id, %error, "typing a message sent into the turn failed");
         let end = self
             .with(id, |s| {
-                s.steers.retain(|p| p.entry_id != entry_id);
-                s.steers.is_empty() && s.turn.as_ref().is_some_and(|t| t.held)
+                let at = s.steers.iter().position(|p| p.entry_id == entry_id)?;
+                s.steers.remove(at);
+                // Sent again, it would be kept from them again.
+                let kept = s.kept.load(Ordering::SeqCst);
+                let said = if kept { THEIR_WORDS } else { LOST };
+                let end = s.steers.is_empty() && s.turn.as_ref().is_some_and(|t| t.held);
+                Some((end, said))
             })
-            .unwrap_or(false);
+            .flatten();
+        // Claude Code took it meanwhile, sent in the terminal, or whoever gave
+        // it up said so in the Chat.
+        let Some((end, said)) = end else {
+            return;
+        };
+        tracing::warn!(session = %id, entry = %entry_id, %error, "typing a message sent into the turn failed");
         self.save_state();
-        self.notice(id, LOST).await;
+        self.notice(id, said).await;
         if end {
             self.end_turn(id, "completed", json!({}), false).await;
         }
@@ -245,7 +275,7 @@ impl Worker {
         id: &str,
         open: &crate::cli::link::open::Open,
         entry_id: &str,
-        text: &str,
+        text: impl Into<Value>,
     ) -> Result<bool, crate::cli::link::connection::Failed> {
         open.say(None, text, || {
             self.with(id, |s| s.steers.iter().any(|p| p.entry_id == entry_id)) == Some(true)
@@ -272,6 +302,21 @@ impl Worker {
     /// already, where the harness put it.
     pub fn on_queued_command(self: &Arc<Self>, id: &str, attachment: &Value) {
         if attachment["type"] != "queued_command" {
+            return;
+        }
+        // A turn's own message may also reach Claude in the middle of
+        // another answer. Its UUID still counts after this line scrolls
+        // out of the part of the transcript read on restart.
+        if let Some(uuid) = attachment["source_uuid"].as_str()
+            && self.with(id, |s| s.way == crate::cli::link::way::Way::Stream) == Some(true)
+            && let Some(turn) = self.links.said.take(uuid)
+        {
+            self.with(id, |s| {
+                if let Some(current) = s.turn.as_mut().filter(|t| t.id == turn) {
+                    current.prompt_seen = true;
+                }
+            });
+            self.save_state();
             return;
         }
         let prompt = user_text(&attachment["prompt"]);
@@ -1237,7 +1282,7 @@ esac
         let w = crate::cli::worker::tests_support::worker(dir);
         w.mark_resumed();
         w.world().sessions.insert("s1".into(), running("t1"));
-        let pane = crate::cli::pane::Pane::attach(&w.config, "bg1").unwrap();
+        let pane = crate::cli::pane::Pane::attach(&w.config, "bg1", Default::default()).unwrap();
         w.set_pane("s1", Some(pane));
         (w, typed)
     }

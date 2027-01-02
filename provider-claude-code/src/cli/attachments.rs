@@ -20,10 +20,11 @@ use crate::cli::worker::{Worker, slug_for};
 
 mod copies;
 mod named;
+mod pending;
 pub use copies::SavedCopy;
 
 /// The extension a saved attachment gets, from its type.
-fn extension_for(mime: Option<&str>) -> &'static str {
+pub(crate) fn extension_for(mime: Option<&str>) -> &'static str {
     match mime.map(|m| m.to_ascii_lowercase()).as_deref() {
         Some("image/png") => ".png",
         Some("image/jpeg") => ".jpg",
@@ -195,7 +196,10 @@ fn prompt_text(
 }
 
 /// A Chat message as text.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct MessageText {
+    /// Only paths saved for this message, never paths read out of its text.
+    pub files: Vec<PathBuf>,
     /// The person's own words: the message's text blocks, with the name of
     /// each file they hold.
     pub words: String,
@@ -381,51 +385,56 @@ impl Worker {
             return text;
         }
         let mut files = Vec::new();
+        let mut listed = Vec::new();
+        let mut seen = std::collections::HashSet::new();
         let mut missing = Vec::new();
         let mut fetched = HashMap::new();
         let mut limit = Limit::new();
         for b in &content {
-            match b["type"].as_str() {
-                Some("image") => {
-                    let a = Attachment {
+            let attachment_id = b["attachment_id"].as_str();
+            let (what, a) = match b["type"].as_str() {
+                Some("image") => (
+                    "an image",
+                    Attachment {
                         data: b["data"].as_str(),
                         copy: None,
                         mime: b["mime"].as_str().or(b["mime_type"].as_str()),
-                        attachment_id: b["attachment_id"].as_str(),
+                        attachment_id,
                         name: None,
-                    };
-                    match self.save_once(id, a, &mut fetched, &mut limit).await {
-                        Ok(f) => files.push(f),
-                        Err(why) => missing.push(missing_name(
-                            shown_name(b["name"].as_str(), "an image"),
-                            &why,
-                        )),
-                    }
-                }
+                    },
+                ),
                 Some("file") => {
                     let copy = content.iter().find(|image| {
                         image["type"] == "image"
                             && image["data"].as_str().is_some_and(|data| !data.is_empty())
-                            && b["attachment_id"].as_str().is_some_and(|id| !id.is_empty())
+                            && attachment_id.is_some_and(|id| !id.is_empty())
                             && image["attachment_id"] == b["attachment_id"]
                     });
-                    let a = Attachment {
-                        data: None,
-                        copy: copy.and_then(|image| image["data"].as_str()),
-                        mime: b["mime"].as_str(),
-                        attachment_id: b["attachment_id"].as_str(),
-                        name: b["name"].as_str(),
-                    };
-                    match self.save_once(id, a, &mut fetched, &mut limit).await {
-                        Ok(f) => files.push(f),
-                        Err(why) => missing
-                            .push(missing_name(shown_name(b["name"].as_str(), "a file"), &why)),
+                    (
+                        "a file",
+                        Attachment {
+                            data: None,
+                            copy: copy.and_then(|image| image["data"].as_str()),
+                            mime: b["mime"].as_str(),
+                            attachment_id,
+                            name: b["name"].as_str(),
+                        },
+                    )
+                }
+                _ => continue,
+            };
+            match self.save_once(id, a, &mut fetched, &mut limit).await {
+                Ok(file) => {
+                    // A file and its inline picture share an id. Both paths
+                    // stay in the text but the picture goes only once.
+                    listed.push(file.display().to_string());
+                    if attachment_id.is_none_or(|id| id.is_empty() || seen.insert(id)) {
+                        files.push(file);
                     }
                 }
-                _ => {}
+                Err(why) => missing.push(missing_name(shown_name(b["name"].as_str(), what), &why)),
             }
         }
-        let listed: Vec<String> = files.iter().map(|f| f.display().to_string()).collect();
         self.delivered(id, &words, files, &listed, &missing).await
     }
 
@@ -441,7 +450,7 @@ impl Worker {
     ) -> MessageText {
         // After a full disk too: it may make the room the file needs.
         if !(files.is_empty() && missing.is_empty()) {
-            self.sweep_copies(files);
+            self.sweep_copies(files.clone());
         }
         if !missing.is_empty() {
             tracing::warn!(
@@ -452,6 +461,7 @@ impl Worker {
         }
         let runs = runs(words);
         MessageText {
+            files,
             words: words.join("\n"),
             texts: words.to_vec(),
             attached: prompt_text(&[], listed, missing, runs),
@@ -786,7 +796,7 @@ esac
         });
         let message = json!({ "content": [sent("a1"), sent("a2")] });
         let me = w.clone();
-        let steer = async move { me.type_steer("c1", "e2", &message, |_| true).await };
+        let steer = async move { me.type_steer("c1", "e2", &message, |_| true, false).await };
         stopped_halfway(&w, false, steer).await;
         // The Chat shows the message, and Claude Code never gets it.
         assert_eq!(tests_support::notices(&w), [crate::cli::behind::STOPPED]);
@@ -827,7 +837,7 @@ esac
             });
             w.world().sessions.insert("s1".into(), s);
             let message = json!({ "content": [block] });
-            w.type_steer("s1", "e2", &message, |_| true).await;
+            w.type_steer("s1", "e2", &message, |_| true, false).await;
             assert_eq!(tests_support::notices(&w), [said]);
         }
     }

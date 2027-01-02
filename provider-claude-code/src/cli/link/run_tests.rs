@@ -65,6 +65,10 @@ stop) touch "$root/stopped" ;;
       esac
       printf '{"type":"user","uuid":"i-%s","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]}}\n' "$uuid" >> "$file"
       printf '{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","num_turns":1,"user_message_uuids":["%s"]}\n' "$uuid" ;;
+    *'"type":"control_response"'*)
+      printf '%s\n' "$line" >> "$root/replies"
+      [ -e "$root/no-result" ] && continue
+      printf '%s\n' '{"type":"user","uuid":"out","message":{"content":[{"type":"tool_result","tool_use_id":"call1","content":"done"}]}}' >> "$file" ;;
     *'"type":"user"'*)
       # Read only once the command before it made room.
       case "$last$line" in *long*'"priority":"next"'*) steered=$(field uuid); continue ;; esac
@@ -79,7 +83,11 @@ stop) touch "$root/stopped" ;;
         sleep 0.5 ;;
       esac
       printf '{"type":"command_lifecycle","state":"started","command_uuid":"%s"}\n' "$uuid"
-      printf '{"type":"user","uuid":"%s","message":{"role":"user","content":"%s"}}\n' "$uuid" "$(field content)" >> "$file"
+      printf '%s\n' "$line" >> "$file"
+      case "$line" in *wait-card*)
+        printf '%s\n' '{"type":"assistant","uuid":"in","message":{"id":"ask","content":[{"type":"tool_use","id":"call1","name":"Bash","input":{"command":"touch rye"}}]}}' >> "$file"
+        echo '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_use_id":"call1","tool_name":"Bash","input":{"command":"touch rye"}}}' ;;
+      esac
       case "$line" in *long*)
         echo '{"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"sleep 99"}}]}}' ;;
       esac
@@ -89,7 +97,11 @@ stop) touch "$root/stopped" ;;
       echo "$said" >> "$file"
       echo "$said"
       printf '{"type":"result","subtype":"success","is_error":false,"result":"ok","num_turns":1,"user_message_uuids":["%s"]}\n' "$uuid"
-      case "$line" in *close-output*)
+      case "$line" in *close-input*)
+        exec <&-
+        touch "$root/closed"
+        while :; do sleep 0.2; done ;;
+      *close-output*)
         touch "$root/ending"
         exec >&-
         sleep 1
@@ -172,6 +184,10 @@ async fn send(w: &Arc<Worker>, turn: &str, text: &str) {
 
 async fn send_with(w: &Arc<Worker>, turn: &str, text: &str, want: Want) {
     let message = json!({ "role": "user", "content": [{ "type": "text", "text": text }] });
+    send_message(w, turn, message).await;
+}
+
+async fn send_message(w: &Arc<Worker>, turn: &str, message: Value) {
     let mut own = Turn::new(turn, 0);
     own.want = Some(want.clone());
     own.untyped = true;
@@ -637,6 +653,72 @@ async fn a_late_end_is_none_of_what_claude_does_next() {
 }
 
 #[tokio::test]
+async fn an_old_follower_cannot_end_the_replacements_turn() {
+    use super::open::News;
+    use super::turns::End;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let w = worker(&root);
+    send(&w, "t1", "bake").await;
+    end_of(&w, "t1").await;
+    let old = free(&w).await;
+    w.end_link("c1").await;
+    send(&w, "t2", "wait").await;
+    let current = w.links.get("c1").unwrap();
+    assert!(!Arc::ptr_eq(&old, &current));
+    for _ in 0..100 {
+        w.poll_session("c1").await;
+        if w.with("c1", |s| s.turn.as_ref().is_some_and(|t| t.prompt_seen)) == Some(true) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        w.with("c1", |s| s.turn.as_ref().unwrap().prompt_seen)
+            .unwrap()
+    );
+    let mut failure = super::failure::Failure::gone();
+    failure.kind = super::failure::Kind::Other;
+    let late = vec![
+        News::Ended(None, End::Failed(failure)),
+        News::Ended(Some("t1".into()), End::Done),
+    ];
+    w.on_news("c1", &old, late).await;
+    assert!(w.turn_is("c1", "t2"));
+    assert!(w.with("c1", |s| s.failure.is_none()).unwrap());
+    w.stop();
+}
+
+#[tokio::test]
+async fn a_failed_write_ends_the_process_that_kept_its_output_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let w = worker(&root);
+    send(&w, "t1", "close-input").await;
+    end_of(&w, "t1").await;
+    let open = free(&w).await;
+    let pid = open.pid().unwrap();
+    for _ in 0..200 {
+        if root.join("closed").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(root.join("closed").exists());
+    open.link.write(json!({})).unwrap();
+    for _ in 0..250 {
+        if w.links.get("c1").is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(w.links.get("c1").is_none());
+    // SAFETY: signal 0 only asks whether the process is there.
+    assert_ne!(unsafe { libc::kill(pid as i32, 0) }, 0);
+    w.stop();
+}
+
+#[tokio::test]
 async fn a_new_start_waits_for_the_process_that_closed_its_output() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -859,6 +941,11 @@ async fn a_session_open_in_a_terminal_as_well_goes_on_in_the_background() {
     w.stop();
 }
 
+#[path = "after_tests.rs"]
+mod after_tests;
+#[path = "picture_tests.rs"]
+mod picture_tests;
+
 /// The harness still runs `turn` when the next worker asks.
 fn still_runs(w: &Worker, turn: &'static str) {
     crate::cli::worker::tests_support::reply(
@@ -912,6 +999,67 @@ async fn a_first_message_nothing_was_started_for_is_for_the_next_worker() {
     assert!(flags.contains("--model sonnet --effort high"), "{flags}");
     let lines = std::fs::read_to_string(again.jsonl_path("c1").unwrap()).unwrap();
     assert_eq!(lines.matches("late").count(), 1, "{lines}");
+    again.stop();
+}
+
+// Prevents: a message that runs without permission questions because they were
+// off when it was sent, though the person turned them on again meanwhile.
+#[tokio::test]
+async fn an_unsent_message_runs_with_questions_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let w = worker(&root);
+    let message = json!({ "role": "user", "content": [{ "type": "text", "text": "late" }] });
+    let want = Want {
+        model: Some("sonnet".into()),
+        skip_permissions: Some(true),
+        ..Want::default()
+    };
+    let mut turn = Turn::new("t1", 0);
+    turn.want = Some(want);
+    turn.untyped = true;
+    w.with("c1", |s| {
+        (s.started, s.way, s.bg) = (false, Way::Background, None);
+        s.claude_session_id = None;
+        (s.turn, s.unsent) = (Some(turn), Some(message));
+    });
+    stopped(w).await;
+
+    let again = worker_again(&root).await;
+    still_runs(&again, "t1");
+    again.resume_turns().await;
+    again.mark_resumed();
+    assert_eq!(end_of(&again, "t1").await["status"], "completed");
+    let flags = &starts(&root)[0];
+    assert!(flags.contains("--model sonnet"), "{flags}");
+    assert!(!flags.contains(crate::cli::skip::FLAG), "{flags}");
+    again.stop();
+}
+
+// The same, for a message that waits behind a card.
+#[tokio::test]
+async fn a_message_behind_a_card_runs_with_questions_after_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let w = worker(&root);
+    w.with("c1", |s| {
+        s.way = Way::Stream;
+        s.behind.push(crate::cli::behind::Behind {
+            message: json!({ "role": "user", "content": "late" }),
+            entry: None,
+            want: Want {
+                effort: Some("high".into()),
+                skip_permissions: Some(true),
+                ..Want::default()
+            },
+            tries: 0,
+        });
+    });
+    stopped(w).await;
+    let again = worker_again(&root).await;
+    let want = again.with("c1", |s| s.behind[0].want.clone()).unwrap();
+    assert_eq!(want.skip_permissions, Some(false));
+    assert_eq!(want.effort.as_deref(), Some("high"));
     again.stop();
 }
 

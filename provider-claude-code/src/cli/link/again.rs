@@ -13,8 +13,8 @@ use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Arc;
 
-/// How much of a transcript's end is looked at.
-const LAST: u64 = 4 * 1024 * 1024;
+/// Room for a prompt with 4 MiB of base64 and the lines after it.
+const LAST: u64 = 8 * 1024 * 1024;
 
 /// The message Claude Code got for the running turn. Saved, so a worker that
 /// starts again knows what to go on with.
@@ -25,9 +25,16 @@ pub struct Began {
     /// The Chat's entry of the message, if it has one.
     pub entry: Option<String>,
     pub message: Value,
+    /// The prompt and paths to send again if its line never arrived.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prepared: Option<crate::cli::attachments::MessageText>,
     pub want: Want,
     /// It was a command: `continue` would not run it again.
     pub command: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(super) cards: Vec<super::after::Card>,
+    #[serde(skip)]
+    pub(super) between: bool,
     /// The ids it was sent under and that no line read so far carries.
     pub lines: Vec<String>,
     /// The turn went on after a restart already.
@@ -129,10 +136,14 @@ impl Worker {
     /// one Claude Code began by itself.
     pub(crate) fn began_now(&self, s: &Sess) -> Option<Began> {
         let mut began = s.began.clone()?;
-        let goes_on =
-            |turn: &Turn| turn.id == began.turn && !turn.stopping && (!turn.wake || began.unsent);
+        if began.prepared.is_some() {
+            super::pictures::omit_data(&mut began.message);
+        }
+        // A turn a notice opened goes on too when it follows a card's answer or
+        // sends the message held for trust. Others have nothing noted.
+        let goes_on = |turn: &Turn| turn.id == began.turn && !turn.stopping;
         // With no turn yet, the worker has just started.
-        if !s.turn.as_ref().is_none_or(goes_on) {
+        if began.between || !s.turn.as_ref().is_none_or(goes_on) {
             return None;
         }
         began.lines = self.links.said.waiting(&began.turn);
@@ -170,7 +181,7 @@ impl Worker {
                 began.reads = false;
             }
         });
-        if !self.turn_is(id, turn_id) {
+        if !self.turn_runs(id, turn_id) {
             return true;
         }
         self.give_up_steers(id, "Claude Code ended with the worker")
@@ -202,6 +213,11 @@ impl Worker {
             }
             return false;
         }
+        if let Some(reason) = super::after::refusal(&began.cards, &last) {
+            self.with(id, |s| s.failure = None);
+            self.end_left_turn(id, turn_id, "failed", json!({ "reason": reason }));
+            return true;
+        }
         // A continuation uses the options of the last launch.
         let want = if arrived { Want::default() } else { began.want };
         let (message, entry) = match arrived {
@@ -213,6 +229,9 @@ impl Worker {
             s.failure = None;
             if let Some(began) = &mut s.began {
                 began.again = true;
+                if arrived {
+                    began.prepared = None;
+                }
             }
             if let Some(turn) = s.turn.as_mut().filter(|t| t.id == turn_id) {
                 turn.prompt_seen = false;
@@ -239,16 +258,22 @@ impl Worker {
 }
 
 pub(super) fn note(s: &mut Sess, turn: &str, entry: Option<&str>, message: &Value, unsent: bool) {
-    let again = s.began.as_ref().is_some_and(|b| b.turn == turn && b.again);
+    let previous = s.began.as_ref().filter(|b| b.turn == turn);
+    let again = previous.is_some_and(|b| b.again);
+    let prepared = previous
+        .filter(|b| &b.message == message)
+        .and_then(|b| b.prepared.clone());
     let command = s.turn.as_ref().is_some_and(|t| t.slash);
     s.began = Some(Began {
         turn: turn.into(),
         entry: entry.map(str::to_string),
         message: message.clone(),
+        prepared,
         want: s
             .turn
             .as_ref()
             .and_then(|t| t.want.clone())
+            .or_else(|| s.owes_unsent.clone())
             .unwrap_or_default(),
         command,
         again,
@@ -303,6 +328,26 @@ fn answered(last: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_trust_answer_keeps_the_unsent_messages_options() {
+        let mut s = Sess::new("c1", "/");
+        s.turn = Some(Turn::new("answer", 0));
+        s.owes_unsent = Some(Want {
+            model: Some("rye".into()),
+            effort: Some("high".into()),
+            auto_compact: Some(crate::cli::window::AutoCompact {
+                tokens: Some(200_000),
+                default: false,
+            }),
+            ..Want::default()
+        });
+        note(&mut s, "answer", None, &json!({}), true);
+        let want = s.began.unwrap().want;
+        assert_eq!(want.model.as_deref(), Some("rye"));
+        assert_eq!(want.effort.as_deref(), Some("high"));
+        assert_eq!(want.auto_compact.unwrap().tokens, Some(200_000));
+    }
 
     // Prevents: a message sent twice that Claude Code had read in the middle of
     // a turn, and one lost that only waited in its queue.

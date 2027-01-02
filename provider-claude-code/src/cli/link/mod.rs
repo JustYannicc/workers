@@ -29,6 +29,7 @@
 //! Claude Code that does not get through the handshake is an error of the
 //! start, so a conversation can stay with its background session.
 
+pub(crate) mod after;
 pub(crate) mod again;
 pub mod args;
 pub(crate) mod asked;
@@ -41,6 +42,7 @@ pub(crate) mod left;
 pub mod message;
 pub mod open;
 pub mod own_skills;
+pub(crate) mod pictures;
 pub mod process;
 pub(crate) mod servers;
 pub mod skill;
