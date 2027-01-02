@@ -998,6 +998,78 @@ async fn whoever_heard_of_the_end_is_not_told_that_it_runs() {
     assert_eq!(answer.unwrap().how, Some(How::Continue));
 }
 
+// Prevents: an answer that broke off with an error sending what the person queued for
+// after it; and nobody saying why it waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_answer_holds_what_the_person_queued() {
+    for by_message in [false, true] {
+        let stack = waiting().await;
+
+        crate::turn_loop::fail_turn(&stack.deps, "s").await;
+
+        let failed = turn(&stack).await;
+        assert_eq!(
+            (failed.turn_id.as_str(), failed.status, failed.continues),
+            ("t-s", TurnStatus::Failed, false)
+        );
+        assert!(after_a_stop::started(&stack).is_empty());
+        assert_eq!(held(&stack).await, ["e_idem_k1", "e_idem_k2"]);
+        assert_eq!(reasons(&stack).await, [Some(HeldFor::Failed); 2]);
+        // An older harness reads a reason it knows.
+        let told = serde_json::to_value(&rows(&stack).await[0]).unwrap();
+        assert_eq!(
+            (&told["held_for"], &told["failed"]),
+            (&json!("stop"), &json!(true))
+        );
+
+        if by_message {
+            write(&stack, "third", "k3").await;
+        } else {
+            assert_eq!(go_on(&stack, None).await.released, 2);
+        }
+        assert!(held(&stack).await.is_empty());
+        assert_eq!(turn(&stack).await.status, TurnStatus::Running);
+    }
+}
+
+// Prevents: work nobody sits in front of left waiting for a person, or the person's own
+// message sent along with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn after_a_failed_answer_what_no_person_sent_goes_on() {
+    let stack = waiting().await;
+    let sent = handle_call(&stack.deps, request("s", "agent", None, None));
+    assert_eq!(sent.await.unwrap().queued, Some(true));
+
+    crate::turn_loop::fail_turn(&stack.deps, "s").await;
+
+    assert_eq!(held(&stack).await, ["e_idem_k1", "e_idem_k2"]);
+    assert_eq!(rows(&stack).await.len(), 2);
+    let next = turn(&stack).await;
+    assert_eq!(next.status, TurnStatus::Running);
+    assert_ne!(next.turn_id, "t-s");
+}
+
+// Prevents: "Try again" that leaves behind what waited for the answer, or that sends what
+// the person stopped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn trying_a_failed_answer_again_takes_what_waited_along() {
+    for stopped_before in [false, true] {
+        let stack = waiting().await;
+        if stopped_before {
+            let at = stack.deps.cancels.tick(None);
+            hold_session(&stack.deps, "s", at).await.unwrap();
+        }
+        crate::turn_loop::fail_turn(&stack.deps, "s").await;
+
+        let req = serde_json::from_value(json!({ "session_id": "s" })).unwrap();
+        crate::accounts::retry(&stack.deps, req).await.unwrap();
+
+        let left = if stopped_before { 2 } else { 0 };
+        assert_eq!(held(&stack).await.len(), left);
+        assert_eq!(turn(&stack).await.status, TurnStatus::Running);
+    }
+}
+
 // Prevents: a Resume after a Stop that is refused, starts a turn per click, sends the
 // person's message again, or leaves behind what waited.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

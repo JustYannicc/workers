@@ -651,6 +651,14 @@ pub struct TurnFailure {
     pub details: Option<TurnFailureDetails>,
 }
 
+impl TurnFailure {
+    /// In iii's own loop the code says it, in another harness the details may.
+    pub(crate) fn is_usage_limit(&self) -> bool {
+        self.code == crate::accounts::USAGE_LIMIT_CODE
+            || self.details.as_ref().is_some_and(|of| of.usage_limit)
+    }
+}
+
 /// [`TurnFailure::details`] (chat-projects contract D).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TurnFailureDetails {

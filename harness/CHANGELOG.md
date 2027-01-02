@@ -980,6 +980,11 @@
     (a Claude Code usage limit is `llm.usage_limit` with its window, reset and account),
     which `harness::status` answers as the turn's `failure`, and `undelivered: true` when
     the worker failed before it handed the message to its agent (the retry hands it over).
+- **A failed answer no longer sends what the person queued after it.** When an answer breaks
+  off with an error, such as a lost connection to the model, messages sent with
+  `options.hold_on_restart` are held in every harness, as after a Stop (`queued[].failed: true`),
+  and go out with Resume, a retry or the person's next message. A usage limit keeps its own rule,
+  and messages of agents, observers and sends with `options.carry_on` go on as before.
 - **Taking a message out of the queue rings `harness::on-message-queued`**, as editing
   or moving one does, so that every view of a chat stops showing it.
 - A message sent while another harness works goes into its running turn

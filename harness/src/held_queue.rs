@@ -79,6 +79,10 @@ pub enum HeldFor {
     GoesOn,
     /// The person stopped the session.
     Stop,
+    /// The answer before it broke off with an error, and nothing carries it on. Stored and
+    /// told as `stop` with `failed` ([`stored`]).
+    #[serde(skip)]
+    Failed,
     /// The answer before it ended at a usage limit: it goes on by itself once
     /// the session has.
     Limit,
@@ -101,6 +105,8 @@ pub(crate) enum Release<'a> {
     /// `harness::resume`, the person's Resume of a chat: its turn goes on, and what waited
     /// behind it. Not what the agent may have already, which that says nothing about.
     GoOn,
+    /// `harness::retry` by the person: what waited behind the turn that failed.
+    Retry,
     /// An answer got through again after a usage limit: what waited for that.
     Limit,
     /// [`after_restart`]: what waited for that.
@@ -140,6 +146,7 @@ impl Release<'_> {
                 Self::Message => !for_limit && !unconfirmed && !edited,
                 Self::Resume => true,
                 Self::GoOn => !unconfirmed,
+                Self::Retry => row.held_for == Some(HeldFor::Failed),
                 Self::Limit => for_limit,
                 Self::AfterRestart => row.held_for == Some(HeldFor::GoesOn),
                 Self::One(_) => false,
@@ -258,6 +265,24 @@ pub(crate) async fn hold_for_limit(deps: &Deps, session_id: &str) -> Result<(), 
             && !matches!(row.message, AgentMessage::Custom(_))
     })
     .await
+}
+
+/// The answer of `session_id` broke off with an error that nothing carries on: what the
+/// person queued was written for the answer that never came, so it waits for them. So does
+/// what stands alone, which would run ahead of it. What nobody sits in front of goes on, and
+/// so do words said aloud, which want their answer now or never. Takes no session lock.
+pub(crate) async fn hold_after_failure(deps: &Deps, session_id: &str) {
+    let held = hold_those(deps, session_id, HeldFor::Failed, |row, _| {
+        (row.hold_on_restart || row.alone.is_some())
+            && !ext_turn::is_own_workers(row)
+            && row.voice.is_none()
+            && row.carry_on_asked_at().is_none()
+            && row.channel != Some(DeliveryChannel::Notification)
+    })
+    .await;
+    if let Err(error) = held {
+        tracing::warn!(session_id, %error, "could not hold the queue behind a failed answer");
+    }
 }
 
 /// An answer got through again: what waited for the limit goes on as any queued
@@ -427,7 +452,7 @@ pub async fn announce(deps: &Deps, rows: &[QueuedMessage]) {
 fn is_held_for(row: &QueuedMessage, reason: HeldFor) -> bool {
     row.held
         && match reason {
-            HeldFor::Limit | HeldFor::Edit | HeldFor::GoesOn => true,
+            HeldFor::Limit | HeldFor::Edit | HeldFor::GoesOn | HeldFor::Failed => true,
             HeldFor::Unconfirmed => row.held_for == Some(HeldFor::Unconfirmed),
             HeldFor::Restart | HeldFor::Stop => !matches!(
                 row.held_for,
@@ -521,8 +546,9 @@ pub(crate) fn going_along<'a>(
     })
 }
 
-/// How [`QueuedMessage::held_for`] is stored. A harness from before [`HeldFor::GoesOn`] would
-/// not find a message whose reason it does not know: it reads `restart` and holds it.
+/// How [`QueuedMessage::held_for`] is stored. A harness from before [`HeldFor::GoesOn`] or
+/// [`HeldFor::Failed`] would not find a message whose reason it does not know: it reads
+/// `restart` or `stop` and holds it.
 pub(crate) mod stored {
     use super::HeldFor;
     use schemars::JsonSchema;
@@ -538,26 +564,38 @@ pub(crate) mod stored {
         /// (`queue.go_on_after_restart`).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         goes_on: bool,
+        /// With `held_for: "stop"`: nobody stopped the chat, the answer before it failed.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        failed: bool,
     }
 
     pub(crate) fn serialize<S: Serializer>(
         held_for: &Option<HeldFor>,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
-        let goes_on = *held_for == Some(HeldFor::GoesOn);
-        let held_for = match goes_on {
-            true => Some(HeldFor::Restart),
-            false => *held_for,
+        let stored = Stored {
+            goes_on: *held_for == Some(HeldFor::GoesOn),
+            failed: *held_for == Some(HeldFor::Failed),
+            held_for: held_for.map(|reason| match reason {
+                HeldFor::GoesOn => HeldFor::Restart,
+                HeldFor::Failed => HeldFor::Stop,
+                reason => reason,
+            }),
         };
-        Stored { held_for, goes_on }.serialize(serializer)
+        stored.serialize(serializer)
     }
 
     pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Option<HeldFor>, D::Error> {
-        let Stored { held_for, goes_on } = Stored::deserialize(deserializer)?;
+        let Stored {
+            held_for,
+            goes_on,
+            failed,
+        } = Stored::deserialize(deserializer)?;
         Ok(match held_for {
             Some(HeldFor::Restart) if goes_on => Some(HeldFor::GoesOn),
+            Some(HeldFor::Stop) if failed => Some(HeldFor::Failed),
             held_for => held_for,
         })
     }
@@ -597,6 +635,7 @@ pub(crate) fn release<'a>(
                     Release::Message
                     | Release::Resume
                     | Release::GoOn
+                    | Release::Retry
                     | Release::One(_)
                     | Release::Edited(_) => {
                         let stamped = row.written_at.is_some() || row.alone.is_some();

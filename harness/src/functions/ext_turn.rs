@@ -3280,6 +3280,16 @@ async fn settle(
     {
         tracing::warn!(session_id, %error, "could not write the foreign session's status");
     }
+    // One its agent never got is another matter: [`holds_queue`], or the next one may start.
+    if done.status == TurnStatus::Failed
+        && done.undelivered_entry_id.is_none()
+        && !done
+            .failure
+            .as_ref()
+            .is_some_and(TurnFailure::is_usage_limit)
+    {
+        Box::pin(crate::held_queue::hold_after_failure(deps, session_id)).await;
+    }
     let queued = if let Err(error) = unheld {
         tracing::warn!(session_id, %error, "could not hold the queue of a stopped turn; nothing of it starts");
         Vec::new()

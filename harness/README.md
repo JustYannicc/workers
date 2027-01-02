@@ -552,7 +552,11 @@ A plain `harness::stop` holds those messages too, in the whole tree it stops,
 unless the turn only compacts at its end; it cannot name what is on its way, and
 does not say whether the queue is held. In a chat [another harness
 runs](#harnesses) every stop holds all that waits, with or without the option,
-except what that harness's own worker queued. Send the option only from a client
+except what that harness's own worker queued. An answer that breaks off with an error holds
+them as well (`held_for: "stop"` with `failed: true`), and what stands alone, in every
+harness: not at a usage limit, which has its own rule, nor what nobody sits in front of.
+They go on with the person's next message, `harness::resume` or `harness::retry`.
+Send the option only from a client
 that shows held messages and can release them; without it a message goes on
 after a restart by itself, as before.
 

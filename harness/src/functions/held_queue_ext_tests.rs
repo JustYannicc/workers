@@ -641,6 +641,33 @@ async fn a_workers_restart_holds_what_waits() {
     assert_eq!(given(&stack).last().unwrap(), "e_idem_k1");
 }
 
+// Prevents: an answer that Claude Code, Codex or another agent broke off with an error
+// sending what the person queued for after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agents_failed_answer_holds_what_waits() {
+    let lost = json!({ "status": "failed", "reason": "the connection was lost" });
+    for by_message in [false, true] {
+        let stack = person_stack().await;
+        write(&stack, "running", "k0").await;
+        write(&stack, "first", "k1").await;
+
+        ended(&stack, lost.clone()).await;
+
+        assert_eq!(stack.record("s1").await.status, TurnStatus::Failed);
+        assert_eq!(given(&stack), ["e_idem_k0"]);
+        assert_eq!(held(&stack).await, 1);
+        if by_message {
+            write(&stack, "something else", "k2").await;
+            assert_eq!(given(&stack), ["e_idem_k0", "e_idem_k2"]);
+        } else {
+            assert_eq!(go_on(&stack).await.released, 1);
+        }
+        assert_eq!(held(&stack).await, 0);
+        end(&stack).await;
+        assert_eq!(given(&stack).last().unwrap(), "e_idem_k1");
+    }
+}
+
 // Prevents: every queued message written into the chat as failed, one after the other,
 // while the worker is away.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

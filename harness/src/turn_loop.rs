@@ -4894,6 +4894,25 @@ pub(crate) async fn end_turn_as(deps: &Deps, session_id: &str, at_limit: bool) {
     ended.unwrap();
 }
 
+/// End the session's turn with an error that is no usage limit.
+#[cfg(test)]
+pub(crate) async fn fail_turn(deps: &Deps, session_id: &str) {
+    let mut record = crate::state::get_turn(&deps.iii, session_id, 1000)
+        .await
+        .unwrap()
+        .unwrap();
+    let session = deps.session().await;
+    Box::pin(finalize_failed(
+        deps,
+        &session,
+        &mut record,
+        "The connection was lost.",
+        INTERNAL_FAILURE,
+    ))
+    .await
+    .unwrap();
+}
+
 fn finalize_failed(
     deps: &Deps,
     session: &SessionClient,
@@ -4937,6 +4956,15 @@ async fn finalize_failed_unboxed(
     // Before the drain, the parent and the event: a chat that waits for its
     // usage limit keeps its queue, and its failure is not the end.
     let waits = boxed(|| crate::limit_wait::turn_ended(deps, record)).await;
+    // A usage limit that nobody waits for keeps its own rule.
+    let holds = !waits
+        && !record
+            .failure
+            .as_ref()
+            .is_some_and(TurnFailure::is_usage_limit);
+    if holds {
+        boxed(|| crate::held_queue::hold_after_failure(deps, &record.session_id)).await;
+    }
     let mut drained_message =
         drain_queued_best_effort(deps, session, record, Some(failure), Sweep::First).await;
     record.queue_next = !drained_message && alone::follows(deps, record).await;
@@ -4957,6 +4985,8 @@ async fn finalize_failed_unboxed(
     // the first drain and that write.
     if waits {
         crate::limit_wait::queue::hold(deps, &record.session_id).await;
+    } else if holds {
+        boxed(|| crate::held_queue::hold_after_failure(deps, &record.session_id)).await;
     }
     let late = drain_queued_best_effort(deps, session, record, Some(failure), Sweep::Second).await;
     if late {

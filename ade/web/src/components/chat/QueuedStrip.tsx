@@ -26,8 +26,10 @@ export interface QueuedStripRow {
   text: string
   /** Its files, by name; known for what this tab queued. */
   attachments?: readonly Attachment[]
-  /** Paused: the harness holds it since a restart or a Stop. */
+  /** Paused: the harness holds it since a restart, a Stop or a failed answer. */
   held?: boolean
+  /** That answer failed. */
+  afterFailure?: boolean
   /** The agent did not say whether it took it. */
   unconfirmed?: boolean
   /** It is open in the message box. */
@@ -276,7 +278,11 @@ export function QueuedStrip({
                 ) : null}
                 {row.held && !row.editing ? (
                   <span className="px-1">
-                    {row.unconfirmed ? 'The agent may have it' : 'Paused'}
+                    {row.unconfirmed
+                      ? 'The agent may have it'
+                      : first && row.afterFailure
+                        ? 'Paused, the last answer failed'
+                        : 'Paused'}
                   </span>
                 ) : null}
                 {row.editing ? (

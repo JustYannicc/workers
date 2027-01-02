@@ -329,6 +329,8 @@ export interface QueuedMessagePreview {
   forEdit?: boolean
   /** Held for a usage limit: it goes on by itself once that is over. */
   forLimit?: boolean
+  /** Held because the answer before it failed. */
+  afterFailure?: boolean
   /** Its client shows held messages, so a Stop can hold it (`stopAndHold`). */
   canHold?: boolean
   /** `text` is all there is to the message, so a new text can replace it. */

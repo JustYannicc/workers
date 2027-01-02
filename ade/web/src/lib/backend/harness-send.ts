@@ -219,6 +219,8 @@ export interface HarnessQueuedMessage {
   held?: boolean
   /** Why. What waits for a `limit` is not released by the person's next message. */
   held_for?: 'restart' | 'stop' | 'limit' | 'unconfirmed' | 'edit'
+  /** With `stop`: nobody stopped the chat, the answer before it failed. */
+  failed?: boolean
   /** Its send asked to be held: a Stop leaves it in the queue. */
   hold_on_restart?: boolean
   /** It waits for the end of the turn, and gets one of its own. */

@@ -57,6 +57,20 @@ it('a held message keeps its actions while others are delivered', async () => {
   }
 })
 
+// Prevents: a message that waits after an error without a word why, or saying it in every row.
+it('says once that the last answer failed', async () => {
+  await show({
+    rows: [
+      { id: 'a', text: 'first', held: true, afterFailure: true },
+      { id: 'b', text: 'second', held: true, afterFailure: true },
+    ],
+  })
+  const [first, second] = [...host.querySelectorAll('li')]
+  expect(first.textContent).toContain('Paused, the last answer failed')
+  expect(second.textContent).toContain('Paused')
+  expect(second.textContent).not.toContain('failed')
+})
+
 it('says once which messages the running turn reads', async () => {
   await show({
     rows: [

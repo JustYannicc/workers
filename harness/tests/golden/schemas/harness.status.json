@@ -1095,6 +1095,10 @@
             "description": "Deterministic transcript entry id the drain appends under, so a redelivered drain is a no-op.",
             "type": "string"
           },
+          "failed": {
+            "description": "With `held_for: \"stop\"`: nobody stopped the chat, the answer before it failed.",
+            "type": "boolean"
+          },
           "goes_on": {
             "description": "With `held_for: \"restart\"`: it goes on by itself once its agent is there (`queue.go_on_after_restart`).",
             "type": "boolean"

@@ -105,6 +105,7 @@ export function queuedStripRows(
     text: text || ATTACHMENTS_ONLY,
     ...(queued?.held ? { held: true } : {}),
     ...(queued?.unconfirmed ? { unconfirmed: true } : {}),
+    ...(queued?.afterFailure ? { afterFailure: true } : {}),
   })
   const byId = new Map(server.map((r) => [r.id, r]))
   const own = new Map(drafts.map((d) => [d.id, d]))

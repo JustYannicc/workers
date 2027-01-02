@@ -626,6 +626,7 @@ async function realListQueued(
     unconfirmed: row.held && row.held_for === 'unconfirmed',
     forEdit: row.held && row.held_for === 'edit' ? true : undefined,
     forLimit: row.held && row.held_for === 'limit' ? true : undefined,
+    afterFailure: row.held && row.failed ? true : undefined,
     ...ownRun(row),
     plain:
       row.message.content?.length === 1 &&

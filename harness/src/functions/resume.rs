@@ -502,6 +502,18 @@ async fn go(
     })
 }
 
+/// The person's `harness::retry`, asked for at `asked_at`, started the failed turn again:
+/// what waited behind it since goes on with it. What stays held shows its own Resume.
+pub(crate) async fn after_a_retry(deps: &Deps, session_id: &str, asked_at: i64) {
+    if !still_runs(deps, session_id).await {
+        return;
+    }
+    let by = held_queue::Release::Retry;
+    if let Err(error) = Box::pin(held_queue::resume_at(deps, session_id, by, asked_at)).await {
+        tracing::warn!(session_id, %error, "tried again, but what waited behind the failure stays held");
+    }
+}
+
 /// Whether the chat's last turn did not end right away. Unreadable counts as running:
 /// a release looks again under the lock.
 async fn still_runs(deps: &Deps, session_id: &str) -> bool {
