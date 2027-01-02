@@ -9,10 +9,10 @@ pub(crate) use cleanup::forget;
 mod picker;
 mod pinned;
 pub(crate) use picker::append;
-pub(crate) use pinned::Fixed;
 pub(super) use pinned::Pinned;
 #[cfg(test)]
 pub(super) use pinned::example;
+pub(crate) use pinned::{Fixed, Headless};
 use sha2::{Digest, Sha256};
 
 use super::{Handed, Model, Offer, PROVIDER, Speaks, WORD, copilot, fast_agent, fx, goose, omp};
@@ -88,7 +88,12 @@ const PROFILES: &[&Kind] = &[
     &fx::PROFILE,
     &goose::PROFILE,
 ];
-const PINNED: &[&Pinned] = &[&copilot::START, &omp::START, &fast_agent::START];
+const PINNED: &[&Pinned] = &[
+    &copilot::START,
+    &omp::START,
+    &fast_agent::START,
+    &super::grok::START,
+];
 
 fn profiles() -> impl Iterator<Item = &'static Kind> {
     PROFILES
@@ -238,11 +243,11 @@ impl Offer {
             return Err("The gateway needs an absolute profile folder.".into());
         }
         let first = self.models.iter().position(|m| pick.includes(m));
-        let one_card = matches!(pick, Pick::Model(_));
+        let single = matches!(pick, Pick::Model(_));
         let models = tokio::task::spawn_blocking(move || {
-            // Probe the list together. A live session gets only its card.
-            if kind.supplies_card()
-                && one_card
+            // Probe the list together. A live session gets only its selection.
+            if kind.single_at_launch()
+                && single
                 && let Some(index) = first
             {
                 return (kind.prepare)(

@@ -17,6 +17,7 @@ use tokio::time::{Instant, timeout, timeout_at};
 use crate::cache::{AgentCache, ProbeStatus};
 use crate::config::AgentEntry;
 use crate::elicitation;
+use crate::gateway::profile::Headless;
 use crate::model_lists::open_models;
 use crate::process::{self, AgentProcess, SpawnError, SpawnSpec};
 use crate::route::Route;
@@ -133,9 +134,11 @@ async fn run(
     cwd: &Path,
     cache: &mut AgentCache,
 ) -> (ProbeStatus, Option<String>) {
+    let start = Headless::of(entry, env);
+    let args = start.map(|s| s.args(&entry.args));
     let spec = SpawnSpec {
         command: &entry.command,
-        args: &entry.args,
+        args: args.as_deref().unwrap_or(&entry.args),
         env,
         engine_url,
         iii_env,
@@ -148,6 +151,11 @@ async fn run(
     let install = |missing: &str| (ProbeStatus::Failed, Some(missing.to_string()));
     if let Some(missing) = route.blocked() {
         return install(missing);
+    }
+    if let Some(start) = start
+        && let Err(why) = start.check_version(&spec).await
+    {
+        return install(&why);
     }
     // The probe always offers what the entry wants: it is how a refusal clears.
     let mut offer = wire::offer(entry.protocol, false);
@@ -244,7 +252,10 @@ async fn talk(
     let gateway_profile = spec.env.contains_key(crate::gateway::WORD)
         && spec.env.get(crate::gateway::WORD) != entry.env.get(crate::gateway::WORD);
     let profile = crate::gateway::profile::Kind::of(entry).filter(|_| gateway_profile);
-    if let Some(kind) = profile
+    if let Some(start) = Headless::of(entry, spec.env) {
+        let params = start.auth(cache).map_err(Failure::Other)?;
+        call(agent, "authenticate", params, timings.auth_status).await?;
+    } else if let Some(kind) = profile
         && let Some((method, params)) = kind
             .login(cache, agent.rpc.wire())
             .map_err(Failure::Other)?

@@ -8,11 +8,31 @@ use serde_json::{Value, json};
 /// The turn itself. The newest Qwen also asks about a chat on the side, with
 /// a tool that only gives the answer its shape.
 pub(super) fn has_tools(body: &Value) -> bool {
+    // Grok also sends an auxiliary request with tools and the same prompt.
+    // Only the conversation advertises the shell needed by the marker.
+    if std::env::var("REAL_AGENT").as_deref() == Ok("grok") {
+        return grok_session(body);
+    }
     const SHAPE: &str = "respond_in_schema";
     let shapes = |tool: &Value| tool["name"] == SHAPE || tool["function"]["name"] == SHAPE;
     body["tools"]
         .as_array()
         .is_some_and(|tools| tools.iter().any(|tool| !shapes(tool)))
+}
+
+fn grok_session(body: &Value) -> bool {
+    body["tools"].as_array().is_some_and(|tools| {
+        tools.iter().any(|tool| {
+            let name = tool
+                .pointer("/function/name")
+                .or_else(|| tool.get("name"))
+                .and_then(Value::as_str);
+            matches!(
+                name,
+                Some("run_terminal_command" | "Shell" | "bash" | "shell" | "Bash")
+            )
+        })
+    })
 }
 
 pub(super) fn answer(path: &str, body: &Value) -> (&'static str, String) {
@@ -214,6 +234,19 @@ pub(super) fn gemini(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grok_session_tools_are_distinct_from_an_auxiliary_request() {
+        assert!(!grok_session(
+            &json!({"tools":[{"function":{"name":"summary"}}]})
+        ));
+        assert!(grok_session(
+            &json!({"tools":[{"function":{"name":"run_terminal_command"}}]})
+        ));
+        assert!(grok_session(
+            &json!({"tools":[{"name":"run_terminal_command"}]})
+        ));
+    }
 
     fn frames(path: &str) -> Vec<Value> {
         let (mime, body) = answer(path, &json!({"stream":true, "messages":[]}));

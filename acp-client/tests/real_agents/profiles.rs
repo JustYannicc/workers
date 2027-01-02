@@ -1,5 +1,8 @@
 //! Real agents in their own gateway homes. Run only the selected profile.
+#[path = "picture.rs"]
+mod picture;
 use super::*;
+use picture::user_picture;
 
 const PIXEL: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
@@ -15,6 +18,9 @@ pub(super) fn entry(agent: &str) -> Option<Value> {
         "copilot" => json!({"command":"copilot","args":["--acp"]}),
         "omp" => json!({"command":"omp","args":["acp"]}),
         "fast-agent" => json!({"command":"fast-agent-acp","args":["-x"]}),
+        "grok" => json!({"command":"grok","args":["agent","stdio"], "env":{
+            "GROK_DISABLE_AUTOUPDATER":"1","GROK_XAI_API_BASE_URL":"http://127.0.0.1:9/v1"
+        }}),
         _ => return None,
     })
 }
@@ -81,9 +87,20 @@ async fn gateway_profile() {
             );
         }
     }
+    if agent == "grok" {
+        for id in ["chat", "responses", "messages", "pictures/one"] {
+            assert_eq!(row(id)["reasoning_efforts"], json!([]));
+            assert!(
+                row(id)["display_name"]
+                    .as_str()
+                    .unwrap()
+                    .contains("Full only")
+            );
+        }
+    }
     let gemini = agent == "gemini";
     let vision = agent != "cline";
-    if matches!(agent.as_str(), "copilot" | "omp" | "fast-agent") {
+    if matches!(agent.as_str(), "copilot" | "omp" | "fast-agent" | "grok") {
         assert!(
             row("chat")["reasoning_efforts"]
                 .as_array()
@@ -169,7 +186,17 @@ async fn gateway_profile() {
                 (requested && streams::has_tools(b)).then_some(b)
             })
             .unwrap_or_else(|| panic!("{agent} did not ask {id} at {path} on {turn}"));
-        if picture {
+        if picture && agent == "grok" {
+            let sent = posts
+                .iter()
+                .filter(|(at, b)| at == path && b["model"] == id)
+                .any(|(_, b)| user_picture(b) && (id == "chat" || streams::has_tools(b)));
+            eprintln!(
+                "Grok {turn} user image={sent}, original bytes={}",
+                body.to_string().contains(PIXEL)
+            );
+            assert_eq!(sent, vision && id == "pictures/one", "{agent} {id} {turn}");
+        } else if picture {
             // omp enlarges a picture this small, so its data is another one.
             let sent = if agent == "omp" { "data:image/" } else { PIXEL };
             assert_eq!(

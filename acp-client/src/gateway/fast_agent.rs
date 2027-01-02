@@ -34,6 +34,7 @@ pub(super) static START: Pinned = Pinned {
             id.into(),
         ]
     },
+    headless: None,
     by_mode: true,
 };
 
