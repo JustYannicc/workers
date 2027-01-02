@@ -1305,7 +1305,10 @@ async fn project_ask(
     let reserved = entry
         .as_ref()
         .is_some_and(|e| e.state == AskState::Answering && e.outcome.is_some());
-    let leaving = item.as_ref().filter(|_| reserved).map(|item| item.since_ms);
+    let leaving = item
+        .as_ref()
+        .filter(|item| reserved && item.kind != ItemKind::RelayFailed)
+        .map(|item| item.since_ms);
     let (events, changed, leaving_changed) = {
         let mut index = deps.needs_you.index();
         let changed = index.cards.note(id, entry.as_ref(), unresolved);
